@@ -5,6 +5,7 @@ import {
 } from "../_shared/idv/digilocker-client.ts";
 import { OIDC_EVIDENCE_METHOD, deriveOidcNonce, exchangeOidcCode, verifyOidcIdentity } from "../_shared/idv/digilocker-oidc.ts";
 import { defaultDeps, type IdvDeps } from "../_shared/idv/digilocker-deps.ts";
+import { resolveSupabaseKeys } from "../_shared/supabase-keys.ts";
 
 declare const Deno: {
   env: { toObject(): Record<string, string | undefined> };
@@ -42,11 +43,21 @@ export async function handleDigiLockerComplete(
   const { state, code, error: providerError } = parsed.data;
 
   const url = env["SUPABASE_URL"] ?? "";
-  const userClient = deps.makeClient(url, env["SUPABASE_ANON_KEY"] ?? "", authHeader);
+  let anonKey: string;
+  let serviceKey: string;
+  try {
+    const keys = resolveSupabaseKeys(env);
+    anonKey = keys.anonKey;
+    serviceKey = keys.serviceRoleKey;
+  } catch {
+    return json(500, { error: "CONFIGURATION_ERROR" });
+  }
+
+  const userClient = deps.makeClient(url, anonKey, authHeader);
   const { data: u, error: uErr } = await userClient.auth.getUser();
   if (uErr || !u?.user) return json(401, { error: "UNAUTHORIZED" });
   const userId: string = u.user.id;
-  const admin = deps.makeClient(url, env["SUPABASE_SERVICE_ROLE_KEY"] ?? "");
+  const admin = deps.makeClient(url, serviceKey);
 
   // 1. Single-use, user-bound state. Consumed before any provider call so a replay can never reach the provider.
   const { data: c, error: cErr } = await admin.rpc("server_idv_dl_consume_state", {

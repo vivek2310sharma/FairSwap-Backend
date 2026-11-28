@@ -23,8 +23,8 @@ const TOKEN = "tok-secret-SENTINEL";
 const env = (over: Record<string, string> = {}): Record<string, string> => ({
   FAIRSWAP_DIGILOCKER_LAB_ENABLED: "true",
   SUPABASE_URL: "https://wpppxlnbzqynvhpeuavd.supabase.co",
-  SUPABASE_ANON_KEY: "anon",
-  SUPABASE_SERVICE_ROLE_KEY: "service",
+  SUPABASE_PUBLISHABLE_KEYS: JSON.stringify({ default: "sb_publishable_test_anon" }),
+  SUPABASE_SECRET_KEYS: JSON.stringify({ default: "sb_secret_test_service" }),
   DIGILOCKER_LAB_CLIENT_ID: CLIENT,
   DIGILOCKER_LAB_CLIENT_SECRET: "lab-secret-value",
   DIGILOCKER_LAB_REDIRECT_URI: LAB_REDIRECT,
@@ -379,7 +379,7 @@ describe("Lab state: replay, mismatch, isolation from the diagnostic and primary
     const w = makeWorld();
     const diagEnv = {
       FAIRSWAP_DIGILOCKER_DIAG_ENABLED: "true", DIGILOCKER_CLIENT_ID: CLIENT, DIGILOCKER_CLIENT_SECRET: "diag-secret", DIGILOCKER_REDIRECT_URI: PRIMARY_REDIRECT,
-      IDV_DIGILOCKER_STATE_KEY: PRIMARY_KEY, DIGILOCKER_DIAG_TESTER_IDS: TESTER, SUPABASE_URL: env().SUPABASE_URL, SUPABASE_ANON_KEY: "a", SUPABASE_SERVICE_ROLE_KEY: "s",
+      IDV_DIGILOCKER_STATE_KEY: PRIMARY_KEY, DIGILOCKER_DIAG_TESTER_IDS: TESTER, SUPABASE_URL: env().SUPABASE_URL, SUPABASE_PUBLISHABLE_KEYS: env().SUPABASE_PUBLISHABLE_KEYS, SUPABASE_SECRET_KEYS: env().SUPABASE_SECRET_KEYS,
     };
     const ds = await handleDigiLockerDiagnostic(req({ action: "start" }), diagEnv, provider().f, w.deps, () => NOW);
     const dState = new URL((await ds.json()).redirectUrl).searchParams.get("state")!;

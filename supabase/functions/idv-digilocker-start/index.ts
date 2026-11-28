@@ -3,6 +3,7 @@ import { readDigiLockerRuntime, APPROVED_DIGILOCKER_POLICY_VERSION } from "../_s
 import { defaultDeps, type IdvDeps } from "../_shared/idv/digilocker-deps.ts";
 import { deriveOidcNonce, buildOidcAuthorizeUrl } from "../_shared/idv/digilocker-oidc.ts";
 import { derivePkceVerifier, generateState, sha256Hex } from "../_shared/idv/digilocker-client.ts";
+import { resolveSupabaseKeys } from "../_shared/supabase-keys.ts";
 
 declare const Deno: {
   env: { toObject(): Record<string, string | undefined> };
@@ -36,12 +37,22 @@ export async function handleDigiLockerStart(
   }
 
   const url = env["SUPABASE_URL"] ?? "";
-  const userClient = deps.makeClient(url, env["SUPABASE_ANON_KEY"] ?? "", authHeader);
+  let anonKey: string;
+  let serviceKey: string;
+  try {
+    const keys = resolveSupabaseKeys(env);
+    anonKey = keys.anonKey;
+    serviceKey = keys.serviceRoleKey;
+  } catch {
+    return json(500, { error: "CONFIGURATION_ERROR", message: "Service configuration is invalid." });
+  }
+
+  const userClient = deps.makeClient(url, anonKey, authHeader);
   const { data: u, error: uErr } = await userClient.auth.getUser();
   if (uErr || !u?.user) return json(401, { error: "UNAUTHORIZED" });
   const userId: string = u.user.id;
 
-  const admin = deps.makeClient(url, env["SUPABASE_SERVICE_ROLE_KEY"] ?? "");
+  const admin = deps.makeClient(url, serviceKey);
   const state = generateState();
   const { data: r, error: rErr } = await admin.rpc("server_idv_dl_start_attempt", {
     p_user_id: userId,

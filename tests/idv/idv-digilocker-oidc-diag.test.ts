@@ -18,8 +18,8 @@ const NOW = 1_800_000_000_000;
 const env = (over: Record<string, string> = {}): Record<string, string> => ({
   FAIRSWAP_DIGILOCKER_DIAG_ENABLED: "true",
   SUPABASE_URL: "https://wpppxlnbzqynvhpeuavd.supabase.co",
-  SUPABASE_ANON_KEY: "anon",
-  SUPABASE_SERVICE_ROLE_KEY: "service",
+  SUPABASE_PUBLISHABLE_KEYS: JSON.stringify({ default: "sb_publishable_test_anon" }),
+  SUPABASE_SECRET_KEYS: JSON.stringify({ default: "sb_secret_test_service" }),
   DIGILOCKER_CLIENT_ID: CLIENT,
   DIGILOCKER_CLIENT_SECRET: "stage-secret-value",
   DIGILOCKER_REDIRECT_URI: STAGE_REDIRECT,

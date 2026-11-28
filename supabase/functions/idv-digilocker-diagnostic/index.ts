@@ -6,6 +6,7 @@ import {
   DIAG_STATE_TTL_SECONDS, type DiagRaw, buildDiagAuthorizeUrl, deriveDiagNonce, evaluateIdToken, exchangeDiagCode, readDiagRuntime,
   type DiagResult,
 } from "../_shared/idv/digilocker-oidc-diag.ts";
+import { resolveSupabaseKeys } from "../_shared/supabase-keys.ts";
 
 declare const Deno: {
   env: { toObject(): Record<string, string | undefined> };
@@ -57,13 +58,23 @@ export async function handleDigiLockerDiagnostic(
   if (!parsed.success) return json(400, { error: "INVALID_REQUEST" });
 
   const url = env["SUPABASE_URL"] ?? "";
-  const userClient = deps.makeClient(url, env["SUPABASE_ANON_KEY"] ?? "", authHeader);
+  let anonKey: string;
+  let serviceKey: string;
+  try {
+    const keys = resolveSupabaseKeys(env);
+    anonKey = keys.anonKey;
+    serviceKey = keys.serviceRoleKey;
+  } catch {
+    return json(500, { error: "CONFIGURATION_ERROR" });
+  }
+
+  const userClient = deps.makeClient(url, anonKey, authHeader);
   const { data: u, error: uErr } = await userClient.auth.getUser();
   if (uErr || !u?.user?.id) return json(401, { error: "UNAUTHORIZED" });
   const userId = String(u.user.id).toLowerCase();
   if (!rt.testerIds.has(userId)) return json(403, { error: "FORBIDDEN" }); // checked before any write or provider call
 
-  const admin = deps.makeClient(url, env["SUPABASE_SERVICE_ROLE_KEY"] ?? "");
+  const admin = deps.makeClient(url, serviceKey);
   const body = parsed.data;
 
   if (body.action === "start") {
