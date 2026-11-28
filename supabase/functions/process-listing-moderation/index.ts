@@ -20,6 +20,7 @@ import {
   type ModerationJobOptions,
 } from "../_shared/azure-moderation-worker";
 import { resolveModerationMode } from "../_shared/moderation-mode-selector";
+import { resolveSecretKey } from "../_shared/supabase-keys";
 
 declare const Deno: {
   env: {
@@ -44,9 +45,23 @@ export async function processListingModerationHandler(req: Request): Promise<Res
     });
   }
 
+  let serviceRoleKey: string;
+  try {
+    serviceRoleKey = resolveSecretKey({
+      SUPABASE_URL: getEnv("SUPABASE_URL"),
+      SUPABASE_SECRET_KEYS: getEnv("SUPABASE_SECRET_KEYS"),
+      SUPABASE_SERVICE_ROLE_KEY: getEnv("SUPABASE_SERVICE_ROLE_KEY"),
+    });
+  } catch {
+    return new Response(JSON.stringify({ error: "Missing or invalid worker configuration" }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
   const rawEnv = {
     supabaseUrl: getEnv("SUPABASE_URL"),
-    supabaseServiceRoleKey: getEnv("SUPABASE_SERVICE_ROLE_KEY"),
+    supabaseServiceRoleKey: serviceRoleKey,
     moderationWorkerSecret: workerToken,
     batchSize: getEnv("MODERATION_BATCH_SIZE") || "10",
     leaseSeconds: getEnv("MODERATION_LEASE_SECONDS") || "60",

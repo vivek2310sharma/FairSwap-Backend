@@ -4,6 +4,7 @@
 
 import { createClient } from "@supabase/supabase-js";
 import { runIdvRevocationRetryWorker, sanitizeRevocationError } from "../_shared/idv/idv-revocation-worker.ts";
+import { resolveSecretKey } from "../_shared/supabase-keys.ts";
 
 declare const Deno: {
   env: {
@@ -29,7 +30,16 @@ export async function handleIdvRevocationWorker(
   const authHeader = req.headers.get("Authorization");
   const workerSecretHeader = req.headers.get("x-idv-worker-secret");
   const expectedSecret = env["IDV_WORKER_SECRET"];
-  const serviceKey = env["SUPABASE_SERVICE_ROLE_KEY"];
+
+  let serviceKey: string;
+  try {
+    serviceKey = resolveSecretKey(env);
+  } catch {
+    return new Response(JSON.stringify({ error: "CONFIGURATION_ERROR", message: "Missing backend configuration" }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
 
   const isAuthorized =
     (authHeader && serviceKey && authHeader === `Bearer ${serviceKey}`) ||

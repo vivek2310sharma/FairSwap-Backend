@@ -8,6 +8,7 @@
 import { z } from "zod";
 import { DIGILOCKER_ID_PATTERN, DigiLockerError, generateState, revokeToken, sha256Hex } from "./digilocker-client.ts";
 import { defaultDeps, type IdvDeps } from "./digilocker-deps.ts";
+import { resolveSupabaseKeys } from "../supabase-keys.ts";
 import {
   DIAG_ALLOWED_PROJECT_REF, DIAG_STATE_TTL_SECONDS, DIGILOCKER_OIDC_ISSUER, DIGILOCKER_OIDC_JWKS_URL, type DiagRuntime,
   buildDiagAuthorizeUrl, deriveLabNonce, evaluateIdToken, exchangeDiagCode,
@@ -241,13 +242,23 @@ export async function handleLabFlow(
   if (!parsed.success) return fail(400, "INVALID_CALLBACK");
 
   const url = env["SUPABASE_URL"] ?? "";
-  const userClient = deps.makeClient(url, env["SUPABASE_ANON_KEY"] ?? "", authHeader);
+  let anonKey: string;
+  let serviceKey: string;
+  try {
+    const keys = resolveSupabaseKeys(env);
+    anonKey = keys.anonKey;
+    serviceKey = keys.serviceRoleKey;
+  } catch {
+    return fail(503, "LAB_NOT_CONFIGURED");
+  }
+
+  const userClient = deps.makeClient(url, anonKey, authHeader);
   const { data: u, error: uErr } = await userClient.auth.getUser();
   if (uErr || !u?.user?.id) return fail(401, "UNAUTHORIZED");
   const userId = String(u.user.id).toLowerCase();
   if (!rt.testerIds.has(userId)) return fail(403, "FORBIDDEN"); // before any write or provider call
 
-  const admin = deps.makeClient(url, env["SUPABASE_SERVICE_ROLE_KEY"] ?? "");
+  const admin = deps.makeClient(url, serviceKey);
   const body = parsed.data;
 
   if (body.action === "start") {

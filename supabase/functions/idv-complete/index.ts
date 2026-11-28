@@ -2,6 +2,7 @@ import { readIdvEnvConfig, isIdvOperational, createSetuClientFromEnv } from "../
 import { SETU_DOCUMENT_CATALOGUE } from "../_shared/idv/setu-client.ts";
 import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import { resolveSupabaseKeys } from "../_shared/supabase-keys.ts";
 
 declare const Deno: {
   env: {
@@ -82,8 +83,18 @@ export async function handleIdvComplete(
 
   const { attemptId, state, docCategory, orgId, parameters } = parseResult.data;
   const supabaseUrl = env["SUPABASE_URL"] || "";
-  const supabaseAnonKey = env["SUPABASE_ANON_KEY"] || "";
-  const supabaseServiceKey = env["SUPABASE_SERVICE_ROLE_KEY"] || "";
+  let supabaseAnonKey: string;
+  let supabaseServiceKey: string;
+  try {
+    const keys = resolveSupabaseKeys(env);
+    supabaseAnonKey = keys.anonKey;
+    supabaseServiceKey = keys.serviceRoleKey;
+  } catch {
+    return new Response(
+      JSON.stringify({ error: "CONFIGURATION_ERROR", message: "IDV security configuration is invalid." }),
+      { status: 500, headers: { "Content-Type": "application/json" } }
+    );
+  }
 
   const userClient = createClient(supabaseUrl, supabaseAnonKey, {
     global: { headers: { Authorization: authHeader } },
