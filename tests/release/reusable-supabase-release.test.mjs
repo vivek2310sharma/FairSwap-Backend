@@ -5615,3 +5615,39 @@ test('Post Ad quality postflight fails closed on any missing contract or unsafe 
   assert.deepEqual(await call(checks),{status:'PASS',catalogue_leaf_count:63});
   for(const key of Object.keys(checks)) await assert.rejects(()=>call({...checks,[key]:false}),/POST_AD_QUALITY_POSTFLIGHT_FAILED/);
 });
+
+
+test('release jobs report missing repository configuration names before checkout without disclosing values', () => {
+  const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  for (const [job, prefix] of [['test', 'TEST'], ['production', 'PROD']]) {
+    const body = yaml.slice(yaml.indexOf('\n  ' + job + ':\n'));
+    const at = body.indexOf('      - name: Check required release configuration (names only)\n');
+    assert(at >= 0 && at < body.indexOf('      - name: Checkout trusted code on main'));
+    const end = body.indexOf('\n      - name:', at + 1);
+    const step = body.slice(at, end);
+    const script = step.slice(step.indexOf('        run: |\n') + '        run: |\n'.length).replace(/^ {10}/gm, '');
+    const names = ['DB_PASSWORD', 'DB_SSL_ROOT_CERT_PEM', 'DB_POOLER_HOST', 'SUPABASE_ACCESS_TOKEN'].map(n => 'FAIRSWAP_' + prefix + '_' + n);
+    const fixture = Object.fromEntries(names.map(n => [n, 'fixture-value-not-for-output']));
+    for (const name of names) {
+      const expectedSource = name.endsWith('DB_POOLER_HOST') ? 'vars' : 'secrets';
+      assert(step.includes(name + ': ${{ ' + expectedSource + '.' + name + ' }}'));
+      const r = spawnSync('bash', ['--noprofile', '--norc', '-euo', 'pipefail', '-c', script], {
+        encoding: 'utf8', env: {PATH: process.env.PATH, ...fixture, TARGET: 'test', [name]: ''}
+      });
+      assert.equal(r.status, 1, r.stderr);
+      assert(r.stdout.includes(name));
+      assert(!r.stdout.includes('fixture-value-not-for-output') && !r.stderr.includes('fixture-value-not-for-output'));
+    }
+    const ok = spawnSync('bash', ['--noprofile', '--norc', '-euo', 'pipefail', '-c', script], {
+      encoding: 'utf8', env: {PATH: process.env.PATH, ...fixture, TARGET: 'production'}
+    });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert(!ok.stdout.includes('fixture-value-not-for-output'));
+    if (job === 'production') {
+      const adopt = spawnSync('bash', ['--noprofile', '--norc', '-euo', 'pipefail', '-c', script], {
+        encoding: 'utf8', env: {PATH: process.env.PATH, ...fixture, TARGET: 'adopt', FAIRSWAP_PROD_SUPABASE_ACCESS_TOKEN: ''}
+      });
+      assert.equal(adopt.status, 0, adopt.stderr);
+    }
+  }
+});
