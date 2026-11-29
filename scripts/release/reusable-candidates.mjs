@@ -115,6 +115,18 @@ export const CANDIDATES = Object.freeze({
     postAdQualityRelease: true, stage: 'catalogue', autoPromote: false,
     requiredLedgerVersions: Object.freeze(['20261118092010', '20261119114512', '20261123123000', '20261123190000']),
   }),
+  'post-ad-family-photo-parity': Object.freeze({
+    id: 'post-ad-family-photo-parity',
+    version: '20261130110000',
+    filename: '20261130110000_post_ad_family_photo_parity.sql',
+    path: 'supabase/forward-migrations/post-ad-staging-parity/supabase/migrations/20261130110000_post_ad_family_photo_parity.sql',
+    sha256: 'a28b84baa1f928743c3eb3782938dce713b712034ea7f338d6eef43aa11502f1',
+    description: 'Staging parity: require all uploaded vehicle/property photos (1..8) to be ready before submission',
+    postAdFamilyPhotoParity: true,
+    allowedProjectRef: 'wpppxlnbzqynvhpeuavd', testOnly: true,
+    stage: 'catalogue', autoPromote: false,
+    requiredLedgerVersions: Object.freeze(['20261129120000']),
+  }),
   'account-security-email-v2': Object.freeze({
     id: 'account-security-email-v2',
     version: '20261122213000',
@@ -638,6 +650,10 @@ export function planDispatch({candidateId, target = 'test', inputs = {}, context
       && context.GITHUB_ACTOR === waiver.owner && context.GITHUB_TRIGGERING_ACTOR === waiver.owner
       && context.GITHUB_ACTOR_ID === waiver.ownerId && context.GITHUB_REPOSITORY_OWNER_ID === waiver.ownerId
       && SHA40.test(context.GITHUB_SHA ?? '') && RUN_ID.test(context.GITHUB_RUN_ID ?? ''), 'E2E_WAIVER_OWNER_DISPATCH_REQUIRED');
+  }
+  if (candidate.postAdFamilyPhotoParity) {
+    need(target === 'test', 'POST_AD_FAMILY_PHOTO_PARITY_TEST_ONLY');
+    return {candidate, target, priorRuns: [], webStagingSha: null, webProductionSha: null};
   }
   if (candidate.postAdQualityRelease) {
     need(target !== 'adopt', 'POST_AD_QUALITY_INVALID_TARGET');
