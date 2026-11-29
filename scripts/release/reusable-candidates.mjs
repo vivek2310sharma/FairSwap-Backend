@@ -101,7 +101,7 @@ export const CANDIDATES = Object.freeze({
     filename: '20261130100000_backend_cleanup_v1.sql',
     path: 'supabase/forward-migrations/backend-cleanup-v1/20261130100000_backend_cleanup_v1.sql',
     sha256: 'bea768d801c5072344a94c25e6ad36680d127a7318514c0658cfaab4d71f4364',
-    statementsSha256: '86e4ab71911be6b2472635abb33e0c1dd260a5de21c368875241f930e332bf29',
+    statementsSha256: '3b42db62d8562b50e27b52d1ec112a2f55c867d0c25cdde328b07aa5523036d3',
     description: 'Clean up the support index, postal trigger and idle moderation dispatch',
     autoPromote: true, verifiedSqlPromotion: 'support-index-postal-trigger-and-retry-job',
     requiredLedgerVersions: Object.freeze(['20261129120000']),
