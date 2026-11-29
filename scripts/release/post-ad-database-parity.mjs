@@ -113,11 +113,16 @@ export function databaseParityPostflightSql(environment) {
   const sellerImpl = 'app_security.impl_seller_submit_listing(uuid)';
   const sellerRpc = 'public.seller_submit_listing(uuid)';
   const familyRpc = index===1 ? 'public.seller_submit_listing(uuid,integer)' : 'public.seller_submit_family_listing(uuid,integer)';
+  const wrapper = (rpc, impl, definer) =>
+    'exists(select 1 from pg_catalog.pg_proc w join pg_catalog.pg_proc i on w.proowner=i.proowner where w.oid=' +
+    signature(rpc) + ' and i.oid=' + signature(impl) + ' and ' + (definer ? '' : 'not ') +
+    'w.prosecdef and i.prosecdef and pg_catalog.strpos(w.prosrc,' +
+    quote(impl.split('(')[0] + '(') + ')>0)';
   return "begin read only; set local statement_timeout='15s'; select jsonb_build_object(" +
     "'exact_bodies_and_environment',("+[...hashes,...absent].join(' and ')+"),"+
-    "'media_worker_acl',("+acl(mediaImpl,['service_role'])+" and "+acl(mediaRpc,['service_role'])+"),"+
-    "'admin_wrapper_acl',("+acl(adminImpl,['service_role'])+" and "+acl(adminRpc,['authenticated','service_role'])+"),"+
-    "'seller_acl',("+acl(sellerImpl,['authenticated'])+" and "+acl(sellerRpc,['authenticated'])+" and "+acl(familyRpc,['authenticated'])+"),"+
+    "'media_worker_acl',("+acl(mediaImpl,['service_role'])+" and "+acl(mediaRpc,['service_role'])+" and "+wrapper(mediaRpc,mediaImpl,true)+"),"+
+    "'admin_wrapper_acl',("+acl(adminImpl,['service_role'])+" and "+acl(adminRpc,['authenticated','service_role'])+" and "+wrapper(adminRpc,adminImpl,true)+"),"+
+    "'seller_acl',("+acl(sellerImpl,['authenticated'])+" and "+acl(sellerRpc,['authenticated'])+" and "+acl(familyRpc,['authenticated'])+" and "+wrapper(sellerRpc,sellerImpl,false)+"),"+
     "'internal_grants',("+internalGrants.join(' and ')+"),"+
     "'standardized_messages',("+messageChecks.join(' and ')+"),"+
     "'review_invalidation_trigger',exists(select 1 from pg_catalog.pg_trigger t join pg_catalog.pg_attribute a on a.attrelid=t.tgrelid and a.attname='processing_status' where t.tgrelid='public.listing_media'::pg_catalog.regclass and t.tgname='trg_listing_media_after_processing_update' and t.tgfoid='public.handle_listing_media_after_processing_update()'::pg_catalog.regprocedure and t.tgtype=17 and t.tgenabled in ('O','A') and t.tgqual is null and t.tgnargs=0 and t.tgattr::text=a.attnum::text)); commit;";

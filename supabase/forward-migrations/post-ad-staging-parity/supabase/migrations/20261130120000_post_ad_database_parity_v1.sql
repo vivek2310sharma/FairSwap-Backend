@@ -22,6 +22,30 @@ begin
     or is_prod is distinct from (pg_catalog.to_regclass('app_security.production_submission_permits') is not null) then
     raise exception 'POST_AD_DATABASE_PARITY_ENVIRONMENT_DRIFT';
   end if;
+
+  -- Tightening implementation ACLs must not break the existing public RPCs.
+  if not exists (
+    select 1 from pg_catalog.pg_proc w join pg_catalog.pg_proc i on w.proowner=i.proowner
+    where w.oid=pg_catalog.to_regprocedure('public.admin_revoke_verification(uuid,text)')
+      and i.oid=pg_catalog.to_regprocedure('app_security.impl_admin_revoke_verification(uuid,text)')
+      and w.prosecdef and i.prosecdef
+      and w.proconfig @> ARRAY['search_path=""']::text[]
+      and pg_catalog.strpos(w.prosrc,'app_security.impl_admin_revoke_verification(')>0
+  ) or not exists (
+    select 1 from pg_catalog.pg_proc w join pg_catalog.pg_proc i on w.proowner=i.proowner
+    where w.oid=pg_catalog.to_regprocedure('public.record_media_processing_result(uuid,jsonb,jsonb,text,text)')
+      and i.oid=pg_catalog.to_regprocedure('app_security.impl_record_media_processing_result(uuid,jsonb,jsonb,text,text)')
+      and w.prosecdef and i.prosecdef
+      and w.proconfig @> ARRAY['search_path=""']::text[]
+      and pg_catalog.strpos(w.prosrc,'app_security.impl_record_media_processing_result(')>0
+  ) or not exists (
+    select 1 from pg_catalog.pg_proc w join pg_catalog.pg_proc i on w.proowner=i.proowner
+    where w.oid=pg_catalog.to_regprocedure('public.seller_submit_listing(uuid)')
+      and i.oid=pg_catalog.to_regprocedure('app_security.impl_seller_submit_listing(uuid)')
+      and not w.prosecdef and i.prosecdef
+      and pg_catalog.strpos(w.prosrc,'app_security.impl_seller_submit_listing(')>0
+  ) then raise exception 'POST_AD_DATABASE_PARITY_WRAPPER_DRIFT'; end if;
+
   -- Preserve the existing review invalidation authority and its exact trigger.
   if not exists (
     select 1 from pg_catalog.pg_trigger t

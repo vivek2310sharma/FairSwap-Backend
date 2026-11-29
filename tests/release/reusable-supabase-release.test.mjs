@@ -16,7 +16,9 @@ import {
 } from '../../scripts/release/wearables-v1-release.mjs';
 import {readTabletsLedger, verifyTabletsLedger} from '../../scripts/release/tablets-v1-release.mjs';
 import {assertLedgerOrdering, assertPreflight, parseLedgerVersions, postflightKeys, postflightQuery, preflightEnabledQuery, preflightQuery, readZipEntries, recoveredFoundationSha, requireStageEvidence, runAccessoriesPostflight, runLivePreflight, validateReceipt, verifyAccessoriesLedger, verifyHistoryPreserved, verifyWebDeployments} from '../../scripts/release/accessories-v1-release.mjs';
-import {adoptExistingInstallation, parsePendingDryRun, verifyLedgerVersion, verifyRemotePostflight, assertAccountSecurityEmailTail, assertFamilyChooserLedger, assertRemainingCategoriesLedger, releaseReusable, releaseV3ProductionBatch, subprocessFailure, REFS, readMobileCatalogueSnapshot, verifyMobileCataloguePostflight, verifyMobileCatalogueTestReceipt} from '../../scripts/release/reusable-supabase-release.mjs';
+import {adoptExistingInstallation, parsePendingDryRun, verifyLedgerVersion, verifyRemotePostflight, assertAccountSecurityEmailTail, assertFamilyChooserLedger, assertRemainingCategoriesLedger, releaseReusable, releaseV3ProductionBatch, subprocessFailure, REFS, readMobileCatalogueSnapshot, verifyMobileCataloguePostflight, verifyMobileCatalogueTestReceipt, verifySqlPromotionReceipt} from '../../scripts/release/reusable-supabase-release.mjs';
+import {DATABASE_PARITY_SCOPE, DATABASE_PARITY_POSTFLIGHT_KEYS, databaseParityPostflightSql} from '../../scripts/release/post-ad-database-parity.mjs';
+import {parityFixtureCommon, parityFixtureTest, parityFixtureProd} from './post-ad-database-parity-fixture.mjs';
 import {
   IDV_DIGILOCKER_CANDIDATE, IDV_DIGILOCKER_FUNCTIONS, IDV_DIGILOCKER_POSTFLIGHT, IDV_DIGILOCKER_PREFLIGHT, IDV_DIGILOCKER_SCOPE, IDV_DIGILOCKER_TAIL,
   IDV_DIGILOCKER_PRODUCTION_TAIL, idvDigilockerTail,
@@ -590,7 +592,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'canonical-family-chooser-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'canonical-family-chooser-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -3676,7 +3678,7 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
     assert.equal(productionJobRuns(yaml, {candidate: 'post-ad-family-photo-parity', target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
   }
   assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
-    'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'taxonomy-v2-catalogue',
+    'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
     'taxonomy-v2-foundation', 'v3-provider-neutral-activation']);
 });
 
@@ -5690,9 +5692,10 @@ async function checkProjectBoundConnection(id) {
   const candidate = getCandidate(id);
   const cleanup = id === 'backend-cleanup-v1';
   const photoParity = id === 'post-ad-family-photo-parity';
+  const databaseParity = id === 'post-ad-database-parity-v1';
   const statementsSha256 = cleanup ? candidate.statementsSha256 : 'b'.repeat(64);
-  const history = [...baseHistory, ...candidate.requiredLedgerVersions].sort();
-  const priorRows = history.map(version => ({
+  let history = [...new Set([...baseHistory, ...candidate.requiredLedgerVersions, ...(databaseParity ? ['20261130110000'] : [])])].sort();
+  let priorRows = history.map(version => ({
     version, name: Object.values(CANDIDATES).find(c => c.version === version)?.filename.slice(15, -4) ?? 'fixture',
     hasStatements: true, statementCount: 1, statementsSha256: 'a'.repeat(64)
   }));
@@ -5734,6 +5737,8 @@ async function checkProjectBoundConnection(id) {
           }
           if (query.includes('get_seller_ordinary_goods_context')) return JSON.stringify(postflight);
           if (photoParity && query.includes('impl_submit_test_family')) return query.includes('family_photo_parity') ? JSON.stringify({family_photo_parity:true}) : 'true';
+          if (databaseParity && query.includes('exact_bodies_and_environment'))
+            return JSON.stringify(Object.fromEntries(DATABASE_PARITY_POSTFLIGHT_KEYS.map(key=>[key,true])));
           if (cleanup && query.includes('idx_support_tickets_user')) return 'true';
           if (query.includes('schema_migrations')) return JSON.stringify(applied ? [...priorRows, {
             version:candidate.version, name:candidate.filename.slice(15,-4), hasStatements:true,
@@ -5774,6 +5779,22 @@ async function checkProjectBoundConnection(id) {
         assert.equal(receipt.status,'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED');
         assert.equal(receipt.ledgerStatementsSha256, statementsSha256);
         assert.deepEqual(calls,['identity','fetch','list','dry-run','apply','list']);
+        if (databaseParity) {
+          projectRef = REFS.FairSwapProd;
+          boundUrl = undefined;
+          calls.length = 0;
+          applied = false;
+          history = history.filter(v=>v!=='20261130110000');
+          priorRows = priorRows.filter(v=>v.version!=='20261130110000');
+          const promote = digest => releaseReusable({candidateId:id,environment:'FairSwapProd',
+            context:{...baseEnv,TARGET:'test',SQL_PROMOTION_TEST_LEDGER_SHA:digest},receiptDir:dir,runner});
+          await assert.rejects(promote(''),/POST_AD_DATABASE_PARITY_TEST_EVIDENCE_REQUIRED/);
+          assert.deepEqual(calls,[]);
+          const promoted = await promote(receipt.ledgerStatementsSha256);
+          assert.equal(promoted.ledgerStatementsSha256,receipt.ledgerStatementsSha256);
+          assert.equal(promoted.testLedgerStatementsSha256,receipt.ledgerStatementsSha256);
+          assert.deepEqual(calls,['identity','fetch','list','dry-run','apply','list']);
+        }
         if (cleanup) {
           calls.length = 0;
           const resumed = await run();
@@ -5795,7 +5816,7 @@ async function checkProjectBoundConnection(id) {
     } finally { rmSync(dir, {recursive:true,force:true}); }
   }
 }
-for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'post-ad-family-photo-parity']) {
+for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1']) {
   test(`${id} uses a project-bound TLS URL and fails closed before fetch on identity mismatch`,
     () => checkProjectBoundConnection(id));
 }
