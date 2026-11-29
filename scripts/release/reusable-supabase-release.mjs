@@ -412,7 +412,7 @@ export async function verifyRemotePostflight(environment, candidateId, psqlUrl, 
             from app_security.ordinary_goods_contracts_v3 where slug in ('v2-dogs','v2-other-pets')),
         'staff_intake_guard',exists(select 1 from pg_proc where proname='bounded_goods_staff_intake_guard_v3' and prosecdef),
         'folding_contract',exists(select 1 from app_security.ordinary_goods_contracts_v3 g, jsonb_array_elements(g.fields) f
-          where g.slug='v2-strollers-prams' and f->>'key'='folding' and f->'choices' ? 'Not applicable (non-folding)'));
+          where g.slug='v2-strollers-prams' and f->>'key'='folding' and f->'required'='true'::jsonb and f->'choices' ? 'Not applicable (non-folding)'));
       commit;`, psqlUrl, env, runner, 'postflight_sql').trim());
     if (result.catalogue_leaf_count !== 63 || !['owner_context','owner_acl','conditional_safety','rehoming','staff_intake_guard','folding_contract'].every(key => result[key] === true))
       throw new Error('POST_AD_QUALITY_POSTFLIGHT_FAILED');

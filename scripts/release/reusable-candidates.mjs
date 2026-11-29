@@ -100,7 +100,7 @@ export const CANDIDATES = Object.freeze({
     id: 'post-ad-quality-release', version: '20261129120000',
     filename: '20261129120000_post_ad_quality_release.sql',
     path: 'supabase/forward-migrations/post-ad-quality-release/supabase/migrations/20261129120000_post_ad_quality_release.sql',
-    sha256: '354f6dc121dffe26124306ff58189a95054eb0f9103cec54dcc5629653f6c7e2',
+    sha256: '4847733d8eadcaa7b239fd956d6649b0a21635b0a6e577e23d028620e3fcbe94',
     description: 'Owner-only seller context, category safety and free rehoming quality fixes',
     postAdQualityRelease: true, stage: 'catalogue', autoPromote: false,
     requiredLedgerVersions: Object.freeze(['20261118092010', '20261119114512', '20261123123000', '20261123190000']),

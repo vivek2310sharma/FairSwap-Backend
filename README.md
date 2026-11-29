@@ -90,3 +90,8 @@ the next stage requires explicit CTO approval.
 ## HDR-03 Production preparation — 23 October 2026
 
 Read-only live inspection now records 57 Production versions (ending 20261022110410). The older 52-version snapshot above is historical. The [isolated HDR-03 release package](releases/production/hdr-03/README.md) pins this exact ledger and contains one forward-only migration, verification and recovery preflight. It is prepared for review, not installed or approved; Test acceptance, backup/restore proof and complete Production-clone rehearsal remain open. Never deploy the mixed historical source bundle.
+
+
+## Post Ad quality release candidate (29 November 2026)
+
+Migration `20261129120000_post_ad_quality_release.sql` adds authenticated-owner-only ordinary-goods context readback, conditional power safety, explicit folding applicability, and free-only pet rehoming condition handling. Existing category, identity, moderation, ownership and publication gates remain authoritative. The migration is pinned in the existing reusable release workflow; deploy to Test and verify before Production. The existing disposable V3 database runner executes the original seven regression assertions plus folding and powered-subtype negatives on the actual migrated schema. No unregistered pgTAP suite is claimed as executed; the immutable 58-migration baseline and its separate pgTAP evidence contract are unchanged. Hosted deployment and verification are pending.

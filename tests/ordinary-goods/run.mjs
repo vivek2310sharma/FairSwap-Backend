@@ -563,11 +563,16 @@ try {
   // all earlier publication, ownership and clean-scan assertions have passed.
   await migrate(base+"post-ad-quality-release/supabase/migrations/20261129120000_post_ad_quality_release.sql");
   const sellerContext = id => scalar("select public.get_seller_ordinary_goods_context($1::uuid)",[id]);
+  // The seven original standalone pgTAP assertions run here against the
+  // migrated V3 schema, instead of an unregistered baseline-only pgTAP file.
+  const bookListing = await scalar("select l.id from public.listings l join app_security.ordinary_goods_contracts_v3 g on g.category_id=l.category_id where g.slug='v2-books' and l.seller_id=$1 limit 1",[owner]);
+  assert.ok(bookListing);
   await role("anon");
-  await assert.rejects(sellerContext(petListing), /permission denied|Authentication required/);
+  await assert.rejects(sellerContext(bookListing), {code:"42501"});
   await role("authenticated", other);
-  await assert.rejects(sellerContext(petListing), /Listing unavailable or access denied/);
+  await assert.rejects(sellerContext(bookListing), {code:"42501",message:"Listing unavailable or access denied"});
   await role("authenticated", owner);
+  assert.equal((await sellerContext(bookListing)).slug,"v2-books");
   assert.equal((await sellerContext(petListing)).slug,"v2-dogs");
   await db.exec("reset role");
 
@@ -576,14 +581,21 @@ try {
       [postLaunchDefs.find(d=>d.slug===slug).category_id,title,description,condition,priceType,price,
         JSON.stringify({safety_confirmed:true,defects:"",...answers})]);
   await validateQuality("v2-books","Clean Code Book","Paperback in good readable condition.",{book_title:"Clean Code"});
-  await assert.rejects(validateQuality("v2-washing-machines","Front Load Washer","Working washing machine in good condition.",{capacity:7}),/ORDINARY_GOODS_INVALID_DETAILS/);
+  await assert.rejects(validateQuality("v2-washing-machines","Front Load Washer","Working washing machine in good condition.",{capacity:7}),{code:"22023",message:"ORDINARY_GOODS_INVALID_DETAILS"});
   await validateQuality("v2-aquariums-fish-supplies","Empty glass tank","Glass tank in good condition.",{item_type:"Empty tank"});
   await assert.rejects(validateQuality("v2-aquariums-fish-supplies","Aquarium pump","Working pump in good condition.",{item_type:"Pump"}),/ORDINARY_GOODS_INVALID_DETAILS/);
   await validateQuality("v2-aquariums-fish-supplies","Aquarium pump","Working pump in good condition.",{item_type:"Pump",power_safe:true});
+  const strollerFields=await scalar("select fields from app_security.ordinary_goods_contracts_v3 where slug='v2-strollers-prams'");
+  assert.equal(strollerFields.find(f=>f.key==="folding").required,true);
   await validateQuality("v2-strollers-prams","Fixed frame pram","Fixed frame with working brakes.",{item_type:"Pram",brakes:"Working",folding:"Not applicable (non-folding)",included:"Complete"});
+  await validateQuality("v2-strollers-prams","Non-folding pram","This pram does not fold. Fixed frame with working brakes.",{item_type:"Pram",brakes:"Working",folding:"Not applicable (non-folding)",included:"Complete"});
+  await assert.rejects(validateQuality("v2-strollers-prams","Baby pram","This pram does not fold properly.",{item_type:"Pram",brakes:"Working",folding:"Not applicable (non-folding)",included:"Complete"}),/ORDINARY_GOODS_INVALID_DETAILS/);
+  await assert.rejects(validateQuality("v2-strollers-prams","Baby pram","Fixed frame with working brakes.",{item_type:"Pram",brakes:"Working",included:"Complete"}),/ORDINARY_GOODS_INVALID_DETAILS/);
+  await assert.rejects(validateQuality("v2-aquariums-fish-supplies","Empty glass tank","Glass tank in good condition.",{item_type:"Empty tank",defects:"LED light needs replacing"}),/ORDINARY_GOODS_INVALID_DETAILS/);
   await assert.rejects(validateQuality("v2-strollers-prams","Folding pram","Folding frame with working brakes.",{item_type:"Pram",brakes:"Working",folding:"Not applicable (non-folding)",included:"Complete"}),/ORDINARY_GOODS_INVALID_DETAILS/);
   await validateQuality("v2-strollers-prams","Folding pram","Folding frame with working brakes.",{item_type:"Pram",brakes:"Working",folding:"Locks securely",included:"Complete"});
-  await assert.rejects(validateQuality("v2-dogs","Puppy for sale","Commercial puppy sale with kennel papers.",validPetPayload.answers,null,"free",0),/PET_REHOMING_COMMERCIAL_FORBIDDEN/);
+  await validateQuality("v2-dogs","Friendly Indie Dog","Healthy vaccinated dog for free adoption with no adoption fee.",validPetPayload.answers,null,"free",0);
+  await assert.rejects(validateQuality("v2-dogs","Puppy for sale","Commercial puppy sale with kennel papers.",validPetPayload.answers,null,"free",0),{code:"22023",message:"PET_REHOMING_COMMERCIAL_FORBIDDEN"});
 
   // The actual seller path (not just validation) must accept a null condition,
   // keep rehoming free, and create a pending-review listing.
