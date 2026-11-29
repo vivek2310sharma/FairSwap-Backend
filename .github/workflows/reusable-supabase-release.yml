@@ -4,31 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       candidate:
-        description: 'Approved candidate ID (e.g. moderation-analytics-v1)'
+        description: 'Approved pending release or recovery operation'
         required: true
-        default: 'moderation-analytics-v1'
+        default: 'accessories-v1-foundation'
         type: choice
         options:
-          - moderation-analytics-v1
-          - moderation-azure-v1
-          - moderation-switching-v1
-          - v3-provider-neutral-activation
-          - moderation-google-cloud-v1
-          - mobile-catalogue-india-v1
-          - listing-validity-365
-          - taxonomy-v2-foundation
-          - taxonomy-v2-catalogue
-          - idv-digilocker-v1
-          - idv-digilocker-oidc-v2
           # FairSwapTest only: testOnly, never promoted; Production is refused by the registry, the runner and the production job.
           - idv-digilocker-required-gate
           # FairSwapTest only (gate stays ON): testOnly, never promoted; Production is refused by the registry, the runner and the production job.
           - idv-digilocker-aadhaar-acr
           # FairSwapTest only: fixed ACR request, signed DigiLocker ID; no signed response ACR required.
           - idv-digilocker-acr-request-only
-          # Test→Production protected signed DigiLocker parity, mandatory identity gate ON.
-          - idv-digilocker-prod-parity
-          - account-security-email-v2
           - accessories-v1-foundation
           - accessories-v1-activation
           - tablets-v1-foundation
@@ -45,8 +31,6 @@ on:
           - regulated-vehicle-drafts-v3
           - specialist-vehicle-draft-binding-v3
           - v3-require-active-seller-identity
-          - canonical-family-chooser-v1
-          - remaining-categories-launch-v1
           - v3-test-remaining-batch
           - v3-production-disabled-batch
           - v3-books-activate

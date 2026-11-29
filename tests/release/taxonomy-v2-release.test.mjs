@@ -62,7 +62,7 @@ test('Production is rejected before any subprocess without same-run Test evidenc
 });
 test('existing workflow requires successful Test, hash-verified receipt and taxonomy proof before Production',()=>{
  const w=read('.github/workflows/reusable-supabase-release.yml');
- assert.match(w,/- taxonomy-v2-foundation\n/);
+ assert.doesNotMatch(w,/^ {10}- taxonomy-v2-foundation$/m);
  assert(w.indexOf('sha256sum --check --status')<w.indexOf('Verify Taxonomy V2 Test postflight receipt'));
  assert(w.includes("inputs.candidate != 'taxonomy-v2-foundation' || needs.verify_test.outputs.taxonomy_ledger_sha != ''"));
  assert(w.includes("inputs.candidate != 'listing-validity-365' && inputs.candidate != 'taxonomy-v2-foundation' && inputs.candidate != 'taxonomy-v2-catalogue')"));

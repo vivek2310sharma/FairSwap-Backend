@@ -61,7 +61,7 @@ test('Package 2 receipt cannot reuse a foundation proof, another source, attempt
 });
 test('existing workflow gates catalogue Production on verified same-run Test proof and required CI',()=>{
  const w=read('.github/workflows/reusable-supabase-release.yml');
- assert.match(w,/- taxonomy-v2-catalogue\n/);assert.match(w,/verifyCatalogueTestReceipt/);
+ assert.doesNotMatch(w,/^ {10}- taxonomy-v2-catalogue$/m);assert.match(w,/verifyCatalogueTestReceipt/);
  assert(w.includes("inputs.candidate != 'taxonomy-v2-catalogue' || needs.verify_test.outputs.taxonomy_ledger_sha != ''"));
  assert(w.includes("&& inputs.candidate != 'taxonomy-v2-catalogue')"));
  const ci=read('.github/workflows/backend-ci.yml');

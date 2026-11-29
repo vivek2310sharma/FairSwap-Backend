@@ -358,7 +358,7 @@ test('workflow syntax contains required security checks', () => {
   assert(yaml.includes('inputs.approved_sha == github.sha'));
   assert(yaml.includes('github.event.repository.private == true'));
   assert.doesNotMatch(yaml, /^ {4}environment:/m);
-  assert(yaml.includes('- moderation-azure-v1'));
+  assert.doesNotMatch(yaml, /^ {10}- moderation-azure-v1$/m);
 });
 
 test('Azure moderation postflight query is evaluated for moderation-azure-v1 candidate', async () => {
@@ -1263,7 +1263,8 @@ test('workflow verifies the deployed Web release before any database step and us
 
 test('workflow gates Production behind verified evidence and keeps moderation auto-promotion', () => {
   const yaml = readFileSync(join(process.cwd(), '.github/workflows/reusable-supabase-release.yml'), 'utf8');
-  for (const id of ['accessories-v1-foundation', 'accessories-v1-activation', 'moderation-analytics-v1']) assert(yaml.includes(`- ${id}`));
+  for (const id of ['accessories-v1-foundation', 'accessories-v1-activation']) assert(yaml.includes(`- ${id}`));
+  assert.doesNotMatch(yaml, /^ {10}- moderation-analytics-v1$/m);
   for (const input of ['target:', 'web_staging_sha:', 'web_production_sha:', 'test_foundation_run_id:', 'test_activation_run_id:', 'prod_foundation_run_id:']) assert(yaml.includes(input));
   assert(yaml.includes('requireStageEvidence'));
   assert(yaml.includes('needs: [verify, test, verify_test]'));
@@ -3252,7 +3253,7 @@ test('Mobile Catalogue is checksum-pinned and dispatches only through Test with 
   assert.throws(() => plan('production'), /TARGET_NOT_SUPPORTED/);
   assert.throws(() => plan('adopt'), /ADOPTION_NOT_REGISTERED/);
   const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
-  assert.match(yaml, /- mobile-catalogue-india-v1\n/);
+  assert.doesNotMatch(yaml, /^ {10}- mobile-catalogue-india-v1$/m);
   assert.ok(yaml.indexOf('sha256sum --check --status') < yaml.indexOf('Verify Mobile Catalogue Test postflight receipt'));
   assert.ok(yaml.includes("needs.test.result == 'success' && needs.verify_test.result == 'success' &&"));
   assert.ok(yaml.includes("inputs.candidate != 'mobile-catalogue-india-v1' || needs.verify_test.outputs.mobile_catalogue_ledger_sha != ''"));
@@ -3478,7 +3479,7 @@ test('IDV DigiLocker V1 is pinned to the reviewed migration and reaches Producti
   assert.throws(() => planDispatch({candidateId: v2.candidate.id, target: 'production'}), /TARGET_NOT_SUPPORTED/);
   assert.throws(() => planDispatch({candidateId: 'idv-digilocker-v2', target: 'test'}), /UNKNOWN_CANDIDATE/);
   const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
-  assert.match(yaml, /- idv-digilocker-v1\n {10}- idv-digilocker-oidc-v2\n/);
+  assert.doesNotMatch(yaml, /^ {10}- idv-digilocker-(?:v1|oidc-v2)$/m);
   assert.ok(yaml.indexOf('sha256sum --check --status') < yaml.indexOf('Verify IDV DigiLocker V1 Test postflight receipt'));
   assert.ok(yaml.includes("inputs.candidate != 'idv-digilocker-v1' || needs.verify_test.outputs.idv_digilocker_ledger_sha != ''"));
   assert.ok(yaml.includes("inputs.candidate != 'idv-digilocker-oidc-v2' || needs.verify_test.outputs.idv_digilocker_ledger_sha != ''"));
@@ -4426,7 +4427,8 @@ test('IDV required gate: exact Test-only registry entry, source-derived pins, an
   }
 
   const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
-  assert.match(yaml, /- idv-digilocker-oidc-v2\n(?: {10}#[^\n]*\n)? {10}- idv-digilocker-required-gate\n/);
+  assert.doesNotMatch(yaml, /^ {10}- idv-digilocker-oidc-v2$/m);
+  assert.match(yaml, /^ {10}- idv-digilocker-required-gate$/m);
   assert.ok(yaml.includes("inputs.candidate != 'v3-test-remaining-batch' && inputs.candidate != 'idv-digilocker-required-gate' &&"));
   assert.ok(yaml.includes("if: ${{ inputs.candidate == 'idv-digilocker-required-gate' }}"));
   assert.ok(yaml.includes('verifyIdvDigilockerRequiredTestReceipt'));
@@ -5573,4 +5575,17 @@ test('remaining categories releaseReusable tests actual Test apply and Productio
   assert.equal(prodReceipt.candidateId, candidate.id);
   assert.equal(prodReceipt.status, 'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED');
   assert.equal(prodReceipt.ledgerStatementsSha256, candidate.statementsSha256);
+});
+
+// Completed releases are retired from the dispatch menu, not erased from the registry or receipt verification.
+test('completed standalone releases are absent from the menu; recovery and activation remain selectable', () => {
+  const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  const menu = yaml.slice(yaml.indexOf('      candidate:\n'), yaml.indexOf('      v3_batch:\n'));
+  const options = [...menu.matchAll(/^ {10}- (.+)$/gm)].map(m => m[1]);
+  for (const id of ["moderation-analytics-v1","moderation-azure-v1","moderation-switching-v1","moderation-google-cloud-v1","mobile-catalogue-india-v1","listing-validity-365","taxonomy-v2-foundation","taxonomy-v2-catalogue","idv-digilocker-v1","idv-digilocker-oidc-v2","idv-digilocker-prod-parity","account-security-email-v2","canonical-family-chooser-v1","remaining-categories-launch-v1","v3-provider-neutral-activation"]) {
+    assert(!options.includes(id), id);
+    assert.equal(getCandidate(id).id, id);
+  }
+  for (const id of ['accessories-v1-foundation', 'idv-digilocker-required-gate', 'v3-goods-batch-activate', 'v3-goods-batch-deactivate']) assert(options.includes(id), id);
+  assert.equal(new Set(options).size, options.length);
 });
