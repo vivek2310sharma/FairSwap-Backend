@@ -558,6 +558,59 @@ try {
   await db.exec("reset role");
   assert.equal(await scalar("select status from public.listings where id=$1",[petListing]), "active");
   console.log("PASS remaining categories launch verified: pet rehoming constraints, free adoption, clean-scan requirement and staff intake publication");
+
+  // Exercise the new forward migration on the real disposable V3 schema, after
+  // all earlier publication, ownership and clean-scan assertions have passed.
+  await migrate(base+"post-ad-quality-release/supabase/migrations/20261129120000_post_ad_quality_release.sql");
+  const sellerContext = id => scalar("select public.get_seller_ordinary_goods_context($1::uuid)",[id]);
+  await role("anon");
+  await assert.rejects(sellerContext(petListing), /permission denied|Authentication required/);
+  await role("authenticated", other);
+  await assert.rejects(sellerContext(petListing), /Listing unavailable or access denied/);
+  await role("authenticated", owner);
+  assert.equal((await sellerContext(petListing)).slug,"v2-dogs");
+  await db.exec("reset role");
+
+  const validateQuality = (slug,title,description,answers,condition="good",priceType="fixed",price=35000) =>
+    scalar("select app_security.validate_ordinary_goods_v3($1::uuid,$2::text,$3::text,$4::text,$5::text,$6::integer,$7::jsonb)",
+      [postLaunchDefs.find(d=>d.slug===slug).category_id,title,description,condition,priceType,price,
+        JSON.stringify({safety_confirmed:true,defects:"",...answers})]);
+  await validateQuality("v2-books","Clean Code Book","Paperback in good readable condition.",{book_title:"Clean Code"});
+  await assert.rejects(validateQuality("v2-washing-machines","Front Load Washer","Working washing machine in good condition.",{capacity:7}),/ORDINARY_GOODS_INVALID_DETAILS/);
+  await validateQuality("v2-aquariums-fish-supplies","Empty glass tank","Glass tank in good condition.",{item_type:"Empty tank"});
+  await assert.rejects(validateQuality("v2-aquariums-fish-supplies","Aquarium pump","Working pump in good condition.",{item_type:"Pump"}),/ORDINARY_GOODS_INVALID_DETAILS/);
+  await validateQuality("v2-aquariums-fish-supplies","Aquarium pump","Working pump in good condition.",{item_type:"Pump",power_safe:true});
+  await validateQuality("v2-strollers-prams","Fixed frame pram","Fixed frame with working brakes.",{item_type:"Pram",brakes:"Working",folding:"Not applicable (non-folding)",included:"Complete"});
+  await assert.rejects(validateQuality("v2-strollers-prams","Folding pram","Folding frame with working brakes.",{item_type:"Pram",brakes:"Working",folding:"Not applicable (non-folding)",included:"Complete"}),/ORDINARY_GOODS_INVALID_DETAILS/);
+  await validateQuality("v2-strollers-prams","Folding pram","Folding frame with working brakes.",{item_type:"Pram",brakes:"Working",folding:"Locks securely",included:"Complete"});
+  await assert.rejects(validateQuality("v2-dogs","Puppy for sale","Commercial puppy sale with kennel papers.",validPetPayload.answers,null,"free",0),/PET_REHOMING_COMMERCIAL_FORBIDDEN/);
+
+  // The actual seller path (not just validation) must accept a null condition,
+  // keep rehoming free, and create a pending-review listing.
+  const qualitySession=randomUUID(),qualityMedia=randomUUID();
+  await role("authenticated",owner);
+  const qualityCreated=await scalar("select public.ordinary_goods_session_v3('v2-dogs',$1,'create')",[qualitySession]);
+  const qualityListing=qualityCreated.session.listing_id;
+  const qualityReserved=await scalar("select public.ordinary_goods_session_v3('v2-dogs',$1,'reserve',$2)",[qualitySession,qualityMedia]);
+  await role("service_role");
+  await scalar("select public.posting_v2_media_ready($1,$2,$3,400,20,20)",[qualitySession,qualityMedia,qualityReserved.media[0].attempt]);
+  await role("authenticated",owner);
+  const qualityPayload={...validPetPayload,session_id:qualitySession,media_ids:[qualityMedia],condition:null,
+    title:"Friendly Indie Dog",description:"Healthy vaccinated dog for free adoption with no adoption fee."};
+  await assert.rejects(scalar("select public.ordinary_goods_prepare_v3($1::jsonb)",[JSON.stringify({...qualityPayload,price_paise:5000})]),/PET_REHOMING_FREE_ONLY/);
+  assert.equal((await scalar("select public.ordinary_goods_prepare_v3($1::jsonb)",[JSON.stringify(qualityPayload)])).session.state,"finalizing");
+  await db.exec("reset role");
+  for (const name of ["original","thumb","medium","large"]) {
+    await db.query("insert into storage.objects values ($1,$2)",[name==="original"?"listing-originals":"listing-derivatives",qualityListing+"/"+qualityMedia+"/"+name+".webp"]);
+  }
+  await role("authenticated",owner);
+  assert.deepEqual(await scalar("select public.ordinary_goods_submit_v3($1::jsonb)",[JSON.stringify(qualityPayload)]),{success:true,listing_id:qualityListing});
+  assert.equal((await sellerContext(qualityListing)).slug,"v2-dogs");
+  await db.exec("reset role");
+  assert.deepEqual((await db.query("select status,condition,price_paise from public.listings where id=$1",[qualityListing])).rows[0],
+    {status:"pending_review",condition:null,price_paise:0});
+  console.log("PASS Post Ad quality migration executed: owner context, conditional safety, stroller folding, free rehoming and moderation boundary");
+
 } catch (error) {
   console.error(error.stack || error.message);
   process.exitCode=1;
