@@ -4,7 +4,7 @@
 // 1. Supabase + OpenAI (baseline two-check)
 // 2. Supabase + OpenAI + Azure (multimodal five-check)
 // 3. Supabase + OpenAI + Google (multimodal five-check)
-// 4. Supabase + OpenAI + Azure + Google (multimodal seven-check / dual-cloud)
+// 4. Supabase + OpenAI + Azure + Google (multimodal eight-check / dual-cloud)
 // Computes real byte-level SHA-256 hashes of private originals from 'listing-originals'.
 // Registers verifiable scan receipts before finalization.
 // Supabase authoritatively executes India fraud rules and OpenAI moderation for all listings.
@@ -13,13 +13,11 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { evaluateListingText } from "../../../src/lib/moderation/checker";
-import { evaluateIndiaRules } from "../../../src/lib/moderation/india/checker";
-import { evaluateOpenAiModeration } from "./openai-moderation-adapter";
+import { evaluateIndiaRules } from "../../../src/lib/moderation/india/checker.ts";
+import { evaluateOpenAiModeration } from "./openai-moderation-adapter.ts";
 
 export const INDIA_AZURE_RULESET_VERSION = "india_azure_v1.0.0" as const;
 export const INDIA_AZURE_EVALUATION_SCOPE = "multimodal_five_check" as const;
-export const INDIA_RULESET_VERSION = "india_v1.0.0" as const;
-export const INDIA_EVALUATION_SCOPE = "multimodal_five_check" as const;
 
 export const INDIA_GOOGLE_RULESET_VERSION = "india_google_v1.0.0" as const;
 export const INDIA_GOOGLE_EVALUATION_SCOPE = "multimodal_five_check" as const;
@@ -86,8 +84,6 @@ export const CloudScanResponseSchema = z.object({
   ),
 });
 
-export const AzureScanResponseSchema = CloudScanResponseSchema;
-
 export interface ModerationJobOptions {
   mode: "baseline" | "azure" | "google_cloud" | "dual_cloud";
   azureEndpoint?: string;
@@ -97,11 +93,6 @@ export interface ModerationJobOptions {
   openAiApiKey?: string;
   azureTimeoutMs?: number;
   googleCloudTimeoutMs?: number;
-  snapshotSettings?: {
-    automationEnabled: boolean;
-    azureEnabled: boolean;
-    googleCloudEnabled: boolean;
-  };
 }
 
 interface CloudScanDispatchResult {
@@ -424,7 +415,7 @@ export async function processClaimedModerationJob(
     failedChecks.push("check_openai_moderation");
   }
 
-  let verdict: "APPROVE" | "REJECT" | "FLAG" | "INCOMPLETE" = "APPROVE";
+  let verdict: "APPROVE" | "FLAG" | "INCOMPLETE" = "APPROVE";
   let rulesetVersion: string = INDIA_BASELINE_RULESET_VERSION;
   let scope: string = INDIA_BASELINE_EVALUATION_SCOPE;
 
@@ -438,140 +429,63 @@ export async function processClaimedModerationJob(
     verdict = "INCOMPLETE";
   }
 
-  // 4. Branch based on Mode
-  if (options.mode === "azure") {
-    rulesetVersion = INDIA_AZURE_RULESET_VERSION;
-    scope = INDIA_AZURE_EVALUATION_SCOPE;
+  // 4. Single-provider modes share the scan and result processing.
+  if (options.mode === "azure" || options.mode === "google_cloud") {
+    const google = options.mode === "google_cloud";
+    const endpoint = google ? options.googleCloudEndpoint : options.azureEndpoint;
+    const secret = google ? options.googleCloudSecret : options.azureSecret;
+    const configuredTimeout = google ? options.googleCloudTimeoutMs : options.azureTimeoutMs;
+    rulesetVersion = google ? INDIA_GOOGLE_RULESET_VERSION : INDIA_AZURE_RULESET_VERSION;
+    scope = google ? INDIA_GOOGLE_EVALUATION_SCOPE : INDIA_AZURE_EVALUATION_SCOPE;
 
-    if (!options.azureEndpoint || !options.azureSecret) {
-      failedChecks.push("azure_missing_configuration");
+    if (!endpoint || !secret) {
+      failedChecks.push(`${options.mode}_missing_configuration`);
       verdict = "INCOMPLETE";
     } else if (!baselineFlagged && !baselineIncomplete) {
-      // Execute Azure only if baseline passed cleanly
-      const maxJobBudgetMs = 50000;
-      const remainingFromJobStart = maxJobBudgetMs - (Date.now() - jobStartTime);
-      const configuredTimeout = options.azureTimeoutMs ?? 30000;
-      const budgetMs = Math.min(configuredTimeout, Math.max(0, remainingFromJobStart));
-
-      const azResult = await executeCloudProviderScan(
-        "azure",
-        options.azureEndpoint,
-        options.azureSecret,
-        job,
-        categorySlug,
-        computedMediaDigest,
-        mediaItems,
-        budgetMs
+      const remaining = Math.max(0, 50000 - (Date.now() - jobStartTime));
+      const result = await executeCloudProviderScan(
+        options.mode, endpoint, secret, job, categorySlug, computedMediaDigest, mediaItems,
+        Math.min(configuredTimeout ?? 30000, remaining)
       );
 
-      for (const c of azResult.completedChecks) {
-        if (!completedChecks.includes(c)) completedChecks.push(c);
-      }
-      for (const f of azResult.failedChecks) {
-        if (!failedChecks.includes(f)) failedChecks.push(f);
-      }
-      flags.push(...azResult.flags);
-      modelVersions = { ...modelVersions, ...azResult.modelVersions };
-
-      if (mediaItems.length > 0 && azResult.returnedMediaDigest !== computedMediaDigest) {
-        failedChecks.push("azure_media_digest_mismatch");
-        verdict = "INCOMPLETE";
-      }
-
-      // Supabase evaluates OCR texts and QR payloads
-      const mediaFraud = evaluateIndiaRules({
-        title: job.title,
-        description: job.description,
-        ocrTexts: azResult.extractedTexts,
-        qrPayloads: azResult.qrPayloads,
-      });
-      if (mediaFraud.flags.length > 0) {
-        flags.push(...mediaFraud.flags);
-      }
-      for (const text of [...azResult.extractedTexts, ...azResult.qrPayloads]) {
-        const ocrFraud = evaluateListingText({ title: "Media Text", description: text });
-        if (ocrFraud.outcome === "needs_review") {
-          flags.push(...ocrFraud.flags);
-        }
-      }
-
-      if (azResult.verdict === "REJECT" || azResult.verdict === "FLAG" || flags.length > 0) {
-        verdict = "FLAG";
-      } else if (azResult.verdict === "INCOMPLETE" || failedChecks.length > 0 || !azResult.success) {
-        verdict = "INCOMPLETE";
-      } else {
-        verdict = "APPROVE";
-      }
-    }
-  } else if (options.mode === "google_cloud") {
-    rulesetVersion = INDIA_GOOGLE_RULESET_VERSION;
-    scope = INDIA_GOOGLE_EVALUATION_SCOPE;
-
-    if (!options.googleCloudEndpoint || !options.googleCloudSecret) {
-      failedChecks.push("google_cloud_missing_configuration");
-      verdict = "INCOMPLETE";
-    } else if (!baselineFlagged && !baselineIncomplete) {
-      // Execute Google Cloud Run only if baseline passed cleanly
-      const maxJobBudgetMs = 50000;
-      const remainingFromJobStart = maxJobBudgetMs - (Date.now() - jobStartTime);
-      const configuredTimeout = options.googleCloudTimeoutMs ?? 30000;
-      const budgetMs = Math.min(configuredTimeout, Math.max(0, remainingFromJobStart));
-
-      const gResult = await executeCloudProviderScan(
-        "google_cloud",
-        options.googleCloudEndpoint,
-        options.googleCloudSecret,
-        job,
-        categorySlug,
-        computedMediaDigest,
-        mediaItems,
-        budgetMs
-      );
-
-      const gCheckMapping: Record<string, string> = {
+      const googleChecks: Record<string, string> = {
         check_vision_nsfw: "check_google_vision_nsfw",
         check_vision_category: "check_google_vision_category",
         check_ocr_qr: "check_google_ocr_qr",
       };
-      for (const c of gResult.completedChecks) {
-        const mapped = gCheckMapping[c] || c;
+      for (const check of result.completedChecks) {
+        const mapped = google ? googleChecks[check] ?? check : check;
         if (!completedChecks.includes(mapped)) completedChecks.push(mapped);
       }
-      for (const f of gResult.failedChecks) {
-        const mapped = gCheckMapping[f] || f;
+      for (const check of result.failedChecks) {
+        const mapped = google ? googleChecks[check] ?? check : check;
         if (!failedChecks.includes(mapped)) failedChecks.push(mapped);
       }
-      flags.push(...gResult.flags);
-      modelVersions = { ...modelVersions, ...gResult.modelVersions };
+      flags.push(...result.flags);
+      modelVersions = { ...modelVersions, ...result.modelVersions };
 
-      if (mediaItems.length > 0 && gResult.returnedMediaDigest !== computedMediaDigest) {
-        failedChecks.push("google_media_digest_mismatch");
-        verdict = "INCOMPLETE";
+      if (mediaItems.length > 0 && result.returnedMediaDigest !== computedMediaDigest) {
+        failedChecks.push(google ? "google_media_digest_mismatch" : "azure_media_digest_mismatch");
       }
 
-      // Supabase evaluates OCR texts and QR payloads
       const mediaFraud = evaluateIndiaRules({
         title: job.title,
         description: job.description,
-        ocrTexts: gResult.extractedTexts,
-        qrPayloads: gResult.qrPayloads,
+        ocrTexts: result.extractedTexts,
+        qrPayloads: result.qrPayloads,
       });
-      if (mediaFraud.flags.length > 0) {
-        flags.push(...mediaFraud.flags);
-      }
-      for (const text of [...gResult.extractedTexts, ...gResult.qrPayloads]) {
+      flags.push(...mediaFraud.flags);
+      for (const text of [...result.extractedTexts, ...result.qrPayloads]) {
         const ocrFraud = evaluateListingText({ title: "Media Text", description: text });
         if (ocrFraud.outcome === "needs_review") {
           flags.push(...ocrFraud.flags);
         }
       }
 
-      if (gResult.verdict === "REJECT" || gResult.verdict === "FLAG" || flags.length > 0) {
+      if (result.verdict === "REJECT" || result.verdict === "FLAG" || flags.length > 0) {
         verdict = "FLAG";
-      } else if (gResult.verdict === "INCOMPLETE" || failedChecks.length > 0 || !gResult.success) {
+      } else if (result.verdict === "INCOMPLETE" || failedChecks.length > 0 || !result.success) {
         verdict = "INCOMPLETE";
-      } else {
-        verdict = "APPROVE";
       }
     }
   }
@@ -810,7 +724,7 @@ export async function processClaimedModerationJob(
   let outcome = "checks_incomplete";
   if (verdict === "APPROVE") {
     outcome = "no_review_flags";
-  } else if (verdict === "REJECT" || verdict === "FLAG") {
+  } else if (verdict === "FLAG") {
     outcome = "needs_review";
   }
 

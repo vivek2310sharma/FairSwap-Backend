@@ -136,6 +136,28 @@ describe("FairSwap Google Cloud Moderation V1 - Scoped Automated Tests", () => {
     ],
   });
 
+  it.each([
+    [{}, "checks_incomplete"],
+    [{ flagged: true }, "needs_review"],
+  ])("keeps incomplete or uncategorized flags out of publication (%j)", async (response, outcome) => {
+    const supabase = createMockSupabase();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ results: [response] }), { status: 200 })
+    );
+    try {
+      await processClaimedModerationJob(mockJob, supabase as never, {
+        mode: "google_cloud",
+        openAiApiKey: "test-openai-key",
+        googleCloudEndpoint: "https://example.test",
+        googleCloudSecret: "test-google-secret",
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(supabase._rpcCalls.impl_finalize_moderation_result?.[0]?.p_outcome).toBe(outcome);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   // ---------------------------------------------------------------------------
   // 1. COMBINATION 1: Supabase + OpenAI (Baseline Two-Check)
   // ---------------------------------------------------------------------------

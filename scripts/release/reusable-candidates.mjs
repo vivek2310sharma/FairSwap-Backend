@@ -96,6 +96,16 @@ export const CANDIDATES = Object.freeze({
     remainingCategoriesLaunch: true, stage: 'catalogue', autoPromote: false,
     requiredLedgerVersions: Object.freeze(['20261118092010', '20261119114512', '20261123123000']),
   }),
+  'backend-cleanup-v1': Object.freeze({
+    id: 'backend-cleanup-v1', version: '20261130100000',
+    filename: '20261130100000_backend_cleanup_v1.sql',
+    path: 'supabase/forward-migrations/backend-cleanup-v1/20261130100000_backend_cleanup_v1.sql',
+    sha256: 'bea768d801c5072344a94c25e6ad36680d127a7318514c0658cfaab4d71f4364',
+    statementsSha256: '86e4ab71911be6b2472635abb33e0c1dd260a5de21c368875241f930e332bf29',
+    description: 'Clean up the support index, postal trigger and idle moderation dispatch',
+    autoPromote: true, verifiedSqlPromotion: 'support-index-postal-trigger-and-retry-job',
+    requiredLedgerVersions: Object.freeze(['20261129120000']),
+  }),
   'post-ad-quality-release': Object.freeze({
     id: 'post-ad-quality-release', version: '20261129120000',
     filename: '20261129120000_post_ad_quality_release.sql',
@@ -565,6 +575,10 @@ function need(ok, code) {
 export function planDispatch({candidateId, target = 'test', inputs = {}, context = {}}) {
   const candidate = getCandidate(candidateId);
   need(target === 'test' || target === 'production' || target === 'adopt', 'INVALID_TARGET');
+  if (candidate.verifiedSqlPromotion) {
+    need(target === 'test', 'SQL_PROMOTION_REQUIRES_TEST_DISPATCH');
+    return {candidate, target, priorRuns: [], webStagingSha: null, webProductionSha: null};
+  }
   if (candidate.accountSecurityEmail) {
     need(target !== 'adopt', 'ACCOUNT_SECURITY_EMAIL_ADOPTION_FORBIDDEN');
     return {candidate, target, priorRuns: [], webStagingSha: null, webProductionSha: null};

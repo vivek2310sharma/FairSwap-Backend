@@ -5,12 +5,12 @@ import {
   evaluateFakeCourierEscrow,
   evaluateSuspiciousContact,
   evaluateUnsupportedLanguage,
-} from "./rules";
+} from "./rules.ts";
 import {
   INDIA_RULESET_VERSION,
   INDIA_EVALUATION_SCOPE,
   type IndiaReviewFlag,
-} from "./contract";
+} from "./contract.ts";
 
 export interface IndiaListingInput {
   title: string;

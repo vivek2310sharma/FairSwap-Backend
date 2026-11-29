@@ -157,8 +157,12 @@ jobs:
           PG=tests/ratings/node_modules/@electric-sql/pglite/dist/index.js
           node scripts/ci/test-wearables-v1.mjs --catalogue-update --pglite-module="$PG" --web="$WEB"
           node scripts/ci/test-wearables-tablets-v1.mjs --catalogue-update --pglite-module="$PG" --web="$WEB"
-          node --test tests/release/reusable-supabase-release.test.mjs
           node --test tests/release/private-release-workflows.test.mjs
+
+      - name: Verify moderation providers and Backend cleanup migration
+        run: |
+          corepack pnpm exec vitest run --config vitest.moderation-azure.config.ts
+          node --test tests/release/backend-cleanup-v1.test.mjs
 
       - name: Require all 115 public search regression checks (pinned PGlite)
         timeout-minutes: 2
@@ -397,7 +401,7 @@ jobs:
           node tests/taxonomy-v2/run.mjs --category-count=53 --package=2 --native-bin="$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
           node tests/taxonomy-v2/run.mjs --category-count=55 --package=2 --native-bin="$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
 
-      - name: Require Accessories V1 release guards on native PostgreSQL 17
+      - name: Require reusable release guards, including native PostgreSQL 17 cases
         timeout-minutes: 4
         env:
           REQUIRE_REAL_PG: '1'
