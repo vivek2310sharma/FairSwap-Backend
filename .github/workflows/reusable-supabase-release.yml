@@ -115,7 +115,7 @@ jobs:
       foundation_ledger_sha: ${{ steps.plan.outputs.foundation_ledger_sha }}
       candidate_ledger_sha: ${{ steps.plan.outputs.candidate_ledger_sha }}
     if: >-
-      github.repository == 'vivek2310sharma/FairSwap-Backend' && github.event.repository.private == true &&
+      github.repository == 'vivek2310sharma/FairSwap-Backend' &&
       github.ref == 'refs/heads/main' &&
       github.actor == 'vivek2310sharma' &&
       (inputs.test_e2e_run_id != 'OWNER_APPROVED_WEARABLES_V1_E2E_WAIVER' ||

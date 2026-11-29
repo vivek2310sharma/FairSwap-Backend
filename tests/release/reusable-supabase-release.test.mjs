@@ -356,7 +356,10 @@ test('workflow syntax contains required security checks', () => {
   assert(yaml.includes('github.actor == \'vivek2310sharma\''));
   assert(yaml.includes('github.triggering_actor == \'vivek2310sharma\''));
   assert(yaml.includes('inputs.approved_sha == github.sha'));
-  assert(yaml.includes('github.event.repository.private == true'));
+  assert(yaml.includes("github.ref == 'refs/heads/main'"));
+  // Repository visibility is not an authorization condition; owner, reviewed SHA,
+  // CI, scoped credentials, environment and evidence checks remain mandatory.
+  assert.doesNotMatch(yaml, /github\.event\.repository\.(?:private|visibility)\b/);
   assert.doesNotMatch(yaml, /^ {4}environment:/m);
   assert.doesNotMatch(yaml, /^ {10}- moderation-azure-v1$/m);
 });
