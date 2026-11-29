@@ -1,15 +1,10 @@
 // supabase/functions/_shared/moderation-mode-selector.ts
 // Secure server-side moderation mode selector.
-// Supports 4 Supabase-controlled moderation combinations:
-// 1. Supabase + OpenAI (baseline): azureEnabled=false, googleCloudEnabled=false
-// 2. Supabase + OpenAI + Azure: azureEnabled=true, googleCloudEnabled=false
-// 3. Supabase + OpenAI + Google: azureEnabled=false, googleCloudEnabled=true
-// 4. Supabase + OpenAI + Azure + Google: azureEnabled=true, googleCloudEnabled=true
-// Fails closed if required system settings are missing or killswitch vetoes.
+// Fails closed if settings conflict, Google Cloud is active, or killswitch vetoes.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-export type ModerationProviderMode = "baseline" | "azure" | "google_cloud" | "dual_cloud";
+export type ModerationProviderMode = "baseline" | "azure" | "google_cloud";
 
 export interface ModerationSettingsState {
   automationEnabled: boolean;
@@ -98,27 +93,27 @@ export async function resolveModerationMode(
     };
   }
 
-  // Combination 4: Both Azure and Google Cloud enabled (dual cloud mode)
+  // Rule 2 & 4: Both provider flags true must fail closed
   if (azureEnabled && googleCloudEnabled) {
     return {
-      enabled: true,
-      allowed: true,
-      mode: "dual_cloud",
+      enabled: false,
+      allowed: false,
+      error: "MODERATION_PROVIDER_CONFLICT_FAIL_CLOSED",
       settings,
     };
   }
 
-  // Combination 3: Google Cloud only
+  // Rule 2 & 4: Google Cloud enabled without an implemented adapter must fail closed
   if (googleCloudEnabled) {
     return {
       enabled: true,
-      allowed: true,
+      allowed: false,
       mode: "google_cloud",
+      error: "UNIMPLEMENTED_PROVIDER: Google Cloud moderation adapter is not configured or implemented",
       settings,
     };
   }
 
-  // Combination 2: Azure only
   if (azureEnabled) {
     return {
       enabled: true,
@@ -128,7 +123,7 @@ export async function resolveModerationMode(
     };
   }
 
-  // Combination 1: Baseline default when neither cloud provider switch is active
+  // Baseline default when neither cloud provider switch is active
   return {
     enabled: true,
     allowed: true,

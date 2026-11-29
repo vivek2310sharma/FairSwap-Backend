@@ -6,6 +6,12 @@
     "../_shared/listing-moderation-worker": "../_shared/listing-moderation-worker.ts",
     "../../../src/lib/moderation/checker": "../../../src/lib/moderation/checker.ts",
     "../../../src/lib/moderation/contract": "../../../src/lib/moderation/contract.ts",
-    "../../../src/lib/moderation/rules": "../../../src/lib/moderation/rules.ts"
+    "../../../src/lib/moderation/rules": "../../../src/lib/moderation/rules.ts",
+    "../_shared/azure-moderation-worker": "../_shared/azure-moderation-worker.ts",
+    "../_shared/moderation-mode-selector": "../_shared/moderation-mode-selector.ts",
+    "../_shared/openai-moderation-adapter": "../_shared/openai-moderation-adapter.ts",
+    "../../../src/lib/moderation/india/checker": "../../../src/lib/moderation/india/checker.ts",
+    "../../../src/lib/moderation/india/rules": "../../../src/lib/moderation/india/rules.ts",
+    "../../../src/lib/moderation/india/contract": "../../../src/lib/moderation/india/contract.ts"
   }
 }
