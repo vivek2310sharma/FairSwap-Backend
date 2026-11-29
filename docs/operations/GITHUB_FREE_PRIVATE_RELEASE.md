@@ -113,3 +113,19 @@ The migration ledger records all 15 listed versions in both FairSwapTest and Fai
 - `canonical-family-chooser-v1`
 - `remaining-categories-launch-v1`
 - `v3-provider-neutral-activation`
+
+## Post Ad quality release: token-only database login
+
+For the reviewed `post-ad-quality-release` candidate, the existing project-scoped
+PAT can be used without the three permanent database connection settings when
+all three are absent. It must have Database (Read-write) and Database Pooling
+Config (Read) permissions for the correct project. The Management API discovers
+the project-bound session pooler and issues a short-lived CLI login; the pinned
+CLI still performs the candidate-only dry run, apply and exact migration ledger
+verification. Postflight uses the same verified TLS connection and postgres
+session role. The public CA certificates in `scripts/release/certs/` come from
+the Supabase CLI v2.117.0 tag
+(`apps/cli-go/internal/gen/types/templates/prod-ca-{2021,2025}.crt`).
+Other release paths continue to use their existing connection settings.
+A denied or malformed API response fails closed before applying SQL. Never
+log temporary credentials or add database passwords to repository source.

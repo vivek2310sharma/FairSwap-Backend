@@ -864,7 +864,7 @@ export async function verifyRemotePostflight(environment, candidateId, psqlUrl, 
 }
 
 function psqlQuery(query, psqlUrl, env, runner, phase) {
-  const args = ['-XqAt', '-v', 'ON_ERROR_STOP=1', '-d', psqlUrl, '-c', query];
+  const args = ['-XqAt', '-v', 'ON_ERROR_STOP=1', '-d', psqlUrl, ...(env.FAIRSWAP_TEMP_DB_LOGIN === 'true' ? ['-c', 'SET SESSION ROLE postgres'] : []), '-c', query];
   if (runner) return runner('psql', args, env);
   const res = spawnSync('psql', args, {env, encoding: 'utf8', timeout: 60000});
   if (res.error || res.status !== 0) throw subprocessFailure(res, phase);
@@ -917,6 +917,42 @@ export function assertRemainingCategoriesLedger(environment, candidate, ledger) 
   const ahead = ledger.filter(row => row.version >= candidate.version);
   if (ahead.length === 0) return {includeAll: false, ahead: []};
   throw new Error('REMAINING_CATEGORIES_UNEXPECTED_LEDGER_TAIL');
+}
+
+// Supabase CLI v2.117.0 uses the same Management API to obtain a short-lived
+// login. Keep all migration operations in the pinned CLI; never write the ledger
+// directly or put temporary credentials in argv, logs, receipts, or GitHub outputs.
+export async function temporaryDatabaseLogin(projectRef, token, fetcher = fetch) {
+  if (!Object.values(REFS).includes(projectRef) || !token)
+    throw new Error('REUSABLE_RELEASE_TOKEN_CONTEXT_REQUIRED');
+  const request = async (path, method, expected, body) => {
+    let response;
+    try {
+      response = await fetcher(`https://api.supabase.com/v1/projects/${projectRef}/${path}`, {
+        method, redirect: 'error', signal: AbortSignal.timeout(20000),
+        headers: {Authorization: `Bearer ${token}`, 'Content-Type': 'application/json'},
+        ...(body ? {body: JSON.stringify(body)} : {})
+      });
+    } catch { throw new Error('REUSABLE_RELEASE_TOKEN_API_UNREACHABLE'); }
+    if (response.status !== expected)
+      throw new Error(`REUSABLE_RELEASE_TOKEN_API_${path === 'cli/login-role' ? 'LOGIN' : 'POOLER'}_HTTP_${response.status}`);
+    try { return await response.json(); } catch { throw new Error('REUSABLE_RELEASE_TOKEN_API_INVALID_RESPONSE'); }
+  };
+  const pools = await request('config/database/pooler', 'GET', 200);
+  const primary = Array.isArray(pools) ? pools.filter(p => p.database_type === 'PRIMARY') : [];
+  if (primary.length !== 1) throw new Error('REUSABLE_RELEASE_TOKEN_POOLER_INVALID');
+  let pool;
+  try { pool = new URL((primary[0].connection_string ?? primary[0].connectionString).replace('[YOUR-PASSWORD]', '')); }
+  catch { throw new Error('REUSABLE_RELEASE_TOKEN_POOLER_INVALID'); }
+  if (!['postgres:', 'postgresql:'].includes(pool.protocol) ||
+      !/^aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(pool.hostname) ||
+      pool.username !== `postgres.${projectRef}` || pool.pathname !== '/postgres' ||
+      !['5432','6543'].includes(pool.port)) throw new Error('REUSABLE_RELEASE_TOKEN_POOLER_INVALID');
+  const login = await request('cli/login-role', 'POST', 201, {read_only:false});
+  if (!/^cli_login_[a-z0-9_]{1,48}$/.test(login?.role ?? '') ||
+      typeof login.password !== 'string' || !login.password || !Number.isSafeInteger(login.ttl_seconds) || login.ttl_seconds < 60)
+    throw new Error('REUSABLE_RELEASE_TOKEN_LOGIN_INVALID');
+  return {role: login.role, password: login.password, host: pool.hostname};
 }
 
 export async function releaseReusable({
@@ -1029,14 +1065,16 @@ export async function releaseReusable({
 
   // Validate environment variables and tokens
   const token = context.SUPABASE_ACCESS_TOKEN;
-  const dbPassword = context.CHAT_DATABASE_PASSWORD;
-  const poolerHost = context.CHAT_DB_POOLER_HOST;
+  let dbPassword = context.CHAT_DATABASE_PASSWORD;
+  let poolerHost = context.CHAT_DB_POOLER_HOST;
   const sslCert = context.CHAT_DB_SSL_ROOT_CERT_PEM;
-
-  if (!token || !dbPassword || !sslCert || !poolerHost) {
+  // Limit the new transport to the approved Post Ad candidate. Existing
+  // credential-based candidates and adoption paths are unchanged.
+  const tokenOnly = candidate.postAdQualityRelease === true && !dbPassword && !poolerHost && !sslCert;
+  if (!token || (!tokenOnly && (!dbPassword || !sslCert || !poolerHost))) {
     throw new Error('REUSABLE_RELEASE_MISSING_CREDENTIALS');
   }
-  if (!/^aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(poolerHost)) {
+  if (!tokenOnly && !/^aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(poolerHost)) {
     throw new Error('REUSABLE_RELEASE_INVALID_POOLER_HOST');
   }
 
@@ -1065,7 +1103,19 @@ export async function releaseReusable({
 
   try {
     const certPath = join(tempDir, 'ca.pem');
-    writeFileSync(certPath, validateRootCertificate(sslCert), {flag: 'wx', mode: 0o600});
+    // Public CA trust material is copied from the exact pinned Supabase CLI tag.
+    const certBundle = tokenOnly ? ['2021','2025'].map(year =>
+      validateRootCertificate(readFileSync(join(root, 'scripts/release/certs', `supabase-prod-ca-${year}.crt`), 'utf8'))).join('') :
+      validateRootCertificate(sslCert);
+    writeFileSync(certPath, certBundle, {flag: 'wx', mode: 0o600});
+    let loginRole = 'postgres';
+    if (tokenOnly) {
+      phase = 'temporary_login';
+      const login = await temporaryDatabaseLogin(projectRef, token, fetcher);
+      loginRole = login.role;
+      dbPassword = login.password;
+      poolerHost = login.host;
+    }
 
     const env = {
       ...process.env,
@@ -1075,10 +1125,11 @@ export async function releaseReusable({
       PGPASSWORD: dbPassword,
       SUPABASE_DB_PASSWORD: dbPassword,
       SUPABASE_ACCESS_TOKEN: token,
-      PGSSLROOTCERT: certPath
+      PGSSLROOTCERT: certPath,
+      FAIRSWAP_TEMP_DB_LOGIN: tokenOnly ? 'true' : 'false'
     };
 
-    const psqlUrl = `postgresql://postgres.${projectRef}@${poolerHost}:5432/postgres?sslmode=verify-full&sslrootcert=${encodeURIComponent(certPath)}&connect_timeout=10`;
+    const psqlUrl = `postgresql://${loginRole}.${projectRef}@${poolerHost}:5432/postgres?sslmode=verify-full&sslrootcert=${encodeURIComponent(certPath)}&connect_timeout=10`;
     const workspace = join(tempDir, 'workspace');
     mkdirSync(workspace, {mode: 0o700});
 
@@ -1086,17 +1137,36 @@ export async function releaseReusable({
     phase = 'init';
     run('supabase', ['init', '--workdir', workspace], env);
 
-    // 2. Link target project
-    phase = 'link';
-    run('supabase', ['link', '--project-ref', projectRef, '--workdir', workspace], env);
-    const linkedRef = readFileSync(join(workspace, 'supabase/.temp/project-ref'), 'utf8').trim();
-    if (linkedRef !== projectRef) {
-      throw new Error(`REUSABLE_RELEASE_LINKED_REF_MISMATCH: expected ${projectRef}, got ${linkedRef}`);
+    // 2. Link target project (permanent password path), or use the authenticated
+    // project-bound pooler URL directly. Never mint a second temporary role.
+    const historyTarget = tokenOnly ? ['--db-url', psqlUrl] : ['--linked'];
+    if (tokenOnly) {
+      phase = 'temporary_login_preflight';
+      // Supavisor may need a brief refresh after the API issues a login.
+      let connected = false;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const role = psqlQuery('select current_user;', psqlUrl, env, runner, phase).trim();
+          if (role !== 'postgres') throw new Error('REUSABLE_RELEASE_TOKEN_ROLE_MISMATCH');
+          connected = true; break;
+        } catch (error) {
+          if (error.message.includes('ROLE_MISMATCH') || attempt === 3) throw error;
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+      }
+      if (!connected) throw new Error('REUSABLE_RELEASE_TOKEN_LOGIN_FAILED');
+    } else {
+      phase = 'link';
+      run('supabase', ['link', '--project-ref', projectRef, '--workdir', workspace], env);
+      const linkedRef = readFileSync(join(workspace, 'supabase/.temp/project-ref'), 'utf8').trim();
+      if (linkedRef !== projectRef) {
+        throw new Error(`REUSABLE_RELEASE_LINKED_REF_MISMATCH: expected ${projectRef}, got ${linkedRef}`);
+      }
     }
 
     // 3. Fetch migration history independently
     phase = 'fetch';
-    run('supabase', ['migration', 'fetch', '--linked', '--workdir', workspace], env);
+    run('supabase', ['migration', 'fetch', ...historyTarget, '--workdir', workspace], env);
     const fetchedFiles = readdirSync(join(workspace, 'supabase/migrations'));
     if (fetchedFiles.length < 50) {
       throw new Error(`REUSABLE_RELEASE_UNEXPECTED_HISTORY_COUNT: ${fetchedFiles.length}`);
@@ -1104,7 +1174,7 @@ export async function releaseReusable({
 
     // Check if candidate migration is already recorded in remote ledger
     phase = 'initial_ledger_check';
-    const initialLedger = run('supabase', ['migration', 'list', '--linked', '--workdir', workspace], env);
+    const initialLedger = run('supabase', ['migration', 'list', ...historyTarget, '--workdir', workspace], env);
     let isAlreadyApplied = false;
     let beforeRemote = null;
     const catalogueUpdate = candidate.id === 'wearables-v11-catalogue';
@@ -1364,7 +1434,7 @@ export async function releaseReusable({
 
       // 7. Re-check migration ledger with exact match
       phase = 'ledger';
-      const ledgerOutput = run('supabase', ['migration', 'list', '--linked', '--workdir', workspace], env);
+      const ledgerOutput = run('supabase', ['migration', 'list', ...historyTarget, '--workdir', workspace], env);
       verifyLedgerVersion(ledgerOutput, candidate.version);
       if (ordered) verifyHistoryPreserved(beforeRemote, ledgerOutput, candidate.version);
       if (pinned) {

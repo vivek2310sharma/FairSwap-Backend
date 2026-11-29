@@ -5615,3 +5615,27 @@ test('Post Ad quality postflight fails closed on any missing contract or unsafe 
   assert.deepEqual(await call(checks),{status:'PASS',catalogue_leaf_count:63});
   for(const key of Object.keys(checks)) await assert.rejects(()=>call({...checks,[key]:false}),/POST_AD_QUALITY_POSTFLIGHT_FAILED/);
 });
+
+test('Post Ad token-only transport discovers the exact project pooler and obtains a temporary login without logging credentials', async () => {
+  const {temporaryDatabaseLogin} = await import('../../scripts/release/reusable-supabase-release.mjs');
+  const ref = REFS.FairSwapTest;
+  const calls = [];
+  const pool = {database_type:'PRIMARY',connection_string:`postgresql://postgres.${ref}:[YOUR-PASSWORD]@aws-0-ap-south-1.pooler.supabase.com:6543/postgres`};
+  const fetcher = async (url, opts) => {
+    calls.push({url,method:opts.method,body:opts.body});
+    assert.equal(opts.headers.Authorization,'Bearer mock-token');
+    assert.equal(opts.redirect,'error');
+    return opts.method === 'GET' ? new Response(JSON.stringify([pool]),{status:200}) :
+      new Response(JSON.stringify({role:'cli_login_postgres',password:'ephemeral',ttl_seconds:600}),{status:201});
+  };
+  assert.deepEqual(await temporaryDatabaseLogin(ref,'mock-token',fetcher),{role:'cli_login_postgres',password:'ephemeral',host:'aws-0-ap-south-1.pooler.supabase.com'});
+  assert.deepEqual(calls.map(c=>[c.url,c.method]),[
+    [`https://api.supabase.com/v1/projects/${ref}/config/database/pooler`,'GET'],
+    [`https://api.supabase.com/v1/projects/${ref}/cli/login-role`,'POST']]);
+  assert.deepEqual(JSON.parse(calls[1].body),{read_only:false});
+  for (const bad of [pool.connection_string.replace(ref,REFS.FairSwapProd),pool.connection_string.replace('pooler.supabase.com','evil.example')]) {
+    await assert.rejects(()=>temporaryDatabaseLogin(ref,'mock-token',async()=>new Response(JSON.stringify([{...pool,connection_string:bad}]),{status:200})),/TOKEN_POOLER_INVALID/);
+  }
+  await assert.rejects(()=>temporaryDatabaseLogin(ref,'mock-token',async()=>new Response('denied',{status:403})),/TOKEN_API_POOLER_HTTP_403/);
+  await assert.rejects(()=>temporaryDatabaseLogin('not-a-fairswap-project','mock-token',fetcher),/TOKEN_CONTEXT_REQUIRED/);
+});
