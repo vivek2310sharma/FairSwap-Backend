@@ -2,7 +2,7 @@ import {
   INDIA_MODERATION_RULE_IDS,
   type IndiaReviewFlag,
   type ModerationTargetField,
-} from "./contract";
+} from "./contract.ts";
 
 /**
  * 1. SSD CHEMICAL / DEFACED CURRENCY CLEANING SCAM (English)

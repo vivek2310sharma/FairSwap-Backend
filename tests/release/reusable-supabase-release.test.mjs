@@ -590,7 +590,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'canonical-family-chooser-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'canonical-family-chooser-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -1251,7 +1251,7 @@ test('workflow verifies the deployed Web release before any database step and us
     const web = job.indexOf('Verify deployed Web release');
     const exec = job.indexOf('Execute ');
     assert(web > 0 && exec > web, 'Web verification must precede the release step');
-    assert(job.indexOf('verifyWebDeployments') > 0);
+    assert(job.indexOf('verifyWorkflowWeb') > 0);
   }
   assert(yaml.includes("REQUIRE_REAL_PG: '1'"));
   // Credential-bearing steps receive the existing read-only Web token only for candidates
@@ -2121,9 +2121,11 @@ test('Wearables uses the existing reusable workflow only, with no new secrets an
   assert.ok(yaml.includes('usesLedgerHash'));
   const jobs = yaml.split(/\n  (?=test:|production:)/).slice(1);
   assert.equal(jobs.length, 2);
+  const guards = readFileSync('scripts/release/reusable-workflow-guards.mjs', 'utf8');
+  assert.match(guards, /await verifyWebDeployments\(plan, env\);\s+const e2e = await verifyE2eEvidence\(plan, env\);/);
   for (const job of jobs) {
-    assert.ok(job.indexOf('verifyE2eEvidence(plan, e)') > job.indexOf('verifyWebDeployments(plan, e)'));
-    assert.ok(job.indexOf('verifyE2eEvidence') < job.indexOf('Execute '), 'E2E evidence must precede the database release step');
+    assert.ok(job.indexOf('verifyWorkflowWeb(process.env') > 0);
+    assert.ok(job.indexOf('verifyWorkflowWeb(process.env') < job.indexOf('Execute '), 'E2E evidence must precede the database release step');
     assert.ok(job.includes('ACCESSORIES_PROD_FOUNDATION_RUN_ID') && job.includes('TEST_E2E_RUN_ID'));
   }
   assert.deepEqual([...new Set([...yaml.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(m => m[1]))].sort(),
@@ -2528,8 +2530,10 @@ test('Tablets V2 workflow exposes a separate Test run, carries its ledger hash, 
   const yaml=readFileSync('.github/workflows/reusable-supabase-release.yml','utf8');
   assert.match(yaml,/\n          - tablets-v2-catalogue\n/);
   assert.match(yaml,/test_catalogue_run_id:/);
-  assert.equal((yaml.match(/test_catalogue_run_id: e.TEST_CATALOGUE_RUN_ID/g)??[]).length,3);
-  assert.equal((yaml.match(/await verifyTabletsV2Web\(plan, e\)/g)??[]).length,2);
+  const guards = readFileSync('scripts/release/reusable-workflow-guards.mjs', 'utf8');
+  assert.match(guards, /test_catalogue_run_id: env\.TEST_CATALOGUE_RUN_ID/);
+  assert.match(guards, /await verifyTabletsV2Web\(plan, env\)/);
+  assert.equal((yaml.match(/await verifyWorkflowWeb\(process\.env/g) ?? []).length, 2);
   assert.ok(yaml.includes('receipts[`test_${stage}_run_id`]'));
   assert.ok(yaml.includes('candidate_ledger_sha=${testCandidate.ledgerStatementsSha256}'));
 });
@@ -3625,12 +3629,22 @@ function productionJobRuns(yaml, {candidate, target, autoPromote, test = 'succes
     github: {actor: 'vivek2310sharma', triggering_actor: 'vivek2310sharma'},
     needs: {verify: {result: 'success', outputs: {auto_promote: String(autoPromote)}}, test: {result: test},
       verify_test: {result: verifyTest, outputs: {idv_digilocker_ledger_sha: '', mobile_catalogue_ledger_sha: '', listing_validity_ledger_sha: '',
-        taxonomy_ledger_sha: '', correction_ledger_sha: '', ...outputs}}}
+        taxonomy_ledger_sha: '', correction_ledger_sha: '', sql_promotion_ledger_sha: '', ...outputs}}}
   };
   const js = expr.replace(/always\(\)/g, 'true').replace(/==/g, '===').replace(/!===/g, '!==');
   assert.match(js, /^[\w\s.'()=!&|-]+$/);
   return new Function('inputs', 'github', 'needs', `return (${js});`)(ctx.inputs, ctx.github, ctx.needs);
 }
+
+test('Backend cleanup Production requires a successful Test receipt in the same workflow', () => {
+  const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  const options = {candidate: 'backend-cleanup-v1', target: 'test', autoPromote: true};
+  const outputs = {sql_promotion_ledger_sha: 'a'.repeat(64)};
+  assert.equal(productionJobRuns(yaml, options), false);
+  assert.equal(productionJobRuns(yaml, {...options, outputs}), true);
+  assert.equal(productionJobRuns(yaml, {...options, outputs, verifyTest: 'failure'}), false);
+  assert.equal(productionJobRuns(yaml, {...options, target: 'production', test: 'skipped', verifyTest: 'skipped'}), false);
+});
 
 test('IDV DigiLocker V1 and V2: Production starts only after a verified Test receipt, never from a manual Production or adopt dispatch', () => {
   const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
@@ -3658,7 +3672,7 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
   assert.ok(yaml.includes("if: ${{ inputs.candidate == 'idv-digilocker-v1' || inputs.candidate == 'idv-digilocker-oidc-v2' }}"));
   // Non-V3 Test-only candidates remain restricted to DigiLocker releases.
   assert.deepEqual(Object.values(CANDIDATES).filter(c => c.testOnly && !c.unifiedPublishingV3).map(c => c.id), ['idv-digilocker-required-gate', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only']);
-  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
+  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
     'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'taxonomy-v2-catalogue',
     'taxonomy-v2-foundation', 'v3-provider-neutral-activation']);
 });
@@ -5129,7 +5143,7 @@ test('workflow input propagation: every step that plans a V3 batch declares v3_b
   for (const [job, name] of [['verify', 'Plan stage'], ['test', 'Verify deployed Web release'], ['production', 'Verify deployed Web release']]) {
     const {script, env} = wfStep(job, name);
     assert.equal(env.V3_BATCH_JSON, '${{ inputs.v3_batch }}', `${job}/${name}`);
-    assert(script.includes('v3_batch: e.V3_BATCH_JSON'), `${job}/${name}`);
+    assert(script.includes(job === 'verify' ? 'planWorkflowDispatch(e)' : 'verifyWorkflowWeb(process.env'), `${job}/${name}`);
   }
   assert(wfStep('verify', 'Plan stage').script.includes('plan.candidate.v3Operation || plan.candidate.v3Batch'));
 });
@@ -5669,8 +5683,10 @@ test('subprocess diagnostics classify CLI authorization and pgx errors without r
   }
 });
 
-test('Post Ad uses the same password-free TLS URL for all database operations and fails closed before fetch on identity mismatch', async () => {
-  const candidate = getCandidate('post-ad-quality-release');
+async function checkProjectBoundConnection(id) {
+  const candidate = getCandidate(id);
+  const cleanup = id === 'backend-cleanup-v1';
+  const statementsSha256 = cleanup ? candidate.statementsSha256 : 'b'.repeat(64);
   const history = [...baseHistory, ...candidate.requiredLedgerVersions].sort();
   const priorRows = history.map(version => ({
     version, name: Object.values(CANDIDATES).find(c => c.version === version)?.filename.slice(15, -4) ?? 'fixture',
@@ -5679,17 +5695,21 @@ test('Post Ad uses the same password-free TLS URL for all database operations an
   const postflight = {catalogue_leaf_count:63, owner_context:true, owner_acl:true, conditional_safety:true,
     rehoming:true, staff_intake_guard:true, folding_contract:true};
   for (const mismatch of [true, false]) {
-    const dir = mkdtempSync(join(tmpdir(), 'fs-post-ad-direct-'));
+    const dir = mkdtempSync(join(tmpdir(), 'fs-release-direct-'));
     const calls = [];
-    let applied = false, boundUrl;
+    let applied = false, boundUrl, projectRef = REFS.FairSwapTest;
+    let installedDigest = statementsSha256;
     try {
       const runner = (cmd, args, env) => {
         if (cmd === 'supabase' && args.includes('--version')) return '2.117.0\n';
-        if (cmd === 'supabase' && args.includes('init')) return '';
+        if (cmd === 'supabase' && args.includes('init')) {
+        boundUrl = undefined;
+        return '';
+      }
         assert(!args.includes('link') && !args.includes('--linked'));
         const url = args[args.indexOf(cmd === 'psql' ? '-d' : '--db-url') + 1];
         const target = new URL(url);
-        assert.equal(target.username, 'postgres.' + REFS.FairSwapTest);
+        assert.equal(target.username, 'postgres.' + projectRef);
         assert.equal(target.hostname, baseEnv.CHAT_DB_POOLER_HOST);
         assert.equal(target.port, '5432');
         assert.equal(target.pathname, '/postgres');
@@ -5709,9 +5729,10 @@ test('Post Ad uses the same password-free TLS URL for all database operations an
             return mismatch ? 'other|postgres\n' : 'postgres|postgres\n';
           }
           if (query.includes('get_seller_ordinary_goods_context')) return JSON.stringify(postflight);
+          if (cleanup && query.includes('idx_support_tickets_user')) return 'true';
           if (query.includes('schema_migrations')) return JSON.stringify(applied ? [...priorRows, {
             version:candidate.version, name:candidate.filename.slice(15,-4), hasStatements:true,
-            statementCount:2, statementsSha256:'b'.repeat(64)
+            statementCount:2, statementsSha256:installedDigest
           }] : priorRows);
           assert.fail('Unexpected SQL');
         }
@@ -5746,9 +5767,30 @@ test('Post Ad uses the same password-free TLS URL for all database operations an
       } else {
         const receipt = await run();
         assert.equal(receipt.status,'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED');
-        assert.equal(receipt.ledgerStatementsSha256,'b'.repeat(64));
+        assert.equal(receipt.ledgerStatementsSha256, statementsSha256);
         assert.deepEqual(calls,['identity','fetch','list','dry-run','apply','list']);
+        if (cleanup) {
+          calls.length = 0;
+          const resumed = await run();
+          assert.equal(resumed.status, 'ALREADY_APPLIED_VERIFIED');
+          assert.deepEqual(resumed.dryRunPending, []);
+          assert.deepEqual(calls, ['identity', 'fetch', 'list']);
+
+          projectRef = REFS.FairSwapProd;
+          boundUrl = undefined;
+          const promote = digest => releaseReusable({candidateId: id, environment: 'FairSwapProd',
+            context: {...baseEnv, TARGET: 'test', SQL_PROMOTION_TEST_LEDGER_SHA: digest}, receiptDir: dir, runner});
+          await assert.rejects(promote('c'.repeat(64)), /SQL_PROMOTION_TEST_EVIDENCE_REQUIRED/);
+          installedDigest = 'c'.repeat(64);
+          await assert.rejects(promote(statementsSha256), /SQL_PROMOTION_RECORDED_LEDGER_MISMATCH/);
+          installedDigest = statementsSha256;
+          assert.equal((await promote(statementsSha256)).status, 'ALREADY_APPLIED_VERIFIED');
+        }
       }
     } finally { rmSync(dir, {recursive:true,force:true}); }
   }
-});
+}
+for (const id of ['post-ad-quality-release', 'backend-cleanup-v1']) {
+  test(`${id} uses a project-bound TLS URL and fails closed before fetch on identity mismatch`,
+    () => checkProjectBoundConnection(id));
+}

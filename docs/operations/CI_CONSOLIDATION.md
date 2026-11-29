@@ -1,7 +1,7 @@
 # Backend CI consolidation
 
 Active workflows: `backend-ci.yml`, `reusable-supabase-release.yml` (GitHub Free-compatible,
-separate FairSwapTest / FairSwapProd credentials, unchanged) and the manual read-only
+separate FairSwapTest / FairSwapProd credentials) and the manual read-only
 `backend-scoped-token-check.yml`. Never exceed five.
 
 ## Archived (bytes unchanged) in `docs/operations/archived-workflows/`
@@ -51,3 +51,12 @@ PR runs cancel when superseded; `main` runs never cancel. Routine artifacts keep
   `pg_net`, `pg_cron`, `supabase_vault` extensions that the 58 baseline migrations create. Moving them needs new
   pinned tooling and a reviewed fidelity decision.
 - The runtime target is not demonstrated; it needs a hosted run to measure.
+
+## Backend cleanup verification
+
+The reusable release suite runs once in the required native PostgreSQL job.
+The unit job additionally runs the moderation provider suite and the
+disposable Backend cleanup SQL and receipt checks. The standalone Chat
+inbox runner uses the same checksum-pinned PostgreSQL 17.6 installer on
+Ubuntu 24.04 amd64. Other Linux platforms retain the pinned source fallback.
+The CI job passes its already installed binary directory.

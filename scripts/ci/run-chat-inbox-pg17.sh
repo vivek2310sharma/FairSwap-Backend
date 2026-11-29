@@ -9,23 +9,28 @@ classify(){ node scripts/release/protected-inbox-plan.mjs classify "$1"; }
 task_tmp=$(mktemp -d "${RUNNER_TEMP:-/tmp}/chat-inbox-native.XXXXXXXX")
 chmod 700 "$task_tmp"
 pg_bin="$task_tmp/install/bin"
-if [[ ${1:-} == --prebuilt ]]; then
-  pg_bin="$task_tmp/pg17/install/bin"
-elif [[ ${1:-} == --pg-bin ]]; then
+prebuilt=false
+if [[ ${1:-} == --pg-bin ]]; then
   pg_bin=$2
+elif [[ ${1:-} == --prebuilt ]] || (
+  [[ $(uname -m) == x86_64 && -r /etc/os-release ]] &&
+  . /etc/os-release && [[ $ID == ubuntu && $VERSION_ID == 24.04 ]]
+); then
+  prebuilt=true
+  pg_bin="$task_tmp/pg17/install/bin"
 fi
 cleanup(){ if [[ -f "$task_tmp/data/postmaster.pid" ]]; then "$pg_bin/pg_ctl" -D "$task_tmp/data" -m immediate stop >/dev/null;fi; [[ $task_tmp == */chat-inbox-native.* ]] && rm -rf -- "$task_tmp"; }
 trap cleanup EXIT
-if [[ ${1:-} == --pg-bin ]]; then
-  [[ $("$pg_bin/postgres" --version) == 'postgres (PostgreSQL) 17.'* ]]
-elif [[ ${1:-} == --prebuilt ]]; then
+if "$prebuilt"; then
   bash scripts/ci/install-prebuilt-pg17.sh "$task_tmp/pg17"
-else
+elif [[ ${1:-} != --pg-bin ]]; then
   curl --fail --silent --show-error --proto '=https' --tlsv1.2 https://ftp.postgresql.org/pub/source/v17.6/postgresql-17.6.tar.bz2 -o "$task_tmp/pg.tar.bz2"
   echo 'e0630a3600aea27511715563259ec2111cd5f4353a4b040e0be827f94cd7a8b0  '"$task_tmp/pg.tar.bz2" | sha256sum --check --status
   tar -xjf "$task_tmp/pg.tar.bz2" -C "$task_tmp"
   (cd "$task_tmp/postgresql-17.6"; ./configure --prefix="$task_tmp/install" --without-readline --without-zlib --without-icu --without-openssl >"$task_tmp/build.log" 2>&1; make -j2 >>"$task_tmp/build.log" 2>&1; make install >>"$task_tmp/build.log" 2>&1)
 fi
+pg_version=$("$pg_bin/postgres" --version)
+[[ $pg_version =~ ^postgres\ \(PostgreSQL\)\ 17\.6($|[[:space:]]) ]]
 "$pg_bin/initdb" -D "$task_tmp/data" -U inbox_fixture_admin --auth-local=trust --auth-host=trust >"$task_tmp/init.log" 2>&1
 task_port=$(shuf -i 49152-65535 -n 1)
 "$pg_bin/pg_ctl" -D "$task_tmp/data" -l "$task_tmp/server.log" -o "-k $task_tmp -p $task_port -c listen_addresses='127.0.0.1'" -w start >/dev/null

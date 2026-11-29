@@ -5,6 +5,14 @@
     "cliVersion": "2.117.0",
     "cliArchive": "https://github.com/supabase/cli/releases/download/v2.117.0/supabase_linux_amd64.tar.gz",
     "cliArchiveSha256": "69c05f85b9e47ee706d30f1a6ca8a526b4e337bfd12c7ef1ef522d24e7280d24",
+    "nativePostgres": {
+      "version": "17.6",
+      "platform": "ubuntu-24.04/amd64",
+      "archive": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-17",
+      "checksums": "scripts/ci/pg17-prebuilt.sha256",
+      "installer": "scripts/ci/install-prebuilt-pg17.sh",
+      "pinEvidence": "2026-11-29: all three published Ubuntu amd64 package SHA-256 values rechecked against the manifest."
+    },
     "postgresVersion": "15.8",
     "serverVersionNum": 150008,
     "dockerMinimumMajor": 28,

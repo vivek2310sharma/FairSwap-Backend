@@ -113,3 +113,10 @@ The migration ledger records all 15 listed versions in both FairSwapTest and Fai
 - `canonical-family-chooser-v1`
 - `remaining-categories-launch-v1`
 - `v3-provider-neutral-activation`
+
+## Backend cleanup v1
+
+The cleanup is a forward-only SQL candidate using the same project-bound
+connection as Post Ad and automatic same-run Test receipt verification.
+Promote it after Post Ad quality is recorded in both environments. See
+[Backend cleanup release and rollback](BACKEND_CLEANUP_V1.md).

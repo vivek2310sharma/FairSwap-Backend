@@ -2,6 +2,17 @@
 // Direct OpenAI Moderation API adapter for Supabase Edge worker.
 // Evaluates listing text and image URLs against omni-moderation-latest.
 
+import { z } from "zod";
+
+const responseSchema = z.object({
+  model: z.string().optional(),
+  results: z.array(z.object({
+    flagged: z.boolean(),
+    categories: z.record(z.boolean().nullable()).optional(),
+    category_scores: z.record(z.number().finite().nullable()).optional(),
+  })).nonempty(),
+});
+
 export interface OpenAiModerationInput {
   text: string;
   imageUrls?: string[];
@@ -65,8 +76,8 @@ export async function evaluateOpenAiModeration(
       };
     }
 
-    const data = await res.json();
-    if (!data || !Array.isArray(data.results) || data.results.length === 0) {
+    const parsed = responseSchema.safeParse(await res.json());
+    if (!parsed.success) {
       return {
         completed: false,
         flagged: false,
@@ -76,6 +87,7 @@ export async function evaluateOpenAiModeration(
       };
     }
 
+    const data = parsed.data;
     let isFlagged = false;
     const flags: Array<{ category: string; score: number }> = [];
 
@@ -83,20 +95,21 @@ export async function evaluateOpenAiModeration(
       if (item.flagged) {
         isFlagged = true;
       }
-      if (item.categories && typeof item.categories === "object") {
-        for (const [cat, flaggedVal] of Object.entries(item.categories)) {
-          if (flaggedVal === true) {
-            const score = item.category_scores?.[cat] || 1.0;
-            flags.push({ category: cat, score });
-          }
+      for (const [category, flagged] of Object.entries(item.categories ?? {})) {
+        if (flagged === true) {
+          flags.push({ category, score: item.category_scores?.[category] ?? 1 });
         }
       }
     }
 
+    if (isFlagged && flags.length === 0) {
+      flags.push({ category: "unspecified", score: 1 });
+    }
+
     return {
       completed: true,
-      flagged: isFlagged,
-      model: (typeof data.model === "string" ? data.model : model),
+      flagged: flags.length > 0,
+      model: data.model ?? model,
       flags,
     };
   } catch (err: any) {

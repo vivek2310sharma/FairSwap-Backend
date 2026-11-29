@@ -40,6 +40,7 @@ on:
           - v3-goods-batch-activate
           - v3-goods-batch-deactivate
           - post-ad-quality-release
+          - backend-cleanup-v1
       v3_batch:
         description: 'V3 Goods Batch (max 5 leaves per dispatch): JSON array of [{candidateId, testActivationRunId?, testE2eRunId?, booksAcceptanceRunId?}]'
         required: false
@@ -240,18 +241,11 @@ jobs:
         run: |
           node --input-type=module - <<'NODE'
           import {appendFileSync} from 'node:fs';
-          import {planDispatch} from './scripts/release/reusable-candidates.mjs';
+          import {planWorkflowDispatch} from './scripts/release/reusable-workflow-guards.mjs';
           import {recoveredFoundationSha, requireStageEvidence, usesLedgerHash} from './scripts/release/accessories-v1-release.mjs';
           import {WEARABLES_ANCESTOR_EVIDENCE, requirePriorCommitEvidence} from './scripts/release/wearables-v1-release.mjs';
           const e = process.env;
-          const plan = planDispatch({candidateId: e.CANDIDATE, target: e.TARGET, context: e, inputs: {
-            web_staging_sha: e.WEB_STAGING_SHA, web_production_sha: e.WEB_PRODUCTION_SHA,
-            test_catalogue_run_id: e.TEST_CATALOGUE_RUN_ID,
-            test_foundation_run_id: e.TEST_FOUNDATION_RUN_ID, test_activation_run_id: e.TEST_ACTIVATION_RUN_ID,
-            prod_foundation_run_id: e.PROD_FOUNDATION_RUN_ID,
-            accessories_prod_foundation_run_id: e.ACCESSORIES_PROD_FOUNDATION_RUN_ID, test_e2e_run_id: e.TEST_E2E_RUN_ID, books_acceptance_run_id: e.BOOKS_ACCEPTANCE_RUN_ID,
-            v3_batch: e.V3_BATCH_JSON
-          }});
+          const plan = planWorkflowDispatch(e);
           if (plan.candidate.v3Operation || plan.candidate.v3Batch) {
             const {requireLeafEvidence} = await import('./scripts/release/v3-leaf-release.mjs');
             await requireLeafEvidence(plan, e);
@@ -343,26 +337,8 @@ jobs:
           WEB_EVIDENCE_TOKEN: ${{ secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN }}
         run: |
           node --input-type=module - <<'NODE'
-          import {planDispatch} from './scripts/release/reusable-candidates.mjs';
-          import {verifyWebDeployments} from './scripts/release/accessories-v1-release.mjs';
-          import {verifyTabletsV2Web} from './scripts/release/tablets-v2-release.mjs';
-          import {verifyE2eEvidence} from './scripts/release/wearables-v1-release.mjs';
-          const e = process.env;
-          const plan = planDispatch({candidateId: e.CANDIDATE, target: e.TARGET, context: e, inputs: {
-            web_staging_sha: e.WEB_STAGING_SHA, web_production_sha: e.WEB_PRODUCTION_SHA,
-            test_catalogue_run_id: e.TEST_CATALOGUE_RUN_ID,
-            test_foundation_run_id: e.TEST_FOUNDATION_RUN_ID, test_activation_run_id: e.TEST_ACTIVATION_RUN_ID,
-            prod_foundation_run_id: e.PROD_FOUNDATION_RUN_ID,
-            accessories_prod_foundation_run_id: e.ACCESSORIES_PROD_FOUNDATION_RUN_ID, test_e2e_run_id: e.TEST_E2E_RUN_ID, books_acceptance_run_id: e.BOOKS_ACCEPTANCE_RUN_ID,
-            v3_batch: e.V3_BATCH_JSON
-          }});
-          if (plan.candidate.v3Operation === 'activate' || plan.candidate.v3Batch === 'activate') {
-            const {verifyLeafWeb} = await import('./scripts/release/v3-leaf-release.mjs');
-            await verifyLeafWeb(plan, e);
-          }
-          await verifyWebDeployments(plan, e);
-          await verifyE2eEvidence(plan, e);
-          await verifyTabletsV2Web(plan, e);
+          import {verifyWorkflowWeb} from './scripts/release/reusable-workflow-guards.mjs';
+          await verifyWorkflowWeb(process.env);
           NODE
 
       - name: Install psql client
@@ -474,6 +450,7 @@ jobs:
   verify_test:
     needs: [verify, test]
     outputs:
+      sql_promotion_ledger_sha: ${{ steps.sql_promotion_proof.outputs.ledger_sha }}
       taxonomy_ledger_sha: ${{ steps.taxonomy_proof.outputs.ledger_sha }}
       listing_validity_ledger_sha: ${{ steps.listing_validity_proof.outputs.ledger_sha }}
       correction_ledger_sha: ${{ steps.correction_proof.outputs.ledger_sha }}
@@ -553,6 +530,23 @@ jobs:
                 r.reviewedCommit !== process.env.GITHUB_SHA || r.releaseWorkflowRun !== process.env.GITHUB_RUN_ID)
               throw new Error('V3_BATCH_INDEPENDENT_RECEIPT_INVALID_' + id);
           }
+          NODE
+
+      - name: Verify SQL candidate Test postflight receipt
+        id: sql_promotion_proof
+        if: ${{ inputs.candidate == 'backend-cleanup-v1' }}
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import {appendFileSync, readFileSync} from 'node:fs';
+          import {getCandidate, verifyCandidateSha} from './scripts/release/reusable-candidates.mjs';
+          import {verifySqlPromotionReceipt} from './scripts/release/reusable-supabase-release.mjs';
+          const id = process.env.CANDIDATE;
+          verifyCandidateSha(id);
+          const receipt = JSON.parse(readFileSync(`test-evidence/${id}-fairswaptest.json`, 'utf8'));
+          const digest = verifySqlPromotionReceipt(receipt, process.env, getCandidate(id));
+          appendFileSync(process.env.GITHUB_OUTPUT, `ledger_sha=${digest}\n`);
           NODE
 
       - name: Verify Taxonomy V2 Test postflight receipt
@@ -676,6 +670,7 @@ jobs:
       ${{ always() && needs.verify.result == 'success' && github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' &&
       inputs.candidate != 'v3-test-remaining-batch' && inputs.candidate != 'idv-digilocker-required-gate' && inputs.candidate != 'idv-digilocker-aadhaar-acr' && inputs.candidate != 'idv-digilocker-acr-request-only' &&
       ((inputs.target == 'test' && needs.verify.outputs.auto_promote == 'true' && needs.test.result == 'success' && needs.verify_test.result == 'success' &&
+      (inputs.candidate != 'backend-cleanup-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'v3-provider-neutral-activation' || needs.verify_test.outputs.correction_ledger_sha != '') &&
       (inputs.candidate != 'mobile-catalogue-india-v1' || needs.verify_test.outputs.mobile_catalogue_ledger_sha != '') &&
       (inputs.candidate != 'idv-digilocker-v1' || needs.verify_test.outputs.idv_digilocker_ledger_sha != '') &&
@@ -684,7 +679,7 @@ jobs:
       (inputs.candidate != 'listing-validity-365' || needs.verify_test.outputs.listing_validity_ledger_sha != '') &&
       (inputs.candidate != 'taxonomy-v2-foundation' || needs.verify_test.outputs.taxonomy_ledger_sha != '') &&
       (inputs.candidate != 'taxonomy-v2-catalogue' || needs.verify_test.outputs.taxonomy_ledger_sha != '')) ||
-      (inputs.target == 'production' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped' && inputs.candidate != 'v3-provider-neutral-activation' && inputs.candidate != 'mobile-catalogue-india-v1' && inputs.candidate != 'idv-digilocker-v1' && inputs.candidate != 'idv-digilocker-oidc-v2' && inputs.candidate != 'idv-digilocker-prod-parity' && inputs.candidate != 'listing-validity-365' && inputs.candidate != 'taxonomy-v2-foundation' && inputs.candidate != 'taxonomy-v2-catalogue') ||
+      (inputs.target == 'production' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped' && inputs.candidate != 'v3-provider-neutral-activation' && inputs.candidate != 'mobile-catalogue-india-v1' && inputs.candidate != 'idv-digilocker-v1' && inputs.candidate != 'idv-digilocker-oidc-v2' && inputs.candidate != 'idv-digilocker-prod-parity' && inputs.candidate != 'listing-validity-365' && inputs.candidate != 'taxonomy-v2-foundation' && inputs.candidate != 'taxonomy-v2-catalogue' && inputs.candidate != 'backend-cleanup-v1') ||
       (inputs.target == 'adopt' && inputs.candidate == 'accessories-v1-foundation' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.candidate == 'v3-production-disabled-batch' && 45 || startsWith(inputs.candidate, 'v3-goods-batch-') && 30 || 20 }}
@@ -744,27 +739,8 @@ jobs:
           WEB_EVIDENCE_TOKEN: ${{ secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN }}
         run: |
           node --input-type=module - <<'NODE'
-          import {planDispatch} from './scripts/release/reusable-candidates.mjs';
-          import {verifyWebDeployments} from './scripts/release/accessories-v1-release.mjs';
-          import {verifyTabletsV2Web} from './scripts/release/tablets-v2-release.mjs';
-          import {verifyE2eEvidence} from './scripts/release/wearables-v1-release.mjs';
-          const e = process.env;
-          const plan = planDispatch({candidateId: e.CANDIDATE, target: e.TARGET, context: e, inputs: {
-            web_staging_sha: e.WEB_STAGING_SHA, web_production_sha: e.WEB_PRODUCTION_SHA,
-            test_catalogue_run_id: e.TEST_CATALOGUE_RUN_ID,
-            test_foundation_run_id: e.TEST_FOUNDATION_RUN_ID, test_activation_run_id: e.TEST_ACTIVATION_RUN_ID,
-            prod_foundation_run_id: e.PROD_FOUNDATION_RUN_ID,
-            accessories_prod_foundation_run_id: e.ACCESSORIES_PROD_FOUNDATION_RUN_ID, test_e2e_run_id: e.TEST_E2E_RUN_ID, books_acceptance_run_id: e.BOOKS_ACCEPTANCE_RUN_ID,
-            v3_batch: e.V3_BATCH_JSON
-          }});
-          if (plan.candidate.v3Operation === 'activate' || plan.candidate.v3Batch === 'activate') {
-            const {verifyLeafWeb} = await import('./scripts/release/v3-leaf-release.mjs');
-            await verifyLeafWeb(plan, e);
-          }
-          await verifyWebDeployments(plan, e);
-          const e2e = await verifyE2eEvidence(plan, e);
-          if (plan.e2eWaiver) console.log(JSON.stringify({e2eWaiver: e2e}));
-          await verifyTabletsV2Web(plan, e);
+          import {verifyWorkflowWeb} from './scripts/release/reusable-workflow-guards.mjs';
+          await verifyWorkflowWeb(process.env, {logWaiver: true});
           NODE
 
       - name: Verify Production DigiLocker email destinations (account-security candidate)
@@ -823,6 +799,7 @@ jobs:
       - name: Execute Production release and automated read-only verification
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          SQL_PROMOTION_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.sql_promotion_ledger_sha }}
           TAXONOMY_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.taxonomy_ledger_sha }}
           LISTING_VALIDITY_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.listing_validity_ledger_sha }}
           V3_CORRECTION_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.correction_ledger_sha }}

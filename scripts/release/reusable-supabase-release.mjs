@@ -186,8 +186,17 @@ export function verifyCorrectionTestReceipt(receipt, context) {
   return verifyMobileCatalogueTestReceipt(receipt, context, 'v3-provider-neutral-activation');
 }
 export function verifyMobileCatalogueTestReceipt(receipt, context, candidateId = MOBILE_CATALOGUE_CANDIDATE) {
-  const candidate = getCandidate(candidateId);
-  if (!/^[a-f0-9]{40}$/.test(context.GITHUB_SHA ?? '') ||
+  const scope = candidateId === 'v3-provider-neutral-activation' ? 'v3-correction-integrity' : MOBILE_CATALOGUE_SCOPE;
+  return verifySqlPromotionReceipt(receipt, context, getCandidate(candidateId), scope,
+    'REUSABLE_RELEASE_MOBILE_CATALOGUE_TEST_RECEIPT_INVALID');
+}
+
+export function verifySqlPromotionReceipt(receipt, context, candidate, scope = candidate.verifiedSqlPromotion,
+  error = 'REUSABLE_RELEASE_SQL_PROMOTION_TEST_RECEIPT_INVALID') {
+  const digest = receipt?.ledgerStatementsSha256;
+  const resumed = Boolean(candidate.verifiedSqlPromotion) && receipt?.status === 'ALREADY_APPLIED_VERIFIED';
+  const pending = resumed ? [] : [candidate.filename];
+  if (!scope || !/^[a-f0-9]{40}$/.test(context.GITHUB_SHA ?? '') ||
       !/^[1-9]\d*$/.test(context.GITHUB_RUN_ID ?? '') ||
       !/^[1-9]\d*$/.test(context.GITHUB_RUN_ATTEMPT ?? '') ||
       receipt?.environment !== 'FairSwapTest' || receipt.projectRef !== REFS.FairSwapTest ||
@@ -195,13 +204,15 @@ export function verifyMobileCatalogueTestReceipt(receipt, context, candidateId =
       receipt.migrationFile !== candidate.filename || receipt.migrationSha256 !== candidate.sha256 ||
       receipt.reviewedCommit !== context.GITHUB_SHA || receipt.releaseWorkflowRun !== context.GITHUB_RUN_ID ||
       receipt.releaseWorkflowAttempt !== context.GITHUB_RUN_ATTEMPT ||
-      receipt.status !== 'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED' || receipt.postflightVerified !== true ||
-      receipt.postflightScope !== (candidateId === 'v3-provider-neutral-activation' ? 'v3-correction-integrity' : MOBILE_CATALOGUE_SCOPE) ||
-      !Array.isArray(receipt.dryRunPending) || receipt.dryRunPending.length !== 1 ||
-      receipt.dryRunPending[0] !== candidate.filename || !SHA256.test(receipt.ledgerStatementsSha256 ?? '')) {
-    throw new Error('REUSABLE_RELEASE_MOBILE_CATALOGUE_TEST_RECEIPT_INVALID');
+      (!resumed && receipt.status !== 'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED') ||
+      receipt.postflightVerified !== true || receipt.postflightScope !== scope ||
+      !Array.isArray(receipt.dryRunPending) || receipt.dryRunPending.length !== pending.length ||
+      pending.some((file, index) => receipt.dryRunPending[index] !== file) ||
+      !SHA256.test(digest ?? '') ||
+      (candidate.verifiedSqlPromotion && digest !== candidate.statementsSha256)) {
+    throw new Error(error);
   }
-  return receipt.ledgerStatementsSha256;
+  return digest;
 }
 
 // Keep fingerprints in process memory. Release receipts and errors contain no listing identities or row contents.
@@ -338,6 +349,39 @@ function verifyDisabledV3(count, exec, production = false) {
 
 export async function verifyRemotePostflight(environment, candidateId, psqlUrl, env, runner, catalogueBefore) {
   const candidate = getCandidate(candidateId);
+  if (candidate.id === 'backend-cleanup-v1') {
+    const verified = psqlQuery(`BEGIN READ ONLY;
+      SET LOCAL statement_timeout = '15s';
+      SELECT (
+        pg_catalog.to_regclass('public.idx_support_tickets_user') IS NULL
+        AND EXISTS (
+          SELECT 1 FROM pg_catalog.pg_index
+          WHERE indexrelid = pg_catalog.to_regclass('public.idx_support_tickets_quota')
+            AND indrelid = 'public.support_tickets'::regclass AND indisvalid AND indisready
+        )
+        AND EXISTS (
+          SELECT 1 FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_trigger t ON t.tgfoid = p.oid
+          WHERE p.oid = 'public.generate_postal_source_record_key()'::regprocedure
+            AND 'search_path=""' = ANY(p.proconfig)
+            AND t.tgrelid = 'public.india_postal_data'::regclass
+            AND t.tgname = 'trg_india_postal_data_source_record_key' AND t.tgenabled = 'O'
+        )
+        AND EXISTS (
+          SELECT 1 FROM pg_catalog.pg_index
+          WHERE indexrelid = pg_catalog.to_regclass('public.idx_moderation_requests_claim_expiry')
+            AND indrelid = 'public.listing_moderation_requests'::regclass AND indisvalid AND indisready
+        )
+        AND EXISTS (
+          SELECT 1 FROM cron.job WHERE jobname = 'process-moderation-queue-retries'
+            AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(command, 'UTF8')), 'hex')
+                = '6fdca1fd46cf6b47e32764e234fbbb63b88bc07b79df98b76237843644cbc89a'
+        )
+      )::text;
+      COMMIT;`, psqlUrl, env, runner, 'postflight_sql').trim();
+    if (verified !== 'true') throw new Error('BACKEND_CLEANUP_POSTFLIGHT_FAILED');
+    return {status: 'verified'};
+  }
   if (candidate.accountSecurityEmail) {
     const query = [
       'BEGIN READ ONLY;',
@@ -973,6 +1017,12 @@ export async function releaseReusable({
   if (taxonomy && environment === 'FairSwapProd' && (context.TARGET !== 'test' || !SHA256.test(taxonomyTestLedger ?? ''))) {
     throw new Error('REUSABLE_RELEASE_TAXONOMY_TEST_EVIDENCE_REQUIRED');
   }
+  const sqlPromotion = candidate.verifiedSqlPromotion;
+  const sqlTestLedger = context.SQL_PROMOTION_TEST_LEDGER_SHA;
+  if (sqlPromotion && (context.TARGET !== 'test' || !SHA256.test(candidate.statementsSha256 ?? '') ||
+      (environment === 'FairSwapProd' && sqlTestLedger !== candidate.statementsSha256))) {
+    throw new Error('REUSABLE_RELEASE_SQL_PROMOTION_TEST_EVIDENCE_REQUIRED');
+  }
   const listingValidity = candidateId === 'listing-validity-365';
   const validityTestLedger = context.LISTING_VALIDITY_TEST_LEDGER_SHA;
   if (listingValidity && environment === 'FairSwapProd' && (context.TARGET !== 'test' || !SHA256.test(validityTestLedger ?? ''))) {
@@ -1091,9 +1141,10 @@ export async function releaseReusable({
 
     // 2. Post Ad uses one project-bound, verify-full Session pooler URL for
     // history, dry run, apply and postflight. No unrelated Management API
-    // link permissions are needed. Keep the existing link path for other candidates.
-    const historyTarget = candidate.postAdQualityRelease ? ['--db-url', psqlUrl] : ['--linked'];
-    if (candidate.postAdQualityRelease) {
+    // link permissions are needed. New SQL-only candidates reuse the same path.
+    const directDatabase = candidate.postAdQualityRelease || sqlPromotion;
+    const historyTarget = directDatabase ? ['--db-url', psqlUrl] : ['--linked'];
+    if (directDatabase) {
       phase = 'connection_preflight';
       const identity = psqlQuery('BEGIN READ ONLY; SELECT current_database(), current_user; ROLLBACK;',
         psqlUrl, env, runner, phase).trim();
@@ -1128,9 +1179,9 @@ export async function releaseReusable({
     // statements hash is carried Test -> Production through the receipts.
     const v3 = Boolean(candidate.unifiedPublishingV3) || v3IdentityPrerequisite || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true;
     const idv = idvDigilocker || idvDigilockerV2 || idvRequired || idvAcr || idvRequest || idvProd;
-    const pinned = v3 || tablets || wearables || mobileCatalogue || listingValidity || taxonomy || catalogueUpdate || idv;
-    const ordered = v3 || candidate.strict || mobileCatalogue || listingValidity || taxonomy || idv || accountSecurityEmail;
-    const label = v3 ? 'V3' : idvProd ? 'IDV_DIGILOCKER_PROD' : idvRequest ? 'IDV_DIGILOCKER_REQUEST' : idvAcr ? 'IDV_DIGILOCKER_ACR' : idvRequired ? 'IDV_DIGILOCKER_REQUIRED' : idvDigilockerV2 ? 'IDV_DIGILOCKER_V2' : idvDigilocker ? 'IDV_DIGILOCKER' : taxonomy ? 'TAXONOMY' : listingValidity ? 'LISTING_VALIDITY' : mobileCatalogue ? 'MOBILE_CATALOGUE' : wearables ? 'WEARABLES' : 'TABLETS';
+    const pinned = sqlPromotion || v3 || tablets || wearables || mobileCatalogue || listingValidity || taxonomy || catalogueUpdate || idv;
+    const ordered = sqlPromotion || v3 || candidate.strict || mobileCatalogue || listingValidity || taxonomy || idv || accountSecurityEmail;
+    const label = sqlPromotion ? 'SQL_PROMOTION' : v3 ? 'V3' : idvProd ? 'IDV_DIGILOCKER_PROD' : idvRequest ? 'IDV_DIGILOCKER_REQUEST' : idvAcr ? 'IDV_DIGILOCKER_ACR' : idvRequired ? 'IDV_DIGILOCKER_REQUIRED' : idvDigilockerV2 ? 'IDV_DIGILOCKER_V2' : idvDigilocker ? 'IDV_DIGILOCKER' : taxonomy ? 'TAXONOMY' : listingValidity ? 'LISTING_VALIDITY' : mobileCatalogue ? 'MOBILE_CATALOGUE' : wearables ? 'WEARABLES' : 'TABLETS';
     const foundationVersion = wearables ? '20261104120000' : '20261102165946';
     const readLedger = () => readTabletsLedger(sql => psqlQuery(sql, psqlUrl, env, runner, 'ledger_sql'));
     let catalogueBefore;
@@ -1177,8 +1228,9 @@ export async function releaseReusable({
       runIdvDigilockerInstalledCheck(sql => psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql'), idvEnforceState, idvAcrState);
       idvInstalledAttestation = true;
     } else if (pinned) {
-      // A pre-existing entry has no trusted receipt tying it to the reviewed source bytes.
-      if (isAlreadyApplied && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch) throw new Error(`REUSABLE_RELEASE_${label}_ALREADY_RECORDED`);
+      // Receipt recovery requires independently pinned CLI statements.
+      if (isAlreadyApplied && !sqlPromotion && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch)
+        throw new Error(`REUSABLE_RELEASE_${label}_ALREADY_RECORDED`);
       ledgerBefore = readLedger();
       if (isAlreadyApplied) {
         // Receipt recovery is read-only: insist on the pinned CLI ledger row and
@@ -1187,10 +1239,12 @@ export async function releaseReusable({
         if (!installed?.hasStatements || installed.name !== candidate.filename.slice(15, -4) ||
             installed.statementsSha256 !== candidate.statementsSha256 || ledgerBefore.length !== beforeRemote.size ||
             ledgerBefore.some(row => !beforeRemote.has(row.version)))
-          throw new Error(candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_RECORDED_LEDGER_MISMATCH' : 'FAMILY_CHOOSER_RECORDED_LEDGER_MISMATCH');
+          throw new Error(sqlPromotion ? 'REUSABLE_RELEASE_SQL_PROMOTION_RECORDED_LEDGER_MISMATCH' :
+            candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_RECORDED_LEDGER_MISMATCH' : 'FAMILY_CHOOSER_RECORDED_LEDGER_MISMATCH');
         ledgerStatementsSha256 = installed.statementsSha256;
-        if (environment === 'FairSwapProd' && ledgerStatementsSha256 !== familyTestLedger)
-          throw new Error(candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH' : 'FAMILY_CHOOSER_TEST_LEDGER_MISMATCH');
+        if (environment === 'FairSwapProd' && ledgerStatementsSha256 !== (sqlPromotion ? sqlTestLedger : familyTestLedger))
+          throw new Error(sqlPromotion ? 'REUSABLE_RELEASE_SQL_PROMOTION_TEST_LEDGER_MISMATCH' :
+            candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH' : 'FAMILY_CHOOSER_TEST_LEDGER_MISMATCH');
       } else {
       if (wearables || mobileCatalogue) assertMobilePhonesProvenance(environment, ledgerBefore);
       if (wearables) {
@@ -1250,7 +1304,7 @@ export async function releaseReusable({
           ledgerBefore.find(row => row.version === foundationVersion)?.statementsSha256 !== context.TABLETS_FOUNDATION_LEDGER_SHA) {
         throw new Error(`REUSABLE_RELEASE_${label}_FOUNDATION_EVIDENCE_MISMATCH`);
       }
-      if (!v3Production && !mobileCatalogue && !listingValidity && !taxonomy && !idv && !accountSecurityEmail && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !candidate.postAdQualityRelease && environment === 'FairSwapProd' && !/^[a-f0-9]{64}$/.test(context.TABLETS_CANDIDATE_LEDGER_SHA ?? '')) {
+      if (!sqlPromotion && !v3Production && !mobileCatalogue && !listingValidity && !taxonomy && !idv && !accountSecurityEmail && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !candidate.postAdQualityRelease && environment === 'FairSwapProd' && !/^[a-f0-9]{64}$/.test(context.TABLETS_CANDIDATE_LEDGER_SHA ?? '')) {
         throw new Error(`REUSABLE_RELEASE_${label}_TEST_LEDGER_EVIDENCE_REQUIRED`);
       }
       if (ledgerBefore.length !== beforeRemote.size || ledgerBefore.some(row =>
@@ -1290,7 +1344,7 @@ export async function releaseReusable({
     if (idvInstalledAttestation) {
       status = 'ALREADY_INSTALLED_VERIFIED';
       dryRunPending = [];
-    } else if ((environment === 'FairSwapTest' || candidate.strict || accountSecurityEmail || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch) && isAlreadyApplied) {
+    } else if ((environment === 'FairSwapTest' || sqlPromotion || candidate.strict || accountSecurityEmail || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch) && isAlreadyApplied) {
       // Support resumption for FairSwapTest if already applied: verify ledger, exact SQL hash, and postflight
       phase = 'postflight';
       const postflightResult = await verifyRemotePostflight(environment, candidateId, psqlUrl, env, runner, catalogueBefore);
@@ -1382,6 +1436,8 @@ export async function releaseReusable({
       if (ordered) verifyHistoryPreserved(beforeRemote, ledgerOutput, candidate.version);
       if (pinned) {
         ledgerStatementsSha256 = verifyTabletsLedger(ledgerBefore, readLedger(), candidate);
+        if (sqlPromotion && ledgerStatementsSha256 !== candidate.statementsSha256)
+          throw new Error('REUSABLE_RELEASE_SQL_PROMOTION_SOURCE_LEDGER_MISMATCH');
         if (candidate.canonicalFamilyChooser && ledgerStatementsSha256 !== candidate.statementsSha256)
           throw new Error('FAMILY_CHOOSER_SOURCE_LEDGER_MISMATCH');
         if (candidate.remainingCategoriesLaunch && candidate.statementsSha256 && ledgerStatementsSha256 !== candidate.statementsSha256)
@@ -1393,7 +1449,7 @@ export async function releaseReusable({
         if (idvAcr && ledgerStatementsSha256 !== IDV_DIGILOCKER_ACR_LEDGER.statementsSha256) {
           throw new Error('REUSABLE_RELEASE_IDV_DIGILOCKER_ACR_LEDGER_MISMATCH');
         }
-        const testLedger = candidate.canonicalFamilyChooser ? familyTestLedger : candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease ? familyTestLedger : idv ? idvTestLedger : taxonomy ? taxonomyTestLedger : listingValidity ? validityTestLedger : mobileCatalogue ? mobileTestLedger : context.TABLETS_CANDIDATE_LEDGER_SHA;
+        const testLedger = sqlPromotion ? sqlTestLedger : candidate.canonicalFamilyChooser ? familyTestLedger : candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease ? familyTestLedger : idv ? idvTestLedger : taxonomy ? taxonomyTestLedger : listingValidity ? validityTestLedger : mobileCatalogue ? mobileTestLedger : context.TABLETS_CANDIDATE_LEDGER_SHA;
         if (environment === 'FairSwapProd' && !v3IdentityPrerequisite && ledgerStatementsSha256 !== (v3Production ? testV3Ledger : testLedger)) {
           throw new Error(candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH' : `REUSABLE_RELEASE_${label}_TEST_LEDGER_MISMATCH`);
         }
@@ -1426,6 +1482,11 @@ export async function releaseReusable({
       dryRunPending,
       postflightVerified: true,
       ...(accountSecurityEmail ? {postflightScope:'confirmed-signup-security-email-rls-and-queue'} : {}),
+      ...(sqlPromotion ? {
+        postflightScope: sqlPromotion,
+        releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT,
+        ...(environment === 'FairSwapProd' ? {testLedgerStatementsSha256: sqlTestLedger} : {})
+      } : {}),
       ...(pinned ? {ledgerStatementsSha256} : {}),
       ...(v3Production ? {
         releaseManifestSha256: context.EXPECTED_SHA,

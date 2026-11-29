@@ -18,8 +18,8 @@ import {
 import {
   processClaimedModerationJob,
   type ModerationJobOptions,
-} from "../_shared/azure-moderation-worker";
-import { resolveModerationMode } from "../_shared/moderation-mode-selector";
+} from "../_shared/azure-moderation-worker.ts";
+import { resolveModerationMode } from "../_shared/moderation-mode-selector.ts";
 import { resolveSecretKey } from "../_shared/supabase-keys";
 
 declare const Deno: {
@@ -154,7 +154,6 @@ export async function processListingModerationHandler(req: Request): Promise<Res
     googleCloudEndpoint,
     googleCloudSecret,
     openAiApiKey,
-    snapshotSettings: modeResolution.settings,
   };
 
   // 3. Claim batch under transaction lock
