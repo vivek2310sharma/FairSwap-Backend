@@ -92,3 +92,23 @@ also records the Chat migration in both projects.
 - **Azure and Google moderation** deployment and Azure CI workflows are archived
   in the same folder; their disabled entry jobs and environment-bound OIDC
   subjects are preserved verbatim and none can run from there.
+
+## Completed standalone release menu entries (29 November 2026)
+
+The migration ledger records all 15 listed versions in both FairSwapTest and FairSwapProd. Their dispatch choices have been retired; this is a menu cleanup only, not a new migration or an assertion of current schema parity. Historical SQL, registry entries, receipts, and release guards remain unchanged. Keep recovery/adoption, Test-only identity experiments, and category activation/deactivation options available until their evidence dependencies are resolved. Future changes require forward-only candidates, not re-running old releases.
+
+- `moderation-analytics-v1`
+- `moderation-azure-v1`
+- `moderation-switching-v1`
+- `moderation-google-cloud-v1`
+- `mobile-catalogue-india-v1`
+- `listing-validity-365`
+- `taxonomy-v2-foundation`
+- `taxonomy-v2-catalogue`
+- `idv-digilocker-v1`
+- `idv-digilocker-oidc-v2`
+- `idv-digilocker-prod-parity`
+- `account-security-email-v2`
+- `canonical-family-chooser-v1`
+- `remaining-categories-launch-v1`
+- `v3-provider-neutral-activation`
