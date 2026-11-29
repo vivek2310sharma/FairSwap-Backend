@@ -40,6 +40,7 @@ on:
           - v3-goods-batch-activate
           - v3-goods-batch-deactivate
           - post-ad-quality-release
+          - post-ad-family-photo-parity
           - backend-cleanup-v1
       v3_batch:
         description: 'V3 Goods Batch (max 5 leaves per dispatch): JSON array of [{candidateId, testActivationRunId?, testE2eRunId?, booksAcceptanceRunId?}]'
@@ -668,7 +669,7 @@ jobs:
     needs: [verify, test, verify_test]
     if: >-
       ${{ always() && needs.verify.result == 'success' && github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' &&
-      inputs.candidate != 'v3-test-remaining-batch' && inputs.candidate != 'idv-digilocker-required-gate' && inputs.candidate != 'idv-digilocker-aadhaar-acr' && inputs.candidate != 'idv-digilocker-acr-request-only' &&
+      inputs.candidate != 'v3-test-remaining-batch' && inputs.candidate != 'idv-digilocker-required-gate' && inputs.candidate != 'idv-digilocker-aadhaar-acr' && inputs.candidate != 'idv-digilocker-acr-request-only' && inputs.candidate != 'post-ad-family-photo-parity' &&
       ((inputs.target == 'test' && needs.verify.outputs.auto_promote == 'true' && needs.test.result == 'success' && needs.verify_test.result == 'success' &&
       (inputs.candidate != 'backend-cleanup-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'v3-provider-neutral-activation' || needs.verify_test.outputs.correction_ledger_sha != '') &&

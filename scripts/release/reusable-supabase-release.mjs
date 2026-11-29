@@ -434,6 +434,23 @@ export async function verifyRemotePostflight(environment, candidateId, psqlUrl, 
       throw new Error('REUSABLE_RELEASE_FAMILY_CHOOSER_POSTFLIGHT_FAILED');
     return result;
   }
+  if (candidate.postAdFamilyPhotoParity) {
+    if (environment !== 'FairSwapTest') throw new Error('REUSABLE_RELEASE_TEST_ONLY_CANDIDATE');
+    const result = JSON.parse(psqlQuery(`begin read only;
+      set local statement_timeout = '15s';
+      select jsonb_build_object(
+        'family_photo_parity', exists(
+          select 1 from pg_catalog.pg_proc
+          where oid = pg_catalog.to_regprocedure('app_security.impl_submit_test_family(uuid,integer)')
+            and position('total not between 1 and 8 or total<>ready' in prosrc) > 0
+        )
+      );
+      commit;`, psqlUrl, env, runner, 'postflight_sql').trim());
+    if (result.family_photo_parity !== true) {
+      throw new Error('REUSABLE_RELEASE_FAMILY_PHOTO_PARITY_POSTFLIGHT_FAILED');
+    }
+    return result;
+  }
   if (candidate.postAdQualityRelease) {
     const result = JSON.parse(psqlQuery(`begin read only;
       set local statement_timeout = '15s';
@@ -988,6 +1005,9 @@ export async function releaseReusable({
   if (candidate.testOnly && environment !== 'FairSwapTest' && !v3Production) {
     throw new Error('REUSABLE_RELEASE_TEST_ONLY_CANDIDATE');
   }
+  if (candidate.postAdFamilyPhotoParity && (environment !== 'FairSwapTest' || context.TARGET !== 'test')) {
+    throw new Error('REUSABLE_RELEASE_POST_AD_FAMILY_PHOTO_PARITY_TEST_ONLY');
+  }
   const projectRef = REFS[environment];
   // A candidate bound to one project ref (FairSwapTest) is refused for any other ref before credentials or tools are used.
   if (candidate.allowedProjectRef !== undefined &&
@@ -1043,7 +1063,7 @@ export async function releaseReusable({
     throw new Error('REUSABLE_RELEASE_MOBILE_CATALOGUE_TEST_EVIDENCE_REQUIRED');
   }
   // Accessories evidence (Web SHAs, earlier stages) is re-derived here; no-op for non-strict candidates.
-  const stagePlan = (candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease) ? planDispatch({candidateId,
+  const stagePlan = (candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity) ? planDispatch({candidateId,
     target: environment === 'FairSwapProd' ? 'production' : 'test',
     inputs: {test_catalogue_run_id: context.TEST_CATALOGUE_RUN_ID}, context,
   }) : assertStageInputs(candidate, environment, context);
@@ -1142,7 +1162,7 @@ export async function releaseReusable({
     // 2. Post Ad uses one project-bound, verify-full Session pooler URL for
     // history, dry run, apply and postflight. No unrelated Management API
     // link permissions are needed. New SQL-only candidates reuse the same path.
-    const directDatabase = candidate.postAdQualityRelease || sqlPromotion;
+    const directDatabase = candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity || sqlPromotion;
     const historyTarget = directDatabase ? ['--db-url', psqlUrl] : ['--linked'];
     if (directDatabase) {
       phase = 'connection_preflight';
@@ -1177,7 +1197,7 @@ export async function releaseReusable({
     const wearables = candidate.id.startsWith('wearables-v1-');
     // Tablets, Wearables and Mobile Catalogue pin the ledger: history is read before apply, must not change, and the installed
     // statements hash is carried Test -> Production through the receipts.
-    const v3 = Boolean(candidate.unifiedPublishingV3) || v3IdentityPrerequisite || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true;
+    const v3 = Boolean(candidate.unifiedPublishingV3) || v3IdentityPrerequisite || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true || candidate.postAdFamilyPhotoParity === true;
     const idv = idvDigilocker || idvDigilockerV2 || idvRequired || idvAcr || idvRequest || idvProd;
     const pinned = sqlPromotion || v3 || tablets || wearables || mobileCatalogue || listingValidity || taxonomy || catalogueUpdate || idv;
     const ordered = sqlPromotion || v3 || candidate.strict || mobileCatalogue || listingValidity || taxonomy || idv || accountSecurityEmail;
@@ -1360,6 +1380,14 @@ export async function releaseReusable({
         verifyDisabledV3(candidate.unifiedPublishingV3.previousCount,
           sql => psqlQuery(sql, psqlUrl, env, runner, 'preflight_sql'), v3Production);
       }
+      if (candidate.postAdFamilyPhotoParity) {
+        phase = 'preflight';
+        const found = psqlQuery(`begin read only;
+          set local statement_timeout = '15s';
+          select exists (select 1 from pg_catalog.pg_proc where oid = pg_catalog.to_regprocedure('app_security.impl_submit_test_family(uuid,integer)'))::text;
+          commit;`, psqlUrl, env, runner, 'preflight_sql').trim();
+        if (found !== 'true') throw new Error('POST_AD_FAMILY_PHOTO_PARITY_TEST_FUNCTION_MISSING');
+      }
       // Standard path: candidate-only dry run, migration apply, ledger verification and postflight
       if (taxonomy) {
         phase = 'preflight';
@@ -1533,7 +1561,7 @@ export async function releaseReusable({
         ...(stagePlan.e2eRunId ? {e2eRunId: stagePlan.e2eRunId} : {}),
         ...(stagePlan.e2eWaiver ? {e2eWaiver: stagePlan.e2eWaiver} : {})
       } : {}),
-      ...(candidate.strict || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease ? {
+      ...(candidate.strict || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity ? {
         stage: candidate.stage,
         webStagingSha: stagePlan.webStagingSha,
         webProductionSha: stagePlan.webProductionSha,

@@ -375,6 +375,7 @@ const RECEIPT_CHAIN = {
   'canonical-family-chooser-v1|test': [],
   'remaining-categories-launch-v1|test': [],
   'post-ad-quality-release|test': [],
+  'post-ad-family-photo-parity|test': [],
   'accessories-v1-foundation|test': [],
   'accessories-v1-activation|test': ['test_foundation_run_id'],
   'accessories-v1-foundation|prod': ['test_foundation_run_id', 'test_activation_run_id'],
@@ -393,7 +394,7 @@ const RECEIPT_CHAIN = {
   'wearables-v1-activation|prod': []
 };
 // Candidates whose receipts must carry the installed-statements ledger hash (Test→Production byte identity).
-export const usesLedgerHash = candidate => Boolean(candidate.verifiedSqlPromotion) || ['canonical-family-chooser-v1', 'remaining-categories-launch-v1', 'post-ad-quality-release', 'tablets-v2-catalogue', 'wearables-v11-catalogue', 'taxonomy-v2-foundation', 'taxonomy-v2-catalogue'].includes(candidate.id) || /^(tablets|wearables)-v1-/.test(candidate.id);
+export const usesLedgerHash = candidate => Boolean(candidate.verifiedSqlPromotion) || ['canonical-family-chooser-v1', 'remaining-categories-launch-v1', 'post-ad-quality-release', 'post-ad-family-photo-parity', 'tablets-v2-catalogue', 'wearables-v11-catalogue', 'taxonomy-v2-foundation', 'taxonomy-v2-catalogue'].includes(candidate.id) || /^(tablets|wearables)-v1-/.test(candidate.id);
 
 // Minimal bounded ZIP reader for the single GitHub artifact archive (stored or deflate entries only).
 export function readZipEntries(buf) {
@@ -543,7 +544,7 @@ export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allow
       || (historical && !allowAncestor)) {
       fail('EVIDENCE_RUN_NOT_VERIFIED', p.key);
     }
-    const immutable = candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true || allowFoundationAncestors || isWearablesTestFoundation || policyAncestor || ['tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id);
+    const immutable = candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true || candidate.postAdFamilyPhotoParity === true || allowFoundationAncestors || isWearablesTestFoundation || policyAncestor || ['tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id);
     if (immutable && (c.GITHUB_REPOSITORY !== BACKEND || !c.GITHUB_TOKEN || !ID.test(p.runId)
         || !SHA40.test(run.head_sha) || !SHA40.test(c.GITHUB_SHA)
         || String(run.id) !== p.runId || run.workflow_id !== WORKFLOW_ID

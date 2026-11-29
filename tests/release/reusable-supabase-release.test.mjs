@@ -590,7 +590,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'canonical-family-chooser-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'canonical-family-chooser-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -3670,8 +3670,11 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
   assert.equal(productionJobRuns(yaml, {candidate: 'v3-test-remaining-batch', target: 'test', autoPromote: true}), false);
   assert.match(yaml, /\n  test:\n    needs: verify\n    if: \$\{\{ needs\.verify\.result == 'success' && inputs\.target == 'test'/);
   assert.ok(yaml.includes("if: ${{ inputs.candidate == 'idv-digilocker-v1' || inputs.candidate == 'idv-digilocker-oidc-v2' }}"));
-  // Non-V3 Test-only candidates remain restricted to DigiLocker releases.
-  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.testOnly && !c.unifiedPublishingV3).map(c => c.id), ['idv-digilocker-required-gate', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only']);
+  // Photo parity is strictly Test-only, like the existing DigiLocker Test experiments.
+  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.testOnly && !c.unifiedPublishingV3).map(c => c.id).sort(), ['idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-required-gate', 'post-ad-family-photo-parity']);
+  for (const target of ['test', 'production', 'adopt']) {
+    assert.equal(productionJobRuns(yaml, {candidate: 'post-ad-family-photo-parity', target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
+  }
   assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
     'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'taxonomy-v2-catalogue',
     'taxonomy-v2-foundation', 'v3-provider-neutral-activation']);
@@ -5686,6 +5689,7 @@ test('subprocess diagnostics classify CLI authorization and pgx errors without r
 async function checkProjectBoundConnection(id) {
   const candidate = getCandidate(id);
   const cleanup = id === 'backend-cleanup-v1';
+  const photoParity = id === 'post-ad-family-photo-parity';
   const statementsSha256 = cleanup ? candidate.statementsSha256 : 'b'.repeat(64);
   const history = [...baseHistory, ...candidate.requiredLedgerVersions].sort();
   const priorRows = history.map(version => ({
@@ -5729,6 +5733,7 @@ async function checkProjectBoundConnection(id) {
             return mismatch ? 'other|postgres\n' : 'postgres|postgres\n';
           }
           if (query.includes('get_seller_ordinary_goods_context')) return JSON.stringify(postflight);
+          if (photoParity && query.includes('impl_submit_test_family')) return query.includes('family_photo_parity') ? JSON.stringify({family_photo_parity:true}) : 'true';
           if (cleanup && query.includes('idx_support_tickets_user')) return 'true';
           if (query.includes('schema_migrations')) return JSON.stringify(applied ? [...priorRows, {
             version:candidate.version, name:candidate.filename.slice(15,-4), hasStatements:true,
@@ -5790,7 +5795,87 @@ async function checkProjectBoundConnection(id) {
     } finally { rmSync(dir, {recursive:true,force:true}); }
   }
 }
-for (const id of ['post-ad-quality-release', 'backend-cleanup-v1']) {
+for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'post-ad-family-photo-parity']) {
   test(`${id} uses a project-bound TLS URL and fails closed before fetch on identity mismatch`,
     () => checkProjectBoundConnection(id));
 }
+
+test('photo parity is pinned, bound to Test and rejects direct Production or adopt before tools', async () => {
+  const id = 'post-ad-family-photo-parity';
+  const c = verifyCandidateSha(id).candidate;
+  assert.equal(c.version, '20261130110000');
+  assert.equal(c.sha256, 'a28b84baa1f928743c3eb3782938dce713b712034ea7f338d6eef43aa11502f1');
+  assert.equal(c.testOnly, true);
+  assert.equal(c.allowedProjectRef, REFS.FairSwapTest);
+  assert.equal(c.autoPromote, false);
+  assert.ok(c.requiredLedgerVersions.includes('20261129120000'));
+  assert.equal(planDispatch({candidateId:id,target:'test'}).target,'test');
+  for (const target of ['production','adopt']) {
+    assert.throws(() => planDispatch({candidateId:id,target}), /TEST_ONLY_CANDIDATE/);
+  }
+  const noTools = () => assert.fail('Must refuse before database access');
+  await assert.rejects(() => releaseReusable({candidateId:id,environment:'FairSwapProd',context:{TARGET:'production'},runner:noTools}), /TEST_ONLY_CANDIDATE/);
+  await assert.rejects(() => releaseReusable({candidateId:id,environment:'FairSwapTest',context:{TARGET:'adopt'},runner:noTools}), /POST_AD_FAMILY_PHOTO_PARITY_TEST_ONLY/);
+  await assert.rejects(() => verifyRemotePostflight('FairSwapProd',id,'postgres://mock',{},noTools), /TEST_ONLY_CANDIDATE/);
+  const postflight = value => verifyRemotePostflight('FairSwapTest',id,'postgres://mock',{},(_cmd,args) => {
+    assert.match(args.at(-1), /begin read only/i);
+    assert.match(args.at(-1), /total not between 1 and 8 or total<>ready/);
+    return JSON.stringify(value);
+  });
+  assert.deepEqual(await postflight({family_photo_parity:true}), {family_photo_parity:true});
+  await assert.rejects(() => postflight({family_photo_parity:false}), /FAMILY_PHOTO_PARITY_POSTFLIGHT_FAILED/);
+});
+
+test('disposable PostgreSQL: photo parity preserves function security and rejects incomplete galleries',
+  {skip: PGlite ? false : 'Pinned PGlite unavailable in auxiliary CI job', timeout:120000}, async () => {
+  const sql = readFileSync(getCandidate('post-ad-family-photo-parity').path,'utf8');
+  const db = new PGlite();
+  try {
+    await db.exec(`create schema app_security;
+      create role photo_test_seller;
+      create table public.listing_media(id integer primary key, processing_status text not null);
+      create table public.photo_test_status(status text);
+      insert into public.photo_test_status values ('draft');
+      create or replace function app_security.impl_submit_test_family(lid uuid, expected_revision integer)
+      returns jsonb language plpgsql security definer set search_path = '' as $$
+      declare total integer; ready integer;
+      begin
+        select count(*), count(*) filter(where processing_status='ready') into total,ready from public.listing_media;
+        if total>8 or ready<1 then raise exception using errcode='22023',message='Submit with at least one ready photo and no more than eight photos'; end if;
+        update public.photo_test_status set status='pending_review';
+        return jsonb_build_object('success',true,'status','pending_review');
+      end $$;
+      revoke all on function app_security.impl_submit_test_family(uuid,integer) from public;
+      grant execute on function app_security.impl_submit_test_family(uuid,integer) to photo_test_seller;`);
+    const metadata = async () => (await db.query("select proacl::text, prosecdef, proconfig, proowner from pg_proc where oid=to_regprocedure('app_security.impl_submit_test_family(uuid,integer)')")).rows;
+    const before = await metadata();
+    await db.exec(sql);
+    await db.exec(sql);
+    assert.deepEqual(await metadata(),before);
+    const submit = () => db.query("select app_security.impl_submit_test_family('11111111-1111-4111-8111-111111111111',1) as result");
+    const reject = async () => {
+      await assert.rejects(submit,/Submit with one to eight fully processed photos/);
+      assert.equal((await db.query('select status from public.photo_test_status')).rows[0].status,'draft');
+    };
+    await reject();
+    await db.exec("insert into public.listing_media values(1,'ready'),(2,'uploading')");
+    await reject();
+    await db.exec("update public.listing_media set processing_status='processing' where id=2");
+    await reject();
+    await db.exec("update public.listing_media set processing_status='failed' where id=2");
+    await reject();
+    await db.exec("update public.listing_media set processing_status='ready'; insert into public.listing_media select i,'ready' from generate_series(3,9) i");
+    await reject();
+    await db.exec('delete from public.listing_media where id=9');
+    assert.equal((await submit()).rows[0].result.status,'pending_review');
+    await db.exec("delete from public.listing_media where id>1; update public.photo_test_status set status='draft'");
+    assert.equal((await submit()).rows[0].result.status,'pending_review');
+    await db.exec(`create or replace function app_security.impl_submit_test_family(lid uuid, expected_revision integer)
+      returns jsonb language plpgsql as $$begin return '{}'::jsonb;end$$;`);
+    await assert.rejects(() => db.exec(sql),/POST_AD_FAMILY_PHOTO_PARITY_DRIFT/);
+    await db.exec('rollback');
+    await db.exec('drop function app_security.impl_submit_test_family(uuid,integer)');
+    await db.exec(sql);
+    assert.equal((await db.query("select to_regprocedure('app_security.impl_submit_test_family(uuid,integer)') as fn")).rows[0].fn,null);
+  } finally { await db.close(); }
+});
