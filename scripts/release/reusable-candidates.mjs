@@ -127,6 +127,16 @@ export const CANDIDATES = Object.freeze({
     stage: 'catalogue', autoPromote: false,
     requiredLedgerVersions: Object.freeze(['20261129120000']),
   }),
+  'post-ad-database-parity-v1': Object.freeze({
+    id: 'post-ad-database-parity-v1',
+    version: '20261130120000',
+    filename: '20261130120000_post_ad_database_parity_v1.sql',
+    path: 'supabase/forward-migrations/post-ad-staging-parity/supabase/migrations/20261130120000_post_ad_database_parity_v1.sql',
+    sha256: '6f3be42e08d50486f96dd9dfae7014aad639c99383da51731cf1096827f51a04',
+    description: 'Photo worker, category availability, revision and internal permission parity',
+    postAdDatabaseParity: true, stage: 'catalogue', autoPromote: true,
+    requiredLedgerVersions: Object.freeze(['20261118092010', '20261119114512', '20261123123000', '20261123190000', '20261129120000', '20261130100000']),
+  }),
   'account-security-email-v2': Object.freeze({
     id: 'account-security-email-v2',
     version: '20261122213000',
@@ -653,6 +663,10 @@ export function planDispatch({candidateId, target = 'test', inputs = {}, context
   }
   if (candidate.postAdFamilyPhotoParity) {
     need(target === 'test', 'POST_AD_FAMILY_PHOTO_PARITY_TEST_ONLY');
+    return {candidate, target, priorRuns: [], webStagingSha: null, webProductionSha: null};
+  }
+  if (candidate.postAdDatabaseParity) {
+    need(target === 'test', 'POST_AD_DATABASE_PARITY_REQUIRES_TEST_DISPATCH');
     return {candidate, target, priorRuns: [], webStagingSha: null, webProductionSha: null};
   }
   if (candidate.postAdQualityRelease) {

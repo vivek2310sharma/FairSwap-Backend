@@ -16,7 +16,9 @@ import {
 } from '../../scripts/release/wearables-v1-release.mjs';
 import {readTabletsLedger, verifyTabletsLedger} from '../../scripts/release/tablets-v1-release.mjs';
 import {assertLedgerOrdering, assertPreflight, parseLedgerVersions, postflightKeys, postflightQuery, preflightEnabledQuery, preflightQuery, readZipEntries, recoveredFoundationSha, requireStageEvidence, runAccessoriesPostflight, runLivePreflight, validateReceipt, verifyAccessoriesLedger, verifyHistoryPreserved, verifyWebDeployments} from '../../scripts/release/accessories-v1-release.mjs';
-import {adoptExistingInstallation, parsePendingDryRun, verifyLedgerVersion, verifyRemotePostflight, assertAccountSecurityEmailTail, assertFamilyChooserLedger, assertRemainingCategoriesLedger, releaseReusable, releaseV3ProductionBatch, subprocessFailure, REFS, readMobileCatalogueSnapshot, verifyMobileCataloguePostflight, verifyMobileCatalogueTestReceipt} from '../../scripts/release/reusable-supabase-release.mjs';
+import {adoptExistingInstallation, parsePendingDryRun, verifyLedgerVersion, verifyRemotePostflight, assertAccountSecurityEmailTail, assertFamilyChooserLedger, assertRemainingCategoriesLedger, releaseReusable, releaseV3ProductionBatch, subprocessFailure, REFS, readMobileCatalogueSnapshot, verifyMobileCataloguePostflight, verifyMobileCatalogueTestReceipt, verifySqlPromotionReceipt} from '../../scripts/release/reusable-supabase-release.mjs';
+import {DATABASE_PARITY_SCOPE, DATABASE_PARITY_POSTFLIGHT_KEYS, databaseParityPostflightSql} from '../../scripts/release/post-ad-database-parity.mjs';
+import {parityFixtureCommon, parityFixtureTest, parityFixtureProd} from './post-ad-database-parity-fixture.mjs';
 import {
   IDV_DIGILOCKER_CANDIDATE, IDV_DIGILOCKER_FUNCTIONS, IDV_DIGILOCKER_POSTFLIGHT, IDV_DIGILOCKER_PREFLIGHT, IDV_DIGILOCKER_SCOPE, IDV_DIGILOCKER_TAIL,
   IDV_DIGILOCKER_PRODUCTION_TAIL, idvDigilockerTail,
@@ -590,7 +592,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'canonical-family-chooser-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'canonical-family-chooser-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -3676,7 +3678,7 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
     assert.equal(productionJobRuns(yaml, {candidate: 'post-ad-family-photo-parity', target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
   }
   assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
-    'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'taxonomy-v2-catalogue',
+    'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
     'taxonomy-v2-foundation', 'v3-provider-neutral-activation']);
 });
 
@@ -5690,9 +5692,10 @@ async function checkProjectBoundConnection(id) {
   const candidate = getCandidate(id);
   const cleanup = id === 'backend-cleanup-v1';
   const photoParity = id === 'post-ad-family-photo-parity';
+  const databaseParity = id === 'post-ad-database-parity-v1';
   const statementsSha256 = cleanup ? candidate.statementsSha256 : 'b'.repeat(64);
-  const history = [...baseHistory, ...candidate.requiredLedgerVersions].sort();
-  const priorRows = history.map(version => ({
+  let history = [...new Set([...baseHistory, ...candidate.requiredLedgerVersions, ...(databaseParity ? ['20261130110000'] : [])])].sort();
+  let priorRows = history.map(version => ({
     version, name: Object.values(CANDIDATES).find(c => c.version === version)?.filename.slice(15, -4) ?? 'fixture',
     hasStatements: true, statementCount: 1, statementsSha256: 'a'.repeat(64)
   }));
@@ -5734,6 +5737,8 @@ async function checkProjectBoundConnection(id) {
           }
           if (query.includes('get_seller_ordinary_goods_context')) return JSON.stringify(postflight);
           if (photoParity && query.includes('impl_submit_test_family')) return query.includes('family_photo_parity') ? JSON.stringify({family_photo_parity:true}) : 'true';
+          if (databaseParity && query.includes('exact_bodies_and_environment'))
+            return JSON.stringify(Object.fromEntries(DATABASE_PARITY_POSTFLIGHT_KEYS.map(key=>[key,true])));
           if (cleanup && query.includes('idx_support_tickets_user')) return 'true';
           if (query.includes('schema_migrations')) return JSON.stringify(applied ? [...priorRows, {
             version:candidate.version, name:candidate.filename.slice(15,-4), hasStatements:true,
@@ -5774,6 +5779,22 @@ async function checkProjectBoundConnection(id) {
         assert.equal(receipt.status,'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED');
         assert.equal(receipt.ledgerStatementsSha256, statementsSha256);
         assert.deepEqual(calls,['identity','fetch','list','dry-run','apply','list']);
+        if (databaseParity) {
+          projectRef = REFS.FairSwapProd;
+          boundUrl = undefined;
+          calls.length = 0;
+          applied = false;
+          history = history.filter(v=>v!=='20261130110000');
+          priorRows = priorRows.filter(v=>v.version!=='20261130110000');
+          const promote = digest => releaseReusable({candidateId:id,environment:'FairSwapProd',
+            context:{...baseEnv,TARGET:'test',SQL_PROMOTION_TEST_LEDGER_SHA:digest},receiptDir:dir,runner});
+          await assert.rejects(promote(''),/POST_AD_DATABASE_PARITY_TEST_EVIDENCE_REQUIRED/);
+          assert.deepEqual(calls,[]);
+          const promoted = await promote(receipt.ledgerStatementsSha256);
+          assert.equal(promoted.ledgerStatementsSha256,receipt.ledgerStatementsSha256);
+          assert.equal(promoted.testLedgerStatementsSha256,receipt.ledgerStatementsSha256);
+          assert.deepEqual(calls,['identity','fetch','list','dry-run','apply','list']);
+        }
         if (cleanup) {
           calls.length = 0;
           const resumed = await run();
@@ -5795,7 +5816,7 @@ async function checkProjectBoundConnection(id) {
     } finally { rmSync(dir, {recursive:true,force:true}); }
   }
 }
-for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'post-ad-family-photo-parity']) {
+for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1']) {
   test(`${id} uses a project-bound TLS URL and fails closed before fetch on identity mismatch`,
     () => checkProjectBoundConnection(id));
 }
@@ -5878,4 +5899,157 @@ test('disposable PostgreSQL: photo parity preserves function security and reject
     await db.exec(sql);
     assert.equal((await db.query("select to_regprocedure('app_security.impl_submit_test_family(uuid,integer)') as fn")).rows[0].fn,null);
   } finally { await db.close(); }
+});
+
+
+test('database parity only promotes automatically with a same-run verified Test receipt', async () => {
+  const id = 'post-ad-database-parity-v1', c = verifyCandidateSha(id).candidate;
+  assert.equal(c.version,'20261130120000');
+  assert.equal(c.autoPromote,true);
+  assert.equal(planDispatch({candidateId:id,target:'test'}).priorRuns.length,0);
+  for (const target of ['production','adopt']) {
+    assert.throws(()=>planDispatch({candidateId:id,target}),/POST_AD_DATABASE_PARITY_REQUIRES_TEST_DISPATCH/);
+  }
+  const noTools = ()=>assert.fail('Must refuse before any hosted access');
+  await assert.rejects(()=>releaseReusable({candidateId:id,environment:'FairSwapProd',context:{TARGET:'production',SQL_PROMOTION_TEST_LEDGER_SHA:'a'.repeat(64)},runner:noTools}),/TEST_EVIDENCE_REQUIRED/);
+  await assert.rejects(()=>releaseReusable({candidateId:id,environment:'FairSwapProd',context:{TARGET:'test'},runner:noTools}),/TEST_EVIDENCE_REQUIRED/);
+  const yaml=readFileSync('.github/workflows/reusable-supabase-release.yml','utf8');
+  const outputs={sql_promotion_ledger_sha:'b'.repeat(64)};
+  assert.equal(productionJobRuns(yaml,{candidate:id,target:'test',autoPromote:true,outputs}),true);
+  assert.equal(productionJobRuns(yaml,{candidate:id,target:'test',autoPromote:true}),false);
+  assert.equal(productionJobRuns(yaml,{candidate:id,target:'test',autoPromote:true,outputs,test:'failure'}),false);
+  assert.equal(productionJobRuns(yaml,{candidate:id,target:'test',autoPromote:true,outputs,verifyTest:'failure'}),false);
+  assert.equal(productionJobRuns(yaml,{candidate:id,target:'production',autoPromote:true,test:'skipped',verifyTest:'skipped',outputs}),false);
+  const ctx={GITHUB_SHA:'a'.repeat(40),GITHUB_RUN_ID:'12345',GITHUB_RUN_ATTEMPT:'1'};
+  const proof={environment:'FairSwapTest',projectRef:REFS.FairSwapTest,candidateId:id,
+    migrationVersion:c.version,migrationFile:c.filename,migrationSha256:c.sha256,reviewedCommit:ctx.GITHUB_SHA,
+    releaseWorkflowRun:ctx.GITHUB_RUN_ID,releaseWorkflowAttempt:ctx.GITHUB_RUN_ATTEMPT,
+    status:'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED',postflightVerified:true,postflightScope:DATABASE_PARITY_SCOPE,
+    dryRunPending:[c.filename],ledgerStatementsSha256:'b'.repeat(64)};
+  assert.equal(verifySqlPromotionReceipt(proof,ctx,c,DATABASE_PARITY_SCOPE),'b'.repeat(64));
+  for (const delta of [{releaseWorkflowAttempt:'2'},{postflightVerified:false},{migrationSha256:'0'.repeat(64)},{ledgerStatementsSha256:''},{projectRef:REFS.FairSwapProd}]) {
+    assert.throws(()=>verifySqlPromotionReceipt({...proof,...delta},ctx,c,DATABASE_PARITY_SCOPE),/TEST_RECEIPT_INVALID/);
+  }
+  const healthy=Object.fromEntries(DATABASE_PARITY_POSTFLIGHT_KEYS.map(key=>[key,true]));
+  for (const env of ['FairSwapTest','FairSwapProd']) {
+    assert.deepEqual(await verifyRemotePostflight(env,id,'postgresql://local',{},()=>JSON.stringify(healthy)),healthy);
+    for(const key of DATABASE_PARITY_POSTFLIGHT_KEYS)
+      await assert.rejects(()=>verifyRemotePostflight(env,id,'postgresql://local',{},()=>JSON.stringify({...healthy,[key]:false})),/DATABASE_PARITY_POSTFLIGHT_FAILED/);
+  }
+});
+
+test('database parity: actual installed family functions preserve legitimate posting and deny unsafe photo updates',
+  {skip:PGlite?false:'Pinned PGlite unavailable in auxiliary CI job',timeout:120000},async()=>{
+  const sql=readFileSync(getCandidate('post-ad-database-parity-v1').path,'utf8');
+  const uid=n=>'11111111-1111-4111-8111-'+String(n).padStart(12,'0');
+  const seller='99999999-9999-4999-8999-999999999999';
+  const [category,goods,version,city,pending,fallback,active,goodsListing,draft,contextDraft]=Array.from({length:10},(_,i)=>uid(i+1));
+  const [mPending,mFallback,mActive,mGoods,mDraft,mExtra]=Array.from({length:6},(_,i)=>uid(i+21));
+  for (const [env,fixture,prefix,familyRpc] of [
+    ['FairSwapTest',parityFixtureTest,'test','public.seller_submit_listing'],
+    ['FairSwapProd',parityFixtureProd,'production','public.seller_submit_family_listing']
+  ]) {
+    const db=new PGlite();
+    try {
+      await db.exec(parityFixtureCommon);
+      await db.exec(fixture);
+      await db.exec(sql);
+      await db.exec(sql);
+      const postflight=async()=>{
+        const results=await db.exec(databaseParityPostflightSql(env));
+        return results.flatMap(r=>r.rows??[]).find(row=>row.jsonb_build_object)?.jsonb_build_object;
+      };
+      assert.deepEqual(await postflight(),Object.fromEntries(DATABASE_PARITY_POSTFLIGHT_KEYS.map(key=>[key,true])));
+      const execRole=async(role,query)=>{
+        try { return await db.exec('begin; set local role '+role+'; '+query+'; commit;'); }
+        catch(e){await db.exec('rollback');throw e;}
+      };
+      const revision=async id=>(await db.query('select revision from public.listings where id=$1',[id])).rows[0].revision;
+      const status=async id=>(await db.query('select status from public.listings where id=$1',[id])).rows[0].status;
+      const mediaStatus=async id=>(await db.query('select processing_status from public.listing_media where id=$1',[id])).rows[0].processing_status;
+      const call=(listing,media,wrong=false)=>{
+        const root=(wrong?active:listing)+'/'+media+'/';
+        const paths=JSON.stringify(Object.fromEntries(['original','thumbnail','medium','large'].map(k=>[k,root+k+'.webp'])));
+        return "select public.record_media_processing_result('"+media+"','"+paths+"'::jsonb,'{\"width\":100,\"height\":100}'::jsonb,'ready')";
+      };
+      // Synthetic pre-existing pending/active rows represent records predating the
+      // strict all-ready submission rule. Only disposable fixture triggers are disabled for seeding.
+      await db.exec(`
+        insert into public.categories values ('${category}',true,true),('${goods}',true,true);
+        insert into public.cities values ('${city}',true);
+        insert into public.property_contract_versions values ('${version}','fixture','{"paths":[{"path":["Property","Rent","Flat"],"fields":[]}]}');
+        insert into public.property_category_contracts values ('${category}','${version}','["Property","Rent","Flat"]','[]','{"path":["Property","Rent","Flat"],"fields":[]}');
+        insert into app_security.${prefix}_submission_policies select 'property',true,false,'fixture',md5(definition::text) from public.property_contract_versions;
+        alter table public.listings disable trigger z_0_${prefix}_submission_lifecycle;
+        alter table public.listing_media disable trigger zz_${prefix}_submission_child;
+        insert into public.listings(id,seller_id,category_id,status,revision,title,description,city_id,pin_code) values
+          ('${pending}','${seller}','${category}','pending_review',1,'Flat for rent','A synthetic property for rent','${city}','560034'),
+          ('${fallback}','${seller}','${category}','pending_review',1,'Flat for rent','A synthetic property for rent','${city}','560034'),
+          ('${active}','${seller}','${category}','active',1,'Flat for rent','A synthetic property for rent','${city}','560034'),
+          ('${goodsListing}','${seller}','${goods}','pending_review',1,'Sample goods','A synthetic ordinary goods listing','${city}','560034'),
+          ('${draft}','${seller}','${category}','draft',1,'Flat for rent','A synthetic property for rent','${city}','560034'),
+          ('${contextDraft}','${seller}','${category}','draft',1,'Flat for rent','A synthetic property for rent','${city}','560034');
+        insert into public.listing_media(id,listing_id,processing_status) values
+          ('${mPending}','${pending}','processing'),('${mFallback}','${fallback}','processing'),
+          ('${mActive}','${active}','processing'),('${mGoods}','${goodsListing}','processing'),
+          ('${mDraft}','${draft}','ready'),('${mExtra}','${draft}','processing');
+        alter table public.listings enable trigger z_0_${prefix}_submission_lifecycle;
+        alter table public.listing_media enable trigger zz_${prefix}_submission_child;
+        insert into public.listing_property_contexts values
+          ('${draft}','${category}','${version}','{"rent":{"state":"known","amount_paise":100000}}',null),
+          ('${contextDraft}','${category}','${version}','{"rent":{"state":"known","amount_paise":100000}}',null);
+      `);
+      for(const role of ['anon','authenticated']){
+        await assert.rejects(()=>execRole(role,call(pending,mPending)),/permission denied/i);
+        await assert.rejects(()=>execRole(role,call(pending,mPending).replace('public.record_media_processing_result','app_security.impl_record_media_processing_result')),/permission denied/i);
+      }
+      await assert.rejects(()=>execRole('service_role',call(pending,mPending,true)),/Worker path must belong to the accepted attachment/);
+      await assert.rejects(()=>execRole('service_role',call(active,mActive)),/Unsupported media lifecycle/);
+      assert.equal(await revision(pending),1);
+      assert.equal(await mediaStatus(mPending),'processing');
+      await execRole('service_role',call(pending,mPending));
+      assert.equal(await mediaStatus(mPending),'ready');
+      assert.equal(await revision(pending),2,'the pending ready transition must advance exactly once');
+      // When the AFTER trigger is deliberately disabled in this isolated fixture,
+      // the BEFORE trigger remains the invalidation authority (never skip both).
+      await db.exec('alter table public.listing_media disable trigger trg_listing_media_after_processing_update');
+      assert.equal((await postflight()).review_invalidation_trigger,false);
+      await execRole('service_role',call(fallback,mFallback));
+      assert.equal(await revision(fallback),2);
+      await db.exec('alter table public.listing_media enable trigger trg_listing_media_after_processing_update');
+      await execRole('service_role',call(goodsListing,mGoods));
+      assert.equal(await mediaStatus(mGoods),'ready');
+      assert.equal(await revision(goodsListing),2);
+      const beforeContext=await revision(contextDraft);
+      await db.query("update public.listing_property_contexts set society_name='Fixture change' where listing_id=$1",[contextDraft]);
+      assert.equal(await revision(contextDraft),beforeContext+1,'non-media draft changes must never inspect processing_status');
+      const submit=async()=>execRole('authenticated',"select "+familyRpc+"('"+draft+"',"+await revision(draft)+")");
+      await db.query('update public.categories set new_listing_enabled=false where id=$1',[category]);
+      await assert.rejects(submit,/Listing category is disabled|Family category not available/);
+      assert.equal(await status(draft),'draft');
+      await db.query('update public.categories set is_active=false,new_listing_enabled=true where id=$1',[category]);
+      await assert.rejects(submit,/Listing category is disabled|Family category not available/);
+      await db.query('update public.categories set is_active=true where id=$1',[category]);
+      await assert.rejects(submit,/fully processed photos|All one-to-eight photos/);
+      await execRole('service_role',call(draft,mExtra));
+      await submit();
+      assert.equal(await status(draft),'pending_review');
+      assert.equal((await db.query('select count(*)::int as n from app_security.'+prefix+'_submission_permits')).rows[0].n,0);
+      // Public wrappers keep their real INVOKER/DEFINER call chain; unchanged
+      // identity authorization and legacy-submit implementations are fixture stubs.
+      await execRole('authenticated',"select public.admin_revoke_verification('"+seller+"','fixture')");
+      await assert.rejects(()=>execRole('authenticated',"select app_security.impl_admin_revoke_verification('"+seller+"','fixture')"),/permission denied/i);
+      await execRole('authenticated',"select public.seller_submit_listing('"+draft+"')");
+      for(const role of ['anon','service_role'])
+        await assert.rejects(()=>execRole(role,"select public.seller_submit_listing('"+draft+"')"),/permission denied/i);
+      await db.exec('grant execute on function app_security.impl_record_media_processing_result(uuid,jsonb,jsonb,text,text) to authenticated');
+      assert.equal((await postflight()).media_worker_acl,false);
+      await db.exec('revoke execute on function app_security.impl_record_media_processing_result(uuid,jsonb,jsonb,text,text) from authenticated');
+      assert.deepEqual(await postflight(),Object.fromEntries(DATABASE_PARITY_POSTFLIGHT_KEYS.map(key=>[key,true])));
+      await db.exec("create or replace function app_security.impl_record_media_processing_result(p_media_id uuid,p_paths jsonb,p_dimensions jsonb,p_status text,p_error text default null::text) returns jsonb language plpgsql security definer set search_path='' as $$ begin return '{}'::jsonb; end $$;");
+      await assert.rejects(()=>db.exec(sql),/POST_AD_DATABASE_PARITY_SOURCE_DRIFT/);
+      await db.exec('rollback');
+      assert.equal((await postflight()).exact_bodies_and_environment,false);
+    } finally {await db.close();}
+  }
 });
