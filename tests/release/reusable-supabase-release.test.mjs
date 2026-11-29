@@ -5651,3 +5651,104 @@ test('release jobs report missing repository configuration names before checkout
     }
   }
 });
+
+test('subprocess diagnostics classify CLI authorization and pgx errors without raw output', () => {
+  const marker = 'fixture-sensitive-value';
+  for (const [result, phase, kind] of [
+    [{stdout: 'unexpected status 403: ' + marker}, 'link', 'API_AUTHORIZATION'],
+    [{stderr: 'HTTP 401 Unauthorized ' + marker}, 'link', 'API_AUTHORIZATION'],
+    [{stderr: 'failed to connect (SQLSTATE 28P01) ' + marker}, 'fetch', 'AUTHENTICATION'],
+    [{stderr: 'password authentication failed ' + marker}, 'connection_preflight', 'AUTHENTICATION'],
+    [{stderr: 'lookup pooler: no such host ' + marker}, 'fetch', 'DNS'],
+    [{stderr: 'certificate verify failed ' + marker}, 'fetch', 'TLS'],
+    [{stderr: marker}, 'link', 'EXIT']
+  ]) {
+    const err = subprocessFailure({status: 1, ...result}, phase);
+    assert.equal(err.message, 'REUSABLE_SUBPROCESS_' + phase.toUpperCase() + '_' + kind + '_FAILED');
+    assert(!err.message.includes(marker));
+  }
+});
+
+test('Post Ad uses the same password-free TLS URL for all database operations and fails closed before fetch on identity mismatch', async () => {
+  const candidate = getCandidate('post-ad-quality-release');
+  const history = [...baseHistory, ...candidate.requiredLedgerVersions].sort();
+  const priorRows = history.map(version => ({
+    version, name: Object.values(CANDIDATES).find(c => c.version === version)?.filename.slice(15, -4) ?? 'fixture',
+    hasStatements: true, statementCount: 1, statementsSha256: 'a'.repeat(64)
+  }));
+  const postflight = {catalogue_leaf_count:63, owner_context:true, owner_acl:true, conditional_safety:true,
+    rehoming:true, staff_intake_guard:true, folding_contract:true};
+  for (const mismatch of [true, false]) {
+    const dir = mkdtempSync(join(tmpdir(), 'fs-post-ad-direct-'));
+    const calls = [];
+    let applied = false, boundUrl;
+    try {
+      const runner = (cmd, args, env) => {
+        if (cmd === 'supabase' && args.includes('--version')) return '2.117.0\n';
+        if (cmd === 'supabase' && args.includes('init')) return '';
+        assert(!args.includes('link') && !args.includes('--linked'));
+        const url = args[args.indexOf(cmd === 'psql' ? '-d' : '--db-url') + 1];
+        const target = new URL(url);
+        assert.equal(target.username, 'postgres.' + REFS.FairSwapTest);
+        assert.equal(target.hostname, baseEnv.CHAT_DB_POOLER_HOST);
+        assert.equal(target.port, '5432');
+        assert.equal(target.pathname, '/postgres');
+        assert.equal(target.password, '');
+        assert.equal(target.searchParams.get('sslmode'), 'verify-full');
+        assert.equal(target.searchParams.get('sslrootcert'), env.PGSSLROOTCERT);
+        assert.equal(env.PGSSLMODE, 'verify-full');
+        assert.equal(env.PGPASSWORD, baseEnv.CHAT_DATABASE_PASSWORD);
+        assert.equal(env.SUPABASE_DB_PASSWORD, baseEnv.CHAT_DATABASE_PASSWORD);
+        assert(!url.includes(baseEnv.CHAT_DATABASE_PASSWORD));
+        if (boundUrl) assert.equal(url, boundUrl);
+        boundUrl = url;
+        if (cmd === 'psql') {
+          const query = args.at(-1);
+          if (query.includes('current_database()')) {
+            calls.push('identity');
+            return mismatch ? 'other|postgres\n' : 'postgres|postgres\n';
+          }
+          if (query.includes('get_seller_ordinary_goods_context')) return JSON.stringify(postflight);
+          if (query.includes('schema_migrations')) return JSON.stringify(applied ? [...priorRows, {
+            version:candidate.version, name:candidate.filename.slice(15,-4), hasStatements:true,
+            statementCount:2, statementsSha256:'b'.repeat(64)
+          }] : priorRows);
+          assert.fail('Unexpected SQL');
+        }
+        if (args.includes('fetch')) {
+          calls.push('fetch');
+          const ws = args[args.indexOf('--workdir') + 1];
+          mkdirSync(join(ws,'supabase/migrations'), {recursive:true});
+          history.forEach(v => writeFileSync(join(ws,'supabase/migrations',v+'_fixture.sql'),'-- fixture'));
+          return '';
+        }
+        if (args.includes('list')) {
+          calls.push('list');
+          return ledger(applied ? [...history,candidate.version] : history);
+        }
+        if (args.includes('--dry-run')) {
+          calls.push('dry-run');
+          return 'Applying migration ' + candidate.filename + '...';
+        }
+        if (args.includes('push')) {
+          calls.push('apply');
+          applied = true;
+          return '';
+        }
+        assert.fail('Unexpected command');
+      };
+      const run = () => releaseReusable({candidateId:candidate.id, environment:'FairSwapTest',
+        context:{...baseEnv,TARGET:'test'}, receiptDir:dir, runner});
+      if (mismatch) {
+        await assert.rejects(run, /DATABASE_IDENTITY_MISMATCH/);
+        assert.deepEqual(calls, ['identity']);
+        assert.deepEqual(readdirSync(dir), []);
+      } else {
+        const receipt = await run();
+        assert.equal(receipt.status,'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED');
+        assert.equal(receipt.ledgerStatementsSha256,'b'.repeat(64));
+        assert.deepEqual(calls,['identity','fetch','list','dry-run','apply','list']);
+      }
+    } finally { rmSync(dir, {recursive:true,force:true}); }
+  }
+});

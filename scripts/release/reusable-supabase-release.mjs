@@ -69,8 +69,9 @@ function sha(data) {
 }
 
 export function subprocessFailure(result, phase) {
-  const raw = String(result.stderr ?? '');
-  const state = raw.match(/(?:ERROR|FATAL):\s+([0-9A-Z]{5})\b/)?.[1];
+  const raw = String(result.stderr ?? '') + '\n' + String(result.stdout ?? '');
+  const state = raw.match(/(?:ERROR|FATAL):\s+([0-9A-Z]{5})\b|\bSQLSTATE\s+([0-9A-Z]{5})\b/);
+  const sqlState = state?.[1] ?? state?.[2];
   const states = {
     '42601': 'SQL_SYNTAX',
     '42703': 'SQL_COLUMN',
@@ -82,9 +83,11 @@ export function subprocessFailure(result, phase) {
     '28P01': 'AUTHENTICATION',
     '28000': 'AUTHENTICATION'
   };
-  const kind = states[state] ?? (
+  const kind = states[sqlState] ?? (
+    /password authentication failed|invalid password|tenant or user not found/i.test(raw) ? 'AUTHENTICATION' :
     /certificate|SSL|TLS/i.test(raw) ? 'TLS' :
-    /could not translate host|Name or service not known/i.test(raw) ? 'DNS' :
+    /could not translate host|Name or service not known|no such host/i.test(raw) ? 'DNS' :
+    phase === 'link' && /\b(?:HTTP(?: status)?\s*[:=]?\s*|status(?: code)?\s*[:=]?\s*|unexpected (?:login )?status\s*[:=]?\s*)(401|403)\b|\b(?:unauthorized|forbidden)\b/i.test(raw) ? 'API_AUTHORIZATION' :
     /connection.*(?:failed|refused|timed out)/i.test(raw) ? 'CONNECTION' :
     result.error?.code === 'ENOENT' ? 'TOOL_MISSING' :
     result.error?.code === 'ETIMEDOUT' ? 'TIMEOUT' : 'EXIT'
@@ -1086,17 +1089,27 @@ export async function releaseReusable({
     phase = 'init';
     run('supabase', ['init', '--workdir', workspace], env);
 
-    // 2. Link target project
-    phase = 'link';
-    run('supabase', ['link', '--project-ref', projectRef, '--workdir', workspace], env);
-    const linkedRef = readFileSync(join(workspace, 'supabase/.temp/project-ref'), 'utf8').trim();
-    if (linkedRef !== projectRef) {
-      throw new Error(`REUSABLE_RELEASE_LINKED_REF_MISMATCH: expected ${projectRef}, got ${linkedRef}`);
+    // 2. Post Ad uses one project-bound, verify-full Session pooler URL for
+    // history, dry run, apply and postflight. No unrelated Management API
+    // link permissions are needed. Keep the existing link path for other candidates.
+    const historyTarget = candidate.postAdQualityRelease ? ['--db-url', psqlUrl] : ['--linked'];
+    if (candidate.postAdQualityRelease) {
+      phase = 'connection_preflight';
+      const identity = psqlQuery('BEGIN READ ONLY; SELECT current_database(), current_user; ROLLBACK;',
+        psqlUrl, env, runner, phase).trim();
+      if (identity !== 'postgres|postgres') throw new Error('REUSABLE_RELEASE_DATABASE_IDENTITY_MISMATCH');
+    } else {
+      phase = 'link';
+      run('supabase', ['link', '--project-ref', projectRef, '--workdir', workspace], env);
+      const linkedRef = readFileSync(join(workspace, 'supabase/.temp/project-ref'), 'utf8').trim();
+      if (linkedRef !== projectRef) {
+        throw new Error(`REUSABLE_RELEASE_LINKED_REF_MISMATCH: expected ${projectRef}, got ${linkedRef}`);
+      }
     }
 
     // 3. Fetch migration history independently
     phase = 'fetch';
-    run('supabase', ['migration', 'fetch', '--linked', '--workdir', workspace], env);
+    run('supabase', ['migration', 'fetch', ...historyTarget, '--workdir', workspace], env);
     const fetchedFiles = readdirSync(join(workspace, 'supabase/migrations'));
     if (fetchedFiles.length < 50) {
       throw new Error(`REUSABLE_RELEASE_UNEXPECTED_HISTORY_COUNT: ${fetchedFiles.length}`);
@@ -1104,7 +1117,7 @@ export async function releaseReusable({
 
     // Check if candidate migration is already recorded in remote ledger
     phase = 'initial_ledger_check';
-    const initialLedger = run('supabase', ['migration', 'list', '--linked', '--workdir', workspace], env);
+    const initialLedger = run('supabase', ['migration', 'list', ...historyTarget, '--workdir', workspace], env);
     let isAlreadyApplied = false;
     let beforeRemote = null;
     const catalogueUpdate = candidate.id === 'wearables-v11-catalogue';
@@ -1364,7 +1377,7 @@ export async function releaseReusable({
 
       // 7. Re-check migration ledger with exact match
       phase = 'ledger';
-      const ledgerOutput = run('supabase', ['migration', 'list', '--linked', '--workdir', workspace], env);
+      const ledgerOutput = run('supabase', ['migration', 'list', ...historyTarget, '--workdir', workspace], env);
       verifyLedgerVersion(ledgerOutput, candidate.version);
       if (ordered) verifyHistoryPreserved(beforeRemote, ledgerOutput, candidate.version);
       if (pinned) {
