@@ -39,6 +39,7 @@ on:
           - v3-tables-chairs-deactivate
           - v3-goods-batch-activate
           - v3-goods-batch-deactivate
+          - post-ad-quality-release
       v3_batch:
         description: 'V3 Goods Batch (max 5 leaves per dispatch): JSON array of [{candidateId, testActivationRunId?, testE2eRunId?, booksAcceptanceRunId?}]'
         required: false
@@ -194,6 +195,10 @@ jobs:
             if (sha256 !== expectedSha) throw new Error(`Candidate SHA mismatch: expected ${expectedSha}, got ${sha256}`);
           }
           NODE
+
+      - name: Exercise Post Ad migration on isolated PostgreSQL fixtures
+        if: ${{ inputs.candidate == 'post-ad-quality-release' }}
+        run: node tests/ordinary-goods/run.mjs
 
       - name: Require successful push CI on exact commit
         env:

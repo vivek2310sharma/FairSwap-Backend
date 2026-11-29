@@ -96,6 +96,15 @@ export const CANDIDATES = Object.freeze({
     remainingCategoriesLaunch: true, stage: 'catalogue', autoPromote: false,
     requiredLedgerVersions: Object.freeze(['20261118092010', '20261119114512', '20261123123000']),
   }),
+  'post-ad-quality-release': Object.freeze({
+    id: 'post-ad-quality-release', version: '20261129120000',
+    filename: '20261129120000_post_ad_quality_release.sql',
+    path: 'supabase/forward-migrations/post-ad-quality-release/supabase/migrations/20261129120000_post_ad_quality_release.sql',
+    sha256: '354f6dc121dffe26124306ff58189a95054eb0f9103cec54dcc5629653f6c7e2',
+    description: 'Owner-only seller context, category safety and free rehoming quality fixes',
+    postAdQualityRelease: true, stage: 'catalogue', autoPromote: false,
+    requiredLedgerVersions: Object.freeze(['20261118092010', '20261119114512', '20261123123000', '20261123190000']),
+  }),
   'account-security-email-v2': Object.freeze({
     id: 'account-security-email-v2',
     version: '20261122213000',
@@ -615,6 +624,13 @@ export function planDispatch({candidateId, target = 'test', inputs = {}, context
       && context.GITHUB_ACTOR === waiver.owner && context.GITHUB_TRIGGERING_ACTOR === waiver.owner
       && context.GITHUB_ACTOR_ID === waiver.ownerId && context.GITHUB_REPOSITORY_OWNER_ID === waiver.ownerId
       && SHA40.test(context.GITHUB_SHA ?? '') && RUN_ID.test(context.GITHUB_RUN_ID ?? ''), 'E2E_WAIVER_OWNER_DISPATCH_REQUIRED');
+  }
+  if (candidate.postAdQualityRelease) {
+    need(target !== 'adopt', 'POST_AD_QUALITY_INVALID_TARGET');
+    need(target !== 'production' || RUN_ID.test(inputs.test_catalogue_run_id ?? ''), 'POST_AD_QUALITY_TEST_EVIDENCE_REQUIRED');
+    const priorRuns = target === 'production'
+      ? [{key: 'test_catalogue_run_id', runId: inputs.test_catalogue_run_id, candidateId, environment: 'test'}] : [];
+    return {candidate, target, priorRuns, webStagingSha: null, webProductionSha: null};
   }
   if (candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch) {
     need(target !== 'adopt', candidate.canonicalFamilyChooser ? 'FAMILY_CHOOSER_INVALID_TARGET' : 'REMAINING_CATEGORIES_INVALID_TARGET');
