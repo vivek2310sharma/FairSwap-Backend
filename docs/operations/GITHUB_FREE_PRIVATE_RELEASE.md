@@ -1,20 +1,23 @@
-# GitHub Free private Backend releases
+# GitHub Free Backend releases (public or private)
 
-FairSwap's private cutover is scheduled for 1 December 2026. The owner reviews
-the exact Backend main commit and dispatches the manual release. The active
-migration workflows require the private Backend repository, main, the owner as
-both original and rerun actor, and the reviewed SHA. They use successful push CI
-for that SHA and enforce candidate-specific Test evidence before Production.
-GitHub Free ignores existing Environment secrets and deployment protection after
-a public-to-private switch. Repository secrets rely on owner-only write access
-to branches and workflows. Review Apps, deploy keys, machine credentials and
-any workflow that runs code from a contributor before placing credentials.
+Owner decision, 29 November 2026: retain public repository visibility; visibility
+is not a release prerequisite. The owner reviews the exact Backend main commit
+and dispatches the manual release. The active migration workflow requires the
+canonical repository, main, the owner as both original and rerun actor, and the
+reviewed SHA. It requires successful push CI for that SHA and candidate-specific
+Test evidence before Production. Repository secrets rely on owner-only write
+access to branches and workflows. Keep privileged releases manual, never pass
+credentials to untrusted PR code, and publish only sanitized release receipts.
+Review Apps, deploy keys, machine credentials and any workflow that runs code
+from a contributor before placing credentials. Existing named repository secrets
+work independently of visibility; do not rely on GitHub Environment protections
+that may be unavailable on a GitHub Free private repository.
 [GitHub Environment availability](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 
 ## Credential and configuration migration
 
-All new repository entries below go in **FairSwap-Backend Actions** after it is
-private. Test means FairSwapTest (`wpppxlnbzqynvhpeuavd`). Prod means FairSwapProd
+All repository entries below go in **FairSwap-Backend Actions** irrespective of
+visibility. Test means FairSwapTest (`wpppxlnbzqynvhpeuavd`). Prod means FairSwapProd
 (`kriuhwppxgxsyyrbjsau`). The table lists names from source. Hosted settings and
 credential availability were unverified during patch preparation.
 
@@ -45,11 +48,10 @@ credential availability were unverified during patch preparation.
    runs are cleared. Confirm owner-only repository write access and inspect
    cross-repository consumers of private source or artifacts. Retain release
    receipts and source revisions needed for audit.
-2. Make FairSwap-Backend private before adding the new repository secrets. Make
-   FairSwap-Web private as scheduled and ensure its evidence credential can read
-   the private repo. Preserve its existing Contents-read access to pinned Backend
-   source. Keep releases frozen until configuration and reviewed workflow code
-   are in place.
+2. Keep the owner-selected repository visibility. Confirm scoped evidence
+   credentials can read the relevant repositories and preserve Contents-read
+   access to pinned Backend source. Keep releases frozen until configuration
+   and reviewed workflow code are in place.
 3. Install the reviewed Backend changes and the exact repository entries in the
    table. Use the owner's secure credential source or reissue a scoped credential
    when necessary. Verify names and scopes without exposing values. Leave Azure
@@ -66,11 +68,10 @@ credential availability were unverified during patch preparation.
    separate Production dispatch, supply only the Test run and other evidence
    required by the existing candidate contract.
 5. On a cutover failure, freeze dispatches and remove or rotate the newly scoped
-   repository credentials as appropriate. Correct configuration while private.
-   Before any return to public visibility, remove the migrated privileged
-   repository secrets and resolve queued or running releases. If a migration was
-   attempted, use the candidate's postflight and recovery instructions. Preserve
-   migration ledger entries.
+   repository credentials as appropriate. Correct configuration without changing
+   visibility. Resolve queued or running releases before changing release policy.
+   If a migration was attempted, use the candidate's postflight and recovery
+   instructions. Preserve migration ledger entries.
 
 ## Workflow disposition
 

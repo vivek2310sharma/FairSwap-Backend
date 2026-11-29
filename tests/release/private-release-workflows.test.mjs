@@ -17,9 +17,10 @@ test('at most five workflows are active and every retired workflow is archived, 
   }
 });
 
-test('the private reusable release gates credentials by reviewed owner dispatch and target', () => {
+test('the visibility-independent reusable release gates credentials by reviewed owner dispatch and target', () => {
   const yaml = workflow('reusable-supabase-release');
-  assert.match(yaml, /github\.repository == 'vivek2310sharma\/FairSwap-Backend' && github\.event\.repository\.private == true/);
+  assert.match(yaml, /github\.repository == 'vivek2310sharma\/FairSwap-Backend'/);
+  assert.doesNotMatch(yaml, /github\.event\.repository\.(?:private|visibility)\b/);
   assert.match(yaml, /github\.ref == 'refs\/heads\/main'/);
   assert.match(yaml, /github\.actor == 'vivek2310sharma'/);
   assert.match(yaml, /github\.triggering_actor == 'vivek2310sharma'/);

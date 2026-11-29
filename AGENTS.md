@@ -9,7 +9,7 @@ This file replaces the earlier Stage 0–2A instructions. Those stages (bootstra
 ## Authority
 
 - Follow the latest explicit human instruction. Plans, repository files and passing checks never authorize the next step; approval for a scoped task covers only that scope.
-- Read before work: `docs/operations/POINT1_SOURCE_BOUNDARY_AND_OWNER_ACTION.md`, `docs/operations/BACKEND_ONLY_RELEASE_CUTOVER.md`, `docs/operations/DEPLOYMENT_OWNERSHIP.md`, and `docs/extraction/POINT1_BASELINE.md`. For release credentials and the private cutover, follow `docs/operations/GITHUB_FREE_PRIVATE_RELEASE.md`.
+- Read before work: `docs/operations/POINT1_SOURCE_BOUNDARY_AND_OWNER_ACTION.md`, `docs/operations/BACKEND_ONLY_RELEASE_CUTOVER.md`, `docs/operations/DEPLOYMENT_OWNERSHIP.md`, and `docs/extraction/POINT1_BASELINE.md`. For release credentials and visibility-independent releases, follow `docs/operations/GITHUB_FREE_PRIVATE_RELEASE.md`.
 - Branches: `main` is the only long-lived branch here (there is no `staging`; that exists only in Web). Work on a topic branch and open a PR to `main`. Do not merge, force-push, or push to `main` unless the owner tells you to for that change. The intended required check is `backend-ci-success`; branch protection is not configured in the repo, so do not assume it is enforced.
 - Merging does not deploy anything.
 
@@ -17,7 +17,7 @@ This file replaces the earlier Stage 0–2A instructions. Those stages (bootstra
 
 - Backend owns the shared SQL, config, templates, Edge worker source and moderation modules. Web owns Next.js, Vercel, Server Actions, Auth session integration, media HTTP routes and the generated `src/types/database.ts`; Web runtime Supabase keys stay in Web. Admin, iOS and Android are separate repos that consume this backend.
 - Web keeps temporary byte-pinned mirrors of the worker cores, entrypoints, `deno.json` files, Auth templates, four moderation modules and `config.toml`; Web CI materializes Backend source at a pinned commit (`2f26f839c3fa0ae690cf5c3795a983d62e1b6c47`). Do not restore duplicate SQL to Web and do not blindly delete Web's `supabase/`. `process-email-outbox-s1-capture` is Test-only, excluded from Backend, and must not reach Production.
-- The owner reviews the exact `main` commit and dispatches the approved release. On GitHub Free private, use the named repository credentials and preserve exact-commit CI and automated Test evidence before Production. Keep repository and workflow write access owner-only. The cutover runbook supersedes historical GitHub Environment approval instructions. Inventory any remaining external privileged writers before claiming exclusive hosted authority.
+- The owner reviews the exact `main` commit and dispatches the approved release. On GitHub Free (public or private), use the named repository credentials and preserve exact-commit CI and automated Test evidence before Production. Keep repository and workflow write access owner-only. The release runbook supersedes historical GitHub Environment approval instructions. Inventory any remaining external privileged writers before claiming exclusive hosted authority.
 - Do not request or disclose old token values. Do not revoke Web runtime keys. Two repo-level Actions secrets hold project-scoped PATs; `backend-scoped-token-check.yml` is a manual, read-only check restricted to the owner on `main`. Never run or modify it without the owner. It proves read isolation only, not release authority.
 
 ## Environments and migrations
