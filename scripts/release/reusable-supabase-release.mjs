@@ -387,6 +387,37 @@ export async function verifyRemotePostflight(environment, candidateId, psqlUrl, 
       throw new Error('REUSABLE_RELEASE_FAMILY_CHOOSER_POSTFLIGHT_FAILED');
     return result;
   }
+  if (candidate.postAdQualityRelease) {
+    const result = JSON.parse(psqlQuery(`begin read only;
+      set local statement_timeout = '15s';
+      select jsonb_build_object(
+        'catalogue_leaf_count',(select count(*) from jsonb_array_elements(public.get_category_catalogue_v2()->'nodes') n where (n->>'posting_enabled')::boolean),
+        'owner_context',exists(select 1 from pg_proc where oid=to_regprocedure('app_security.impl_get_seller_ordinary_goods_context(uuid)')
+          and prosecdef and provolatile='s' and proconfig @> ARRAY['search_path=""']::text[]
+          and position('v_seller_id is distinct from v_caller' in prosrc)>0 and position('auth.uid()' in prosrc)>0)
+          and exists(select 1 from pg_proc where oid=to_regprocedure('public.get_seller_ordinary_goods_context(uuid)')
+            and not prosecdef and provolatile='s' and proconfig @> ARRAY['search_path=""']::text[]),
+        'owner_acl',has_function_privilege('authenticated','public.get_seller_ordinary_goods_context(uuid)','EXECUTE')
+          and has_function_privilege('authenticated','app_security.impl_get_seller_ordinary_goods_context(uuid)','EXECUTE')
+          and not has_function_privilege('anon','public.get_seller_ordinary_goods_context(uuid)','EXECUTE')
+          and not has_function_privilege('anon','app_security.impl_get_seller_ordinary_goods_context(uuid)','EXECUTE')
+          and not has_function_privilege('service_role','public.get_seller_ordinary_goods_context(uuid)','EXECUTE')
+          and not has_function_privilege('service_role','app_security.impl_get_seller_ordinary_goods_context(uuid)','EXECUTE'),
+        'conditional_safety',exists(select 1 from pg_proc where oid=to_regprocedure('app_security.validate_ordinary_goods_v3(uuid,text,text,text,text,integer,jsonb)')
+          and position('v2-aquariums-fish-supplies' in prosrc)>0 and position('Not applicable (non-folding)' in prosrc)>0
+          and position('no adoption fee' in prosrc)>0),
+        'rehoming',exists(select 1 from pg_proc where oid=to_regprocedure('app_security.impl_seller_submit_listing(uuid)')
+          and position('adoption_rehoming' in prosrc)>0)
+          and (select count(*)=2 and bool_and(enabled and not draft_only and posting_flow='adoption_rehoming')
+            from app_security.ordinary_goods_contracts_v3 where slug in ('v2-dogs','v2-other-pets')),
+        'staff_intake_guard',exists(select 1 from pg_proc where proname='bounded_goods_staff_intake_guard_v3' and prosecdef),
+        'folding_contract',exists(select 1 from app_security.ordinary_goods_contracts_v3 g, jsonb_array_elements(g.fields) f
+          where g.slug='v2-strollers-prams' and f->>'key'='folding' and f->'required'='true'::jsonb and f->'choices' ? 'Not applicable (non-folding)'));
+      commit;`, psqlUrl, env, runner, 'postflight_sql').trim());
+    if (result.catalogue_leaf_count !== 63 || !['owner_context','owner_acl','conditional_safety','rehoming','staff_intake_guard','folding_contract'].every(key => result[key] === true))
+      throw new Error('POST_AD_QUALITY_POSTFLIGHT_FAILED');
+    return {status: 'PASS', catalogue_leaf_count: result.catalogue_leaf_count};
+  }
   if (candidate.remainingCategoriesLaunch) {
     const result = JSON.parse(psqlQuery(`begin read only;
       select jsonb_build_object(
@@ -959,12 +990,12 @@ export async function releaseReusable({
     throw new Error('REUSABLE_RELEASE_MOBILE_CATALOGUE_TEST_EVIDENCE_REQUIRED');
   }
   // Accessories evidence (Web SHAs, earlier stages) is re-derived here; no-op for non-strict candidates.
-  const stagePlan = (candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch) ? planDispatch({candidateId,
+  const stagePlan = (candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease) ? planDispatch({candidateId,
     target: environment === 'FairSwapProd' ? 'production' : 'test',
     inputs: {test_catalogue_run_id: context.TEST_CATALOGUE_RUN_ID}, context,
   }) : assertStageInputs(candidate, environment, context);
   let familyTestLedger;
-  if ((candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch) && environment === 'FairSwapProd') {
+  if ((candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease) && environment === 'FairSwapProd') {
     const receipts = await requireStageEvidence(stagePlan.priorRuns, context, fetcher);
     familyTestLedger = receipts.test_catalogue_run_id?.ledgerStatementsSha256;
     if (!SHA256.test(familyTestLedger ?? '')) throw new Error(candidate.canonicalFamilyChooser ? 'FAMILY_CHOOSER_TEST_LEDGER_EVIDENCE_REQUIRED' : 'REMAINING_CATEGORIES_TEST_LEDGER_EVIDENCE_REQUIRED');
@@ -1082,7 +1113,7 @@ export async function releaseReusable({
     const wearables = candidate.id.startsWith('wearables-v1-');
     // Tablets, Wearables and Mobile Catalogue pin the ledger: history is read before apply, must not change, and the installed
     // statements hash is carried Test -> Production through the receipts.
-    const v3 = Boolean(candidate.unifiedPublishingV3) || v3IdentityPrerequisite || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true;
+    const v3 = Boolean(candidate.unifiedPublishingV3) || v3IdentityPrerequisite || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true;
     const idv = idvDigilocker || idvDigilockerV2 || idvRequired || idvAcr || idvRequest || idvProd;
     const pinned = v3 || tablets || wearables || mobileCatalogue || listingValidity || taxonomy || catalogueUpdate || idv;
     const ordered = v3 || candidate.strict || mobileCatalogue || listingValidity || taxonomy || idv || accountSecurityEmail;
@@ -1206,7 +1237,7 @@ export async function releaseReusable({
           ledgerBefore.find(row => row.version === foundationVersion)?.statementsSha256 !== context.TABLETS_FOUNDATION_LEDGER_SHA) {
         throw new Error(`REUSABLE_RELEASE_${label}_FOUNDATION_EVIDENCE_MISMATCH`);
       }
-      if (!v3Production && !mobileCatalogue && !listingValidity && !taxonomy && !idv && !accountSecurityEmail && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && environment === 'FairSwapProd' && !/^[a-f0-9]{64}$/.test(context.TABLETS_CANDIDATE_LEDGER_SHA ?? '')) {
+      if (!v3Production && !mobileCatalogue && !listingValidity && !taxonomy && !idv && !accountSecurityEmail && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !candidate.postAdQualityRelease && environment === 'FairSwapProd' && !/^[a-f0-9]{64}$/.test(context.TABLETS_CANDIDATE_LEDGER_SHA ?? '')) {
         throw new Error(`REUSABLE_RELEASE_${label}_TEST_LEDGER_EVIDENCE_REQUIRED`);
       }
       if (ledgerBefore.length !== beforeRemote.size || ledgerBefore.some(row =>
@@ -1349,7 +1380,7 @@ export async function releaseReusable({
         if (idvAcr && ledgerStatementsSha256 !== IDV_DIGILOCKER_ACR_LEDGER.statementsSha256) {
           throw new Error('REUSABLE_RELEASE_IDV_DIGILOCKER_ACR_LEDGER_MISMATCH');
         }
-        const testLedger = candidate.canonicalFamilyChooser ? familyTestLedger : candidate.remainingCategoriesLaunch ? familyTestLedger : idv ? idvTestLedger : taxonomy ? taxonomyTestLedger : listingValidity ? validityTestLedger : mobileCatalogue ? mobileTestLedger : context.TABLETS_CANDIDATE_LEDGER_SHA;
+        const testLedger = candidate.canonicalFamilyChooser ? familyTestLedger : candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease ? familyTestLedger : idv ? idvTestLedger : taxonomy ? taxonomyTestLedger : listingValidity ? validityTestLedger : mobileCatalogue ? mobileTestLedger : context.TABLETS_CANDIDATE_LEDGER_SHA;
         if (environment === 'FairSwapProd' && !v3IdentityPrerequisite && ledgerStatementsSha256 !== (v3Production ? testV3Ledger : testLedger)) {
           throw new Error(candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH' : `REUSABLE_RELEASE_${label}_TEST_LEDGER_MISMATCH`);
         }
@@ -1428,7 +1459,7 @@ export async function releaseReusable({
         ...(stagePlan.e2eRunId ? {e2eRunId: stagePlan.e2eRunId} : {}),
         ...(stagePlan.e2eWaiver ? {e2eWaiver: stagePlan.e2eWaiver} : {})
       } : {}),
-      ...(candidate.strict || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch ? {
+      ...(candidate.strict || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease ? {
         stage: candidate.stage,
         webStagingSha: stagePlan.webStagingSha,
         webProductionSha: stagePlan.webProductionSha,

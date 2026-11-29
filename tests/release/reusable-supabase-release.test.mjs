@@ -587,7 +587,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'canonical-family-chooser-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'canonical-family-chooser-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -5588,4 +5588,27 @@ test('completed standalone releases are absent from the menu; recovery and activ
   }
   for (const id of ['accessories-v1-foundation', 'idv-digilocker-required-gate', 'v3-goods-batch-activate', 'v3-goods-batch-deactivate']) assert(options.includes(id), id);
   assert.equal(new Set(options).size, options.length);
+});
+
+test('Post Ad quality candidate is pinned and Production requires same-candidate Test receipt', () => {
+  const id='post-ad-quality-release', candidate=verifyCandidateSha(id).candidate;
+  assert.equal(candidate.autoPromote,false);
+  assert.equal(candidate.version,'20261129120000');
+  assert.ok(candidate.requiredLedgerVersions.includes('20261123190000'));
+  assert.equal(planDispatch({candidateId:id,target:'test'}).priorRuns.length,0);
+  assert.throws(()=>planDispatch({candidateId:id,target:'production'}),/POST_AD_QUALITY_TEST_EVIDENCE_REQUIRED/);
+  assert.throws(()=>planDispatch({candidateId:id,target:'adopt'}),/POST_AD_QUALITY_INVALID_TARGET/);
+  assert.deepEqual(planDispatch({candidateId:id,target:'production',inputs:{test_catalogue_run_id:'123'}}).priorRuns,
+    [{key:'test_catalogue_run_id',runId:'123',candidateId:id,environment:'test'}]);
+});
+test('Post Ad quality postflight fails closed on any missing contract or unsafe ACL', async () => {
+  const id='post-ad-quality-release';
+  const checks={catalogue_leaf_count:63,owner_context:true,owner_acl:true,conditional_safety:true,rehoming:true,staff_intake_guard:true,folding_contract:true};
+  const call=value=>verifyRemotePostflight('FairSwapTest',id,'postgres://mock',{},(_cmd,args)=>{
+    assert.match(args.at(-1),/begin read only/i);
+    assert.match(args.at(-1),/get_seller_ordinary_goods_context/);
+    return JSON.stringify(value);
+  });
+  assert.deepEqual(await call(checks),{status:'PASS',catalogue_leaf_count:63});
+  for(const key of Object.keys(checks)) await assert.rejects(()=>call({...checks,[key]:false}),/POST_AD_QUALITY_POSTFLIGHT_FAILED/);
 });

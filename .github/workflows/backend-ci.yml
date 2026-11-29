@@ -184,6 +184,12 @@ jobs:
           node tests/taxonomy-v2/run.mjs --category-count=53 --package=2
           node tests/taxonomy-v2/run.mjs --category-count=55 --package=2
 
+      - name: Require Post Ad quality migration and V3 owner/safety regressions
+        timeout-minutes: 8
+        run: |
+          env -i PATH="$PATH" HOME="$HOME" CI=true TMPDIR="$RUNNER_TEMP" \
+            node tests/ordinary-goods/run.mjs
+
       - name: Verify HDR-03 Production package hashes and network-disabled PGlite contract
         timeout-minutes: 3
         run: |
