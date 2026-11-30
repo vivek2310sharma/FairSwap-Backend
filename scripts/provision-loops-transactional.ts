@@ -9,7 +9,7 @@ const fixtureOrigin = "https://fairswap-template.invalid";
 const fixtureTitle = "FAIRSWAP_TEMPLATE_TITLE";
 const fixtureReason = "FAIRSWAP_TEMPLATE_REASON";
 const fixtureRevision = 987654321;
-const logo = "https://fairswap.in/brand/FairSwap_Web_Logo_Transparent.png";
+const logo = "https://images.vialoops.com/cmx2ewjt01q5a0kyh0vmjrfqy/cmx2gaoec1unw015qyj1pfveu.png";
 const actionLabels = {
   listing_submitted_for_review: "Review Listing",
   listing_approved: "View Your Live Listing",
@@ -26,21 +26,30 @@ const plan = events.map((event) => {
   const blocks = text.split("\n\n").filter((block) => !block.startsWith("Subject:"));
   const body = blocks.map((block, index) => {
     if (block.includes(actionUrl)) {
-      return `<Button href="{actionUrl}" bgColor="#065f46">${actionLabels[event]}</Button>`;
+      return `<Button href="{data.actionUrl}" bgColor="#065f46">${actionLabels[event]}</Button>`;
     }
     const content = escapeHtml(block.replace(/\nSubject: [^\n]+/, ""))
-      .replaceAll(fixtureTitle, "{title}").replaceAll(fixtureReason, "{reason}")
-      .replaceAll(String(fixtureRevision), "{revision}");
+      .replaceAll(fixtureTitle, "{data.title}").replaceAll(fixtureReason, "{data.reason}")
+      .replaceAll(String(fixtureRevision), "{data.revision}");
     if (index === 0) return `<H1>${content}</H1>`;
     return content.split("\n").map((line) => `<Paragraph>${line}</Paragraph>`).join("\n");
   });
   return {
     event, name: `FairSwap Communication Gateway V1 / ${event}`,
     variables: Object.keys(loopsVariables).sort(),
-    subject: subject.replaceAll(fixtureTitle, "{title}"),
+    subject: subject.replaceAll(fixtureTitle, "{data.title}"),
     lmx: [`<Image src="${logo}" alt="FairSwap" />`, ...body].join("\n"),
   };
 });
+
+function normalizeLmx(value: string): string {
+  return value
+    .replace(/^<Style\b[^>]*\/>\s*/, "")
+    .replace(/(<Image\b[^>]*?)\s+width="600"(\s*\/>)/g, "$1$2")
+    .replaceAll("&quot;", "\"")
+    .replace(/>\s+</g, "><")
+    .trim();
+}
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{8,80}$/);
 const resource = z.object({
@@ -121,7 +130,7 @@ async function run() {
       const published = message.parse(await api(`/email-messages/${publishedId}`));
       if (published.subject !== item.subject || published.fromName !== "FairSwap" ||
         published.fromEmail !== "notifications" ||
-        published.lmx.replace(/>\s+</g, "><").trim() !== item.lmx.replace(/>\s+</g, "><").trim() ||
+        normalizeLmx(published.lmx) !== normalizeLmx(item.lmx) ||
         JSON.stringify([...template.dataVariables].sort()) !== JSON.stringify(item.variables)) {
         throw new Error(`Published template needs review for ${item.event}`);
       }
