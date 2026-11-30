@@ -1003,7 +1003,7 @@ export function verifyModerationTestReceipt(receipt, context) {
   if (receipt?.environment !== 'FairSwapTest' || receipt.projectRef !== REFS.FairSwapTest ||
       receipt.candidateId !== MODERATION_WORKER_CANDIDATE || receipt.worker !== MODERATION_WORKER ||
       receipt.status !== 'EDGE_BUNDLE_VERIFIED' || receipt.verifyJwt !== false ||
-      receipt.cloudFlagsDisabled !== true || receipt.bundleSha256 !== sha256 ||
+      receipt.cloudFlagsDisabled !== true || receipt.runtimeUnauthorized !== true || receipt.bundleSha256 !== sha256 ||
       context.EXPECTED_SHA !== sha256 || !/^[0-9a-f]{40}$/.test(context.GITHUB_SHA ?? '') ||
       !/^[1-9]\d*$/.test(context.GITHUB_RUN_ID ?? '') ||
       !/^[1-9]\d*$/.test(context.GITHUB_RUN_ATTEMPT ?? '') ||
@@ -1112,12 +1112,49 @@ async function releaseModerationWorker({environment, context, runner, fetcher, r
         throw new Error('MODERATION_WORKER_POSTFLIGHT_BUNDLE_MISMATCH');
       }
     }
+    // Exercise only the worker's early missing-secret rejection. No credentials,
+    // job payload, or provider call may be sent by this postflight.
+    try {
+      const probe = await fetcher(`https://${projectRef}.supabase.co/functions/v1/${MODERATION_WORKER}`, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+        headers: {Accept: 'application/json'},
+      });
+      if (probe.status !== 401 || !/^application\/json(?:\s*;|$)/i.test(probe.headers.get('content-type') ?? '')) {
+        await probe.body?.cancel();
+        throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_INVALID');
+      }
+      const reader = probe.body?.getReader();
+      if (!reader) throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_INVALID');
+      const chunks = [];
+      let size = 0;
+      try {
+        for (;;) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > 256) throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_INVALID');
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        await reader.cancel();
+      }
+      const denied = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (denied?.error !== 'Unauthorized' || Object.keys(denied).length !== 1) {
+        throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_INVALID');
+      }
+    } catch {
+      throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_FAILED');
+    }
+    const afterProbe = await readMetadata();
+    if (afterProbe.version !== metadata.version || afterProbe.ezbr_sha256 !== metadata.ezbr_sha256) {
+      throw new Error('MODERATION_WORKER_RUNTIME_VERSION_CHANGED');
+    }
     checkCloudFlags();
 
     const receipt = {
       environment, projectRef, candidateId: MODERATION_WORKER_CANDIDATE, worker: MODERATION_WORKER,
       status: 'EDGE_BUNDLE_VERIFIED', bundleSha256: sha256, version: metadata.version,
-      previousVersion: before, verifyJwt: false, cloudFlagsDisabled: true,
+      previousVersion: before, verifyJwt: false, cloudFlagsDisabled: true, runtimeUnauthorized: true,
       reviewedCommit: context.GITHUB_SHA, releaseWorkflowRun: context.GITHUB_RUN_ID,
       releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT,
     };

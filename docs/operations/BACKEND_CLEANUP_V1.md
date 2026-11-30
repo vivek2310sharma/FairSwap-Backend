@@ -63,9 +63,11 @@ moderation fixtures. It verifies both cloud flags are false before and after
 each rollout via read-only SQL with the existing project database credentials.
 The existing project-scoped access tokens read and deploy the single Edge
 Function. Each environment verifies the complete downloaded file set and
-runtime metadata, including `verify_jwt=false`. Production requires the same
-run and attempt's verified Test receipt for the same bundle digest. The
-workflow does not invoke the hosted worker or run a migration.
+runtime metadata, including `verify_jwt=false`. A bounded, credential-free POST
+must return the application's exact 401 Unauthorized JSON denial, followed by
+a fresh version and flag check. Production requires the same run and attempt's
+verified Test receipt with this runtime result and the same bundle digest. The
+probe cannot claim jobs or call providers; no migration is run.
 
 Retain the independently verified v50/v37 source bundle as the rollback
 artifact before authorizing dispatch. If verification fails, stop promotion.

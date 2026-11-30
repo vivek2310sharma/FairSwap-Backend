@@ -65,7 +65,24 @@ test('moderation worker promotes only verified source, authentication and flags 
   let flagsOff = true;
   let jwt = false;
   let corrupt = false;
+  let runtimeProbe = 'valid';
+  let runtimeCalls = 0;
   const fetcher = async (url, options) => {
+    if (url === `https://${projectRef}.supabase.co/functions/v1/${MODERATION_WORKER}`) {
+      assert.equal(options.method, 'POST');
+      assert.equal(options.redirect, 'error');
+      assert.deepEqual(options.headers, {Accept: 'application/json'});
+      assert.equal(options.body, undefined);
+      assert.ok(options.signal instanceof AbortSignal);
+      runtimeCalls++;
+      if (runtimeProbe === 'timeout') throw new DOMException('fixture timeout', 'TimeoutError');
+      if (runtimeProbe === 'success') return Response.json({processedCount: 0});
+      if (runtimeProbe === 'gateway') return Response.json({message: 'Unauthorized'}, {status: 401});
+      if (runtimeProbe === 'extra') return Response.json({error: 'Unauthorized', unexpected: true}, {status: 401});
+      if (runtimeProbe === 'malformed') return new Response('not json', {status: 401, headers: {'Content-Type': 'application/json'}});
+      if (runtimeProbe === 'oversized') return Response.json({error: 'Unauthorized', extra: 'x'.repeat(300)}, {status: 401});
+      return Response.json({error: 'Unauthorized'}, {status: 401});
+    }
     const urlPath = new URL(url).pathname;
     assert.match(urlPath, new RegExp(`/projects/${projectRef}/functions/`));
     assert.equal(options.redirect, 'error');
@@ -124,12 +141,21 @@ test('moderation worker promotes only verified source, authentication and flags 
   await assert.rejects(releaseReusable(options), /POSTFLIGHT_BUNDLE_MISMATCH/);
   assert.deepEqual(readdirSync(receiptDir), []);
   corrupt = false;
+  assert.equal(runtimeCalls, 0);
+  for (const mode of ['timeout', 'success', 'gateway', 'extra', 'malformed', 'oversized']) {
+    runtimeProbe = mode;
+    await assert.rejects(releaseReusable(options), /RUNTIME_POSTFLIGHT_FAILED/);
+    assert.deepEqual(readdirSync(receiptDir), []);
+  }
+  runtimeProbe = 'valid';
   const receipt = await releaseReusable(options);
+  assert.equal(receipt.runtimeUnauthorized, true);
+  assert.equal(runtimeCalls, 7);
   assert.equal(uploads, 1); // recovered from a completed upload using a fresh exact-byte read
   assert.equal(verifyModerationTestReceipt(receipt, context), sha256);
   for (const change of [
     {bundleSha256: '0'.repeat(64)}, {releaseWorkflowAttempt: '2'}, {releaseWorkflowRun: '124'},
-    {projectRef: REFS.FairSwapProd}, {verifyJwt: true}, {cloudFlagsDisabled: false},
+    {projectRef: REFS.FairSwapProd}, {verifyJwt: true}, {cloudFlagsDisabled: false}, {runtimeUnauthorized: false}, {runtimeUnauthorized: undefined},
   ]) {
     assert.throws(() => verifyModerationTestReceipt({...receipt, ...change}, context), /TEST_RECEIPT_INVALID/);
   }
@@ -141,6 +167,8 @@ test('moderation worker promotes only verified source, authentication and flags 
   });
   assert.equal(production.projectRef, REFS.FairSwapProd);
   assert.equal(production.bundleSha256, receipt.bundleSha256);
+  assert.equal(production.runtimeUnauthorized, true);
+  assert.equal(runtimeCalls, 8);
   assert.equal(uploads, 2);
 });
 
