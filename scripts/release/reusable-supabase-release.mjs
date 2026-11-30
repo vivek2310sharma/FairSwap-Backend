@@ -1243,6 +1243,13 @@ async function releaseEdgeWorker({candidateId, environment, context, runner, fet
     const normPrefix = prefix.replace(/^file:\/\//, '');
     const normPath = rawPath.replace(/^file:\/\//, '');
     if (normPrefix && normPath.startsWith(normPrefix)) return normPath.slice(normPrefix.length);
+    // Supabase's Deno 2 download contract also returns deployment-relative
+    // source/ paths. Strip exactly this root, never arbitrary path segments.
+    // The caller still requires the exact reviewed path and rejects duplicates.
+    if (normPrefix.endsWith('/source/')) {
+      if (normPath.startsWith('source/')) return normPath.slice('source/'.length);
+      if (normPath.startsWith('./source/')) return normPath.slice('./source/'.length);
+    }
     return normPath;
   };
 
