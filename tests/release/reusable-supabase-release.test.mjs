@@ -47,6 +47,11 @@ test('moderation worker promotes only verified source, authentication and flags 
   assert.equal(productionJobRuns(yaml, {...dispatch, outputs, verifyTest: 'failure'}), false);
   assert.equal(productionJobRuns(yaml, {...dispatch, target: 'production', test: 'skipped', verifyTest: 'skipped'}), false);
 
+  const validRootPem = rootCertificates.find(p => {
+    const c = new X509Certificate(p);
+    return c.ca && Date.parse(c.validFrom) <= Date.now() && Date.parse(c.validTo) > Date.now();
+  });
+  assert.ok(validRootPem, 'TLS fixture requires a currently valid root CA');
   const context = {
     GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main',
     GITHUB_WORKFLOW_REF: 'vivek2310sharma/FairSwap-Backend/.github/workflows/reusable-supabase-release.yml@refs/heads/main',
@@ -54,7 +59,7 @@ test('moderation worker promotes only verified source, authentication and flags 
     GITHUB_TRIGGERING_ACTOR: 'vivek2310sharma', GITHUB_SHA: 'a'.repeat(40), APPROVED_SHA: 'a'.repeat(40),
     GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1', EXPECTED_SHA: sha256, TARGET: 'test',
     SUPABASE_ACCESS_TOKEN: 'test-management-token', CHAT_DATABASE_PASSWORD: 'test-db-password',
-    CHAT_DB_SSL_ROOT_CERT_PEM: rootCertificates[0], CHAT_DB_POOLER_HOST: 'aws-0-test.pooler.supabase.com',
+    CHAT_DB_SSL_ROOT_CERT_PEM: validRootPem, CHAT_DB_POOLER_HOST: 'aws-0-test.pooler.supabase.com',
   };
   const receiptDir = mkdtempSync(join(tmpdir(), 'fs-worker-test-'));
   t.after(() => rmSync(receiptDir, {recursive: true, force: true}));
