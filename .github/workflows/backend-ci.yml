@@ -206,7 +206,7 @@ jobs:
         timeout-minutes: 1
         run: node --test scripts/ci/verification.test.mjs scripts/ci/changed-areas.test.mjs
 
-      - name: Run the five unit files with network-blocking setup
+      - name: Run the six unit files with network-blocking setup
         id: unit
         timeout-minutes: 3
         run: |
@@ -376,6 +376,10 @@ jobs:
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" \
             bash releases/candidates/ratings-v1-final-release/run-pg17.sh \
             "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
+
+      - name: Require communication gateway PostgreSQL 17 outbox and concurrency regressions
+        timeout-minutes: 3
+        run: bash tests/email-gateway-pg17/run-native.sh "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
 
       - name: Require Posting V2.1.2 native PG17 multi-connection regressions
         timeout-minutes: 7

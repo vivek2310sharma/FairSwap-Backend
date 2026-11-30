@@ -143,3 +143,6 @@ verify_jwt = true
 [functions.idv-revocation-worker]
 verify_jwt = false
 
+
+[functions.email-delivery-webhook]
+verify_jwt = false

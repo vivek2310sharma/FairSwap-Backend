@@ -6,6 +6,9 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
+import { eligibleProviders, events, gatewayEnvironment, gatewaySchema } from "./email-gateway/providers.ts";
+import { refreshAccountUsage } from "./email-gateway/account-usage.ts";
+import { routeEmail } from "./email-gateway/routing.ts";
 
 export interface OutboxRow {
   id: string;
@@ -39,6 +42,7 @@ export interface RenderedEmail {
   subject: string;
   html: string;
   text: string;
+  loopsVariables?: Record<string, string>;
 }
 
 export const WorkerConfigSchema = z.object({
@@ -49,7 +53,15 @@ export const WorkerConfigSchema = z.object({
       message: "SUPABASE_URL must be an HTTP(S) URL",
     }),
   supabaseServiceRoleKey: z.string().min(1, { message: "SUPABASE_SERVICE_ROLE_KEY is required" }),
-  resendApiKey: z.string().min(1, { message: "RESEND_API_KEY is required" }),
+  resendApiKey: z.string().min(1).optional(),
+  gateway: gatewaySchema.optional(),
+  testRecipients: z.array(z.string().trim().toLowerCase().email()).min(1).optional(),
+  checkGatewayActivation: z.boolean().optional(),
+  accountUsageKeys: z.object({
+    mailtrap: z.string().min(1).optional(),
+    brevo: z.string().min(1).optional(),
+    resend: z.string().min(1).optional(),
+  }).optional(),
   emailFrom: z.string().min(1, { message: "EMAIL_FROM is required" }),
   siteUrl: z
     .string()
@@ -60,7 +72,11 @@ export const WorkerConfigSchema = z.object({
     .transform((url) => url.replace(/\/+$/, "")),
   emailWorkerSecret: z.string().min(1, { message: "EMAIL_WORKER_SECRET is required" }),
   maxAttempts: z.number().int().positive().optional().default(5),
-});
+}).refine((config) => config.gateway
+  ? config.gateway.environment === gatewayEnvironment(config.supabaseUrl) &&
+    eligibleProviders(config.gateway, events[0]).length > 0
+  : Boolean(config.resendApiKey))
+  .refine((config) => gatewayEnvironment(config.supabaseUrl) !== "test" || Boolean(config.testRecipients?.length));
 
 export type WorkerConfig = z.infer<typeof WorkerConfigSchema>;
 
@@ -324,18 +340,21 @@ Security tip: Never share OTPs or pay an advance to verify a transaction.`;
 export function renderEmailTemplate(
   eventType: string,
   payload: Record<string, unknown>,
-  siteUrl: string
+  siteUrl: string,
+  includeLoopsVariables = false,
 ): RenderedEmail {
   const normalizedSiteUrl = siteUrl.replace(/\/+$/, "");
   const listingTitle = typeof payload.listing_title === "string" ? payload.listing_title : "FairSwap Listing";
   const safeTitle = escapeHtml(listingTitle);
 
+  let loopsVariables: Record<string, string> | undefined;
   const rendered = (() => {
   switch (eventType) {
     case "listing_submitted_for_review": {
       const linkPath = sanitizeLinkPath(payload.link_path, "/admin/listings");
       const safeLink = `${normalizedSiteUrl}${linkPath}`;
       const revision = typeof payload.revision === "number" ? payload.revision : 1;
+      loopsVariables = { title: listingTitle, revision: String(revision), actionUrl: safeLink };
 
       return {
         subject: `[FairSwap Moderation] New listing pending review: "${listingTitle}"`,
@@ -363,6 +382,7 @@ export function renderEmailTemplate(
       const linkPath = sanitizeLinkPath(payload.link_path, "/account/listings");
       const safeLink = `${normalizedSiteUrl}${linkPath}`;
 
+      loopsVariables = { title: listingTitle, actionUrl: safeLink };
       return {
         subject: `Your FairSwap listing "${listingTitle}" has been approved!`,
         html: `<!DOCTYPE html>
@@ -389,6 +409,7 @@ export function renderEmailTemplate(
       const safeLink = `${normalizedSiteUrl}${linkPath}`;
       const rawReason = typeof payload.rejection_reason === "string" ? payload.rejection_reason : "Moderation requirements not met.";
       const safeReason = escapeHtml(rawReason);
+      loopsVariables = { title: listingTitle, reason: rawReason, actionUrl: safeLink };
 
       return {
         subject: `Update regarding your FairSwap listing "${listingTitle}"`,
@@ -414,6 +435,7 @@ export function renderEmailTemplate(
     }
 
     case "account_security_digilocker": {
+      loopsVariables = { actionUrl: `${normalizedSiteUrl}/account` };
       return {
         subject: "FairSwap account security: Please verify your account",
         html: renderAccountSecurityHtml(normalizedSiteUrl),
@@ -425,10 +447,8 @@ export function renderEmailTemplate(
       throw new Error(`Unsupported email outbox event type: ${eventType}`);
   }
   })();
-  if (eventType === "account_security_digilocker") {
-    return rendered;
-  }
-  return { ...rendered, html: brandListingEmail(rendered.html) };
+  const html = eventType === "account_security_digilocker" ? rendered.html : brandListingEmail(rendered.html);
+  return includeLoopsVariables ? { ...rendered, html, loopsVariables } : { ...rendered, html };
 }
 
 function isMissingRpcError(error: unknown): boolean {
@@ -557,11 +577,25 @@ export async function processSingleJob(
   }
 
   const recipientEmail = userData.user.email;
+  if (gatewayEnvironment(config.supabaseUrl) === "test" &&
+      !config.testRecipients?.includes(recipientEmail.trim().toLowerCase())) {
+    await assertRpcSuccess(supabase.rpc(failRpcName, {
+      p_job_id: job.id,
+      p_lock_token: job.lock_token,
+      p_error_code: "TEST_RECIPIENT_NOT_ALLOWED",
+      p_error_status: 403,
+      p_error_message: "Recipient is outside the Test delivery allowlist",
+      p_is_permanent: true,
+      p_max_attempts: maxAttempts,
+      p_backoff_seconds: 0,
+    }), "Failed to record Test recipient exclusion");
+    return { success: false, error: "TEST_RECIPIENT_NOT_ALLOWED" };
+  }
 
   // 2. Render template
   let rendered: RenderedEmail;
   try {
-    rendered = renderEmailTemplate(job.event_type, job.payload, config.siteUrl);
+    rendered = renderEmailTemplate(job.event_type, job.payload, config.siteUrl, Boolean(config.gateway));
   } catch (err: unknown) {
     await assertRpcSuccess(
       supabase.rpc(failRpcName, {
@@ -577,6 +611,11 @@ export async function processSingleJob(
       `Failed to persist template failure for job ${job.id}`
     );
     return { success: false, error: "TEMPLATE_ERROR" };
+  }
+
+  if (config.gateway) {
+    return routeEmail(supabase, job, isSecurity ? "security" : "listing", config.gateway,
+      recipientEmail, rendered, fetchImpl);
   }
 
   // 3. Dispatch through Resend using immutable job ID as idempotency key
@@ -674,6 +713,9 @@ export async function processOutboxJobs(
   let succeeded = 0;
   let failed = 0;
 
+  if (config.gateway) {
+    claimedJobs.sort((a, b) => Number(b.queue_type === "security") - Number(a.queue_type === "security"));
+  }
   for (const job of claimedJobs) {
     const res = await processSingleJob(supabase, job, config, fetchImpl);
     if (res.success) {
@@ -681,6 +723,10 @@ export async function processOutboxJobs(
     } else {
       failed++;
     }
+  }
+
+  if (!targetJobId && config.accountUsageKeys) {
+    await refreshAccountUsage(supabase, config.accountUsageKeys, fetchImpl);
   }
 
   return {
@@ -757,6 +803,17 @@ export async function handleOutboxWorkerRequest(
 
   // 4. Claim and process jobs, surfacing any operational/RPC errors as HTTP 500
   try {
+    if (config.checkGatewayActivation) {
+      const active = await supabase.rpc("email_gateway_activated", {
+        p_activate: Boolean(config.gateway),
+        p_environment: config.gateway?.environment ?? null,
+        p_eligible: config.gateway ? eligibleProviders(config.gateway, events[0]) : [],
+      });
+      const migrationPending = !config.gateway && active.error?.code === "PGRST202";
+      if (!migrationPending && (active.error || active.data !== Boolean(config.gateway))) {
+        throw new Error("Transactional email mode does not match gateway activation");
+      }
+    }
     const result = await processOutboxJobs(supabase, config, targetJobId, fetchImpl);
     return new Response(JSON.stringify({ ok: true, result }), {
       status: 200,
@@ -766,7 +823,7 @@ export async function handleOutboxWorkerRequest(
     return new Response(
       JSON.stringify({
         error: "Internal operational failure in email worker",
-        message: sanitizeErrorMessage(opErr),
+        message: config.gateway ? "Email gateway operation failed" : sanitizeErrorMessage(opErr),
       }),
       { status: 500, headers: { "Content-Type": "application/json" } }
     );

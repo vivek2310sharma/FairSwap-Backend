@@ -738,7 +738,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'canonical-family-chooser-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -3823,7 +3823,7 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
   for (const target of ['test', 'production', 'adopt']) {
     assert.equal(productionJobRuns(yaml, {candidate: 'post-ad-family-photo-parity', target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
   }
-  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
+  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'communication-gateway-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
     'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
     'taxonomy-v2-foundation', 'v3-provider-neutral-activation']);
 });
@@ -5839,6 +5839,7 @@ async function checkProjectBoundConnection(id) {
   const cleanup = id === 'backend-cleanup-v1';
   const photoParity = id === 'post-ad-family-photo-parity';
   const databaseParity = id === 'post-ad-database-parity-v1';
+  const gateway = id === 'communication-gateway-v1';
   const statementsSha256 = cleanup ? candidate.statementsSha256 : 'b'.repeat(64);
   let history = [...new Set([...baseHistory, ...candidate.requiredLedgerVersions, ...(databaseParity ? ['20261130110000'] : [])])].sort();
   let priorRows = history.map(version => ({
@@ -5886,6 +5887,7 @@ async function checkProjectBoundConnection(id) {
           if (databaseParity && query.includes('exact_bodies_and_environment'))
             return JSON.stringify(Object.fromEntries(DATABASE_PARITY_POSTFLIGHT_KEYS.map(key=>[key,true])));
           if (cleanup && query.includes('idx_support_tickets_user')) return 'true';
+          if (gateway && query.includes('gateway_activated_at is null')) return 'true';
           if (query.includes('schema_migrations')) return JSON.stringify(applied ? [...priorRows, {
             version:candidate.version, name:candidate.filename.slice(15,-4), hasStatements:true,
             statementCount:2, statementsSha256:installedDigest
@@ -5925,7 +5927,7 @@ async function checkProjectBoundConnection(id) {
         assert.equal(receipt.status,'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED');
         assert.equal(receipt.ledgerStatementsSha256, statementsSha256);
         assert.deepEqual(calls,['identity','fetch','list','dry-run','apply','list']);
-        if (databaseParity) {
+        if (databaseParity || gateway) {
           projectRef = REFS.FairSwapProd;
           boundUrl = undefined;
           calls.length = 0;
@@ -5934,7 +5936,13 @@ async function checkProjectBoundConnection(id) {
           priorRows = priorRows.filter(v=>v.version!=='20261130110000');
           const promote = digest => releaseReusable({candidateId:id,environment:'FairSwapProd',
             context:{...baseEnv,TARGET:'test',SQL_PROMOTION_TEST_LEDGER_SHA:digest},receiptDir:dir,runner});
-          await assert.rejects(promote(''),/POST_AD_DATABASE_PARITY_TEST_EVIDENCE_REQUIRED/);
+          await assert.rejects(promote(''), gateway
+            ? /COMMUNICATION_GATEWAY_TEST_EVIDENCE_REQUIRED/ : /POST_AD_DATABASE_PARITY_TEST_EVIDENCE_REQUIRED/);
+          if (gateway) {
+            assert.equal(receipt.postflightScope, id);
+            assert.throws(() => planDispatch({candidateId:id,target:'production'}), /REQUIRES_TEST_DISPATCH/);
+            assert.throws(() => planDispatch({candidateId:id,target:'adopt'}), /REQUIRES_TEST_DISPATCH/);
+          }
           assert.deepEqual(calls,[]);
           const promoted = await promote(receipt.ledgerStatementsSha256);
           assert.equal(promoted.ledgerStatementsSha256,receipt.ledgerStatementsSha256);
@@ -5962,7 +5970,7 @@ async function checkProjectBoundConnection(id) {
     } finally { rmSync(dir, {recursive:true,force:true}); }
   }
 }
-for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1']) {
+for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'communication-gateway-v1']) {
   test(`${id} uses a project-bound TLS URL and fails closed before fetch on identity mismatch`,
     () => checkProjectBoundConnection(id));
 }
@@ -6197,5 +6205,45 @@ test('database parity: actual installed family functions preserve legitimate pos
       await db.exec('rollback');
       assert.equal((await postflight()).exact_bodies_and_environment,false);
     } finally {await db.close();}
+  }
+});
+
+test('communication gateway workflow requires a verified same-run Test receipt for Production', () => {
+  const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  const candidate = 'communication-gateway-v1';
+  const options = {candidate, target:'test', autoPromote:true};
+  const outputs = {sql_promotion_ledger_sha: 'b'.repeat(64)};
+  assert.equal(productionJobRuns(yaml, options), false);
+  assert.equal(productionJobRuns(yaml, {...options, outputs}), true);
+  assert.equal(productionJobRuns(yaml, {...options, outputs, verifyTest:'failure'}), false);
+  assert.equal(productionJobRuns(yaml, {...options, outputs, target:'production', test:'skipped', verifyTest:'skipped'}), false);
+});
+
+test('disposable PostgreSQL verifies the communication gateway SQL postflight before activation',
+  {skip: PGlite ? false : 'Pinned PGlite unavailable in auxiliary CI job'}, async () => {
+  const id = 'communication-gateway-v1';
+  const candidate = verifyCandidateSha(id).candidate;
+  assert.equal(candidate.version, '20261130130000');
+  const db = new PGlite();
+  try {
+    for (const path of [
+      'tests/email-gateway-pg17/fixture.sql',
+      'supabase/migrations/20260926000022_listing_email_notifications.sql',
+      getCandidate('account-security-email-v2').path,
+      candidate.path,
+    ]) await db.exec(readFileSync(path, 'utf8'));
+    let postflightSql;
+    await verifyRemotePostflight('FairSwapTest', id, 'postgres://mock', {}, (_cmd, args) => {
+      postflightSql = args.at(-1);
+      return 'true';
+    });
+    const check = async () => (await db.exec(postflightSql)).flatMap(result => result.rows).map(row => Object.values(row)[0]);
+    assert.deepEqual(await check(), ['true']);
+    await db.exec("update public.email_providers set enabled = true where provider = 'loops'");
+    assert.deepEqual(await check(), ['false']);
+    await assert.rejects(verifyRemotePostflight('FairSwapTest', id, 'postgres://mock', {}, () => 'false'),
+      /COMMUNICATION_GATEWAY_POSTFLIGHT_FAILED/);
+  } finally {
+    await db.close();
   }
 });
