@@ -4,7 +4,7 @@ import {releaseV3Leaf, releaseV3GoodsBatch} from './v3-leaf-release.mjs';
 // Does not deploy automatically unless executed in deployment phase.
 import assert from 'node:assert/strict';
 import {readFileSync, writeFileSync, mkdtempSync, mkdirSync, copyFileSync, rmSync, chmodSync, readdirSync} from 'node:fs';
-import {join, resolve} from 'node:path';
+import {join, relative, resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -1112,6 +1112,7 @@ const EDGE_WORKER_SPECS = Object.freeze({
         ]),
       }),
     }),
+    verifyViaCli: true,
     receiptFields: Object.freeze({gatewayInactive: true, migrationVerified: true}),
   },
 });
@@ -1316,11 +1317,59 @@ async function releaseEdgeWorker({candidateId, environment, context, runner, fet
       if (output.trim() !== 't') throw new Error(spec.dbError);
     };
 
+    const runCli = (args, env, phase) => {
+      if (runner) return runner('supabase', args, env);
+      const res = spawnSync('supabase', args, {env, encoding: 'utf8', timeout: 120_000});
+      if (res.error || res.status !== 0) throw subprocessFailure(res, phase);
+      return res.stdout;
+    };
+
+    const collectFiles = (dir, baseDir, out) => {
+      for (const entry of readdirSync(dir, {withFileTypes: true})) {
+        if (entry.isSymbolicLink()) throw new Error(`${spec.prefix}_POSTFLIGHT_BUNDLE_MISMATCH`);
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          collectFiles(full, baseDir, out);
+        } else if (entry.isFile()) {
+          const rel = relative(baseDir, full).split('\\').join('/');
+          if (out.has(rel)) throw new Error(`${spec.prefix}_POSTFLIGHT_BUNDLE_MISMATCH`);
+          out.set(rel, readFileSync(full));
+        }
+      }
+    };
+
+    const verifyCliBundle = () => {
+      const cliVer = runCli(['--version'], {PATH: process.env.PATH}, 'cli_version')
+        .trim().split('\n')[0].replace(/^supabase\s*/, '');
+      if (!cliVer.includes('2.117.0')) {
+        throw new Error(`${spec.prefix}_CLI_VERSION_MISMATCH: expected 2.117.0, got ${cliVer}`);
+      }
+      const downloadDir = mkdtempSync(join(tempDir, 'cli-download-'));
+      chmodSync(downloadDir, 0o700);
+      runCli(['init', '--workdir', downloadDir], {PATH: process.env.PATH}, 'cli_init');
+      runCli(
+        ['functions', 'download', spec.worker, '--project-ref', projectRef, '--use-api', '--workdir', downloadDir],
+        {PATH: process.env.PATH, SUPABASE_ACCESS_TOKEN: token},
+        'cli_download',
+      );
+      const functionsRoot = join(downloadDir, 'supabase', 'functions');
+      const sources = new Map();
+      collectFiles(functionsRoot, downloadDir, sources);
+      if (sources.size !== files.size) return false;
+      for (const [path, expectedBytes] of files) {
+        const actualBytes = sources.get(path);
+        if (!actualBytes || Buffer.compare(actualBytes, expectedBytes) !== 0) return false;
+      }
+      return spec.bundleShaFn(sources) === sha256;
+    };
+
     checkDb();
     let {metadata, layout} = await readMetadata({allowLegacy: true});
     const before = metadata.version;
-    const currentSha = await readBundle(metadata, layout, {allowLegacy: true});
-    if (layout.isLegacy || currentSha !== sha256) {
+    const bundleMatched = spec.verifyViaCli
+      ? (!layout.isLegacy && verifyCliBundle())
+      : (!layout.isLegacy && (await readBundle(metadata, layout, {allowLegacy: true})) === sha256);
+    if (!bundleMatched) {
       if (metadata.ezbr_sha256 !== spec.previousBundle(environment)) throw new Error(`${spec.prefix}_UNREVIEWED_HOSTED_BUNDLE`);
       const form = new FormData();
       form.append('metadata', JSON.stringify({
@@ -1331,7 +1380,10 @@ async function releaseEdgeWorker({candidateId, environment, context, runner, fet
       const deployed = await request('/deploy?slug=' + spec.worker, {method: 'POST', body: form});
       await deployed.body?.cancel();
       ({metadata, layout} = await readMetadata());
-      if (metadata.version <= before || await readBundle(metadata, layout) !== sha256) {
+      const postflightMatched = spec.verifyViaCli
+        ? verifyCliBundle()
+        : (await readBundle(metadata, layout)) === sha256;
+      if (metadata.version <= before || !postflightMatched) {
         throw new Error(`${spec.prefix}_POSTFLIGHT_BUNDLE_MISMATCH`);
       }
     }

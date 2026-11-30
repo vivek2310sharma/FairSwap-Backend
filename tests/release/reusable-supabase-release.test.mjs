@@ -6342,6 +6342,8 @@ test('communication gateway worker promotes only verified source, prerequisites 
   assert.equal(productionJobRuns(yaml, dispatch), false);
   assert.equal(productionJobRuns(yaml, {...dispatch, outputs, verifyTest: 'failure'}), false);
   assert.equal(productionJobRuns(yaml, {...dispatch, target: 'production', test: 'skipped', verifyTest: 'skipped'}), false);
+  assert.equal(yaml.match(/Install pinned Supabase CLI/g)?.length, 2);
+  assert.equal(yaml.match(/if: \$\{\{ inputs\.candidate != 'listing-moderation-worker-v1' \}\}/g)?.length, 2);
 
   const validRootPem = rootCertificates.find(p => {
     const c = new X509Certificate(p);
@@ -6368,22 +6370,22 @@ test('communication gateway worker promotes only verified source, prerequisites 
     [REFS.FairSwapTest]: {
       entry: `${EMAIL_WORKER}/index.ts`,
       importMap: `${EMAIL_WORKER}/deno.json`,
-      paths: [`${EMAIL_WORKER}/index.ts`, `${EMAIL_WORKER}/deno.json`, '_shared/email-outbox-worker.ts', '_shared/supabase-keys.ts'],
     },
     [REFS.FairSwapProd]: {
       entry: `functions/${EMAIL_WORKER}/index.ts`,
       importMap: `functions/${EMAIL_WORKER}/deno.json`,
-      paths: [`functions/${EMAIL_WORKER}/index.ts`, `functions/${EMAIL_WORKER}/deno.json`, 'functions/_shared/email-outbox-worker.ts'],
     },
   };
   let projectRef = REFS.FairSwapTest;
   const deployed = new Set();
   const uploads = [];
+  const cliDownloads = [];
   let prereqsOk = true;
   let unexpectedHosted = false;
-  let unexpectedLegacyFile = false;
   let badLegacyEntry = false;
   let postDeployLegacy = false;
+  let cliVersion = '2.117.0';
+  let cliDownloadMode = 'valid';
   let runtimeProbe = 'valid';
   const fetcher = async (url, options) => {
     if (url === `https://${projectRef}.supabase.co/functions/v1/${EMAIL_WORKER}`) {
@@ -6395,7 +6397,8 @@ test('communication gateway worker promotes only verified source, prerequisites 
       return Response.json({error: 'Unauthorized'}, {status: 401});
     }
     const urlPath = new URL(url).pathname;
-    assert.match(urlPath, new RegExp(`/projects/${projectRef}/functions/`));
+    assert.match(urlPath, new RegExp(`/projects/${projectRef}/functions(?:/|$)`));
+    assert.ok(!urlPath.endsWith('/body'), 'email worker must use pinned CLI download instead of /body');
     if (urlPath.endsWith('/deploy')) {
       assert.equal(new URL(url).searchParams.get('slug'), EMAIL_WORKER);
       const form = options.body;
@@ -6412,23 +6415,6 @@ test('communication gateway worker promotes only verified source, prerequisites 
     const prefix = '/tmp/user_fn_fixture/source/';
     const isCanonical = deployed.has(projectRef) && !postDeployLegacy;
     const legacy = legacyFixtures[projectRef];
-    if (urlPath.endsWith('/body')) {
-      const form = new FormData();
-      if (isCanonical) {
-        form.append('metadata', JSON.stringify({deno2_entrypoint_path: prefix + EMAIL_WORKER_ENTRY}));
-        for (const [path, bytes] of files) form.append('file', new Blob([bytes]), prefix + path);
-      } else {
-        // Match the CLI's dedicated Supabase-Path header for legacy layouts.
-        const boundary = 'email-legacy-fixture';
-        const chunks = [Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n${JSON.stringify({deno2_entrypoint_path: prefix + legacy.entry})}\r\n`)];
-        for (const path of [...legacy.paths, ...(unexpectedLegacyFile ? ['_shared/unexpected.ts'] : [])]) {
-          chunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${path.split('/').at(-1)}"\r\nSupabase-Path: ${prefix}${path}\r\n\r\nlegacy\r\n`));
-        }
-        chunks.push(Buffer.from(`--${boundary}--\r\n`));
-        return new Response(Buffer.concat(chunks), {headers: {'Content-Type': `multipart/form-data; boundary=${boundary}`}});
-      }
-      return new Response(form);
-    }
     assert.ok(urlPath.endsWith('/' + EMAIL_WORKER));
     const entry = badLegacyEntry ? 'unexpected/index.ts' : (isCanonical ? EMAIL_WORKER_ENTRY : legacy.entry);
     const importMap = isCanonical ? EMAIL_WORKER_IMPORT_MAP : legacy.importMap;
@@ -6438,13 +6424,44 @@ test('communication gateway worker promotes only verified source, prerequisites 
       ezbr_sha256: deployed.has(projectRef) ? 'b'.repeat(64) : (unexpectedHosted ? '0'.repeat(64) : prevHashes[projectRef]),
     });
   };
-  const runner = (command, args) => {
-    assert.equal(command, 'psql');
-    const sql = args.at(-1);
-    assert.match(sql, /20261130130000/);
-    assert.match(sql, /gateway_activated_at IS NULL/);
-    assert.match(sql, /process-email-outbox-retries/);
-    return prereqsOk ? 't\n' : 'f\n';
+  const runner = (command, args, env) => {
+    if (command === 'psql') {
+      const sql = args.at(-1);
+      assert.match(sql, /20261130130000/);
+      assert.match(sql, /gateway_activated_at IS NULL/);
+      assert.match(sql, /process-email-outbox-retries/);
+      assert.equal(env.SUPABASE_ACCESS_TOKEN, undefined);
+      return prereqsOk ? 't\n' : 'f\n';
+    }
+    assert.equal(command, 'supabase');
+    if (args[0] === '--version') return `supabase ${cliVersion}\n`;
+    if (args[0] === 'init') {
+      assert.equal(args[1], '--workdir');
+      assert.equal(env.SUPABASE_ACCESS_TOKEN, undefined);
+      mkdirSync(join(args[2], 'supabase'), {recursive: true});
+      writeFileSync(join(args[2], 'supabase/config.toml'), '');
+      return '';
+    }
+    assert.deepEqual(args.slice(0, 6), ['functions', 'download', EMAIL_WORKER, '--project-ref', projectRef, '--use-api']);
+    assert.equal(args[6], '--workdir');
+    assert.equal(env.SUPABASE_ACCESS_TOKEN, 'test-management-token');
+    const workdir = args[7];
+    cliDownloads.push(projectRef);
+    for (const [path, bytes] of files) {
+      if (cliDownloadMode === 'omit-deno' && path === EMAIL_WORKER_IMPORT_MAP) continue;
+      const outPath = join(workdir, path);
+      mkdirSync(join(outPath, '..'), {recursive: true});
+      const content = cliDownloadMode === 'drifted' && path === EMAIL_WORKER_ENTRY
+        ? Buffer.from('drifted')
+        : bytes;
+      writeFileSync(outPath, content);
+    }
+    if (cliDownloadMode === 'extra-file') {
+      const extraPath = join(workdir, 'supabase/functions/_shared/unexpected.ts');
+      mkdirSync(join(extraPath, '..'), {recursive: true});
+      writeFileSync(extraPath, 'unexpected');
+    }
+    return '';
   };
   const options = {candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner};
   await assert.rejects(releaseReusable({...options, environment: 'FairSwapProd'}), /EMAIL_WORKER_RELEASE_CONTEXT_INVALID/);
@@ -6454,15 +6471,27 @@ test('communication gateway worker promotes only verified source, prerequisites 
   badLegacyEntry = true;
   await assert.rejects(releaseReusable(options), /EMAIL_WORKER_METADATA_INVALID/);
   badLegacyEntry = false;
-  unexpectedLegacyFile = true;
-  await assert.rejects(releaseReusable(options), /EMAIL_WORKER_BUNDLE_FILES_INVALID/);
-  unexpectedLegacyFile = false;
   unexpectedHosted = true;
   await assert.rejects(releaseReusable(options), /EMAIL_WORKER_UNREVIEWED_HOSTED_BUNDLE/);
   unexpectedHosted = false;
   postDeployLegacy = true;
   await assert.rejects(releaseReusable(options), /EMAIL_WORKER_METADATA_INVALID/);
   postDeployLegacy = false;
+  for (const [badMode, expectedErr] of [
+    ['omit-deno', /EMAIL_WORKER_POSTFLIGHT_BUNDLE_MISMATCH/],
+    ['extra-file', /EMAIL_WORKER_POSTFLIGHT_BUNDLE_MISMATCH/],
+    ['drifted', /EMAIL_WORKER_POSTFLIGHT_BUNDLE_MISMATCH/],
+  ]) {
+    deployed.clear();
+    uploads.length = 0;
+    cliDownloadMode = badMode;
+    await assert.rejects(releaseReusable(options), expectedErr);
+  }
+  cliDownloadMode = 'valid';
+  deployed.clear();
+  cliVersion = '2.0.0';
+  await assert.rejects(releaseReusable(options), /EMAIL_WORKER_CLI_VERSION_MISMATCH/);
+  cliVersion = '2.117.0';
   deployed.clear();
   uploads.length = 0;
   runtimeProbe = 'success';
@@ -6470,17 +6499,20 @@ test('communication gateway worker promotes only verified source, prerequisites 
   assert.equal(uploads.length, 1);
   deployed.clear();
   uploads.length = 0;
+  cliDownloads.length = 0;
   runtimeProbe = 'valid';
 
   const testReceipt = await releaseReusable(options);
   assert.equal(testReceipt.gatewayInactive, true);
   assert.equal(testReceipt.migrationVerified, true);
   assert.equal(verifyEmailWorkerTestReceipt(testReceipt, context), sha256);
+  assert.deepEqual(cliDownloads, [REFS.FairSwapTest]);
 
-  // Idempotent re-run when canonical 7-file bundle is already deployed
+  // Interrupted deployment recovery: canonical 7-file layout already hosted at exact sha256
   const idempotentReceipt = await releaseReusable(options);
   assert.equal(idempotentReceipt.bundleSha256, sha256);
   assert.deepEqual(uploads, [REFS.FairSwapTest]);
+  assert.deepEqual(cliDownloads, [REFS.FairSwapTest, REFS.FairSwapTest]);
 
   projectRef = REFS.FairSwapProd;
   const prodReceipt = await releaseReusable({
@@ -6490,4 +6522,5 @@ test('communication gateway worker promotes only verified source, prerequisites 
   assert.equal(prodReceipt.environment, 'FairSwapProd');
   assert.equal(prodReceipt.bundleSha256, sha256);
   assert.deepEqual(uploads, [REFS.FairSwapTest, REFS.FairSwapProd]);
+  assert.deepEqual(cliDownloads, [REFS.FairSwapTest, REFS.FairSwapTest, REFS.FairSwapProd]);
 });

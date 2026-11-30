@@ -351,7 +351,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
 
       - name: Install pinned Supabase CLI
-        if: ${{ inputs.candidate != 'listing-moderation-worker-v1' && inputs.candidate != 'communication-gateway-worker-v1' }}
+        if: ${{ inputs.candidate != 'listing-moderation-worker-v1' }}
         run: bash scripts/release/install-inbox-cli.sh
 
       - name: Execute Test release and automated read-only verification
@@ -808,7 +808,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
 
       - name: Install pinned Supabase CLI
-        if: ${{ inputs.candidate != 'listing-moderation-worker-v1' && inputs.candidate != 'communication-gateway-worker-v1' }}
+        if: ${{ inputs.candidate != 'listing-moderation-worker-v1' }}
         run: bash scripts/release/install-inbox-cli.sh
 
       - name: Verify DigiLocker Production Web and provider secret names before gate activation
