@@ -15,12 +15,31 @@ export const MODERATION_FILES = Object.freeze([
     .map(name => `src/lib/moderation/${name}.ts`),
 ].sort());
 
-export function moderationBundleSha(files) {
-  const manifest = MODERATION_FILES.map(path => {
+export const EMAIL_WORKER_CANDIDATE = 'communication-gateway-worker-v1';
+export const EMAIL_WORKER = 'process-email-outbox';
+export const EMAIL_WORKER_ENTRY = `supabase/functions/${EMAIL_WORKER}/index.ts`;
+export const EMAIL_WORKER_IMPORT_MAP = `supabase/functions/${EMAIL_WORKER}/deno.json`;
+export const EMAIL_WORKER_FILES = Object.freeze([
+  EMAIL_WORKER_ENTRY, EMAIL_WORKER_IMPORT_MAP,
+  'supabase/functions/_shared/email-outbox-worker.ts',
+  'supabase/functions/_shared/supabase-keys.ts',
+  ...['account-usage', 'providers', 'routing'].map(name => `supabase/functions/_shared/email-gateway/${name}.ts`),
+].sort());
+
+export function edgeWorkerBundleSha(files, fileList) {
+  const manifest = fileList.map(path => {
     const digest = createHash('sha256').update(files.get(path)).digest('hex');
     return `${digest}  ${path}\n`;
   }).join('');
   return createHash('sha256').update(manifest).digest('hex');
+}
+
+export function moderationBundleSha(files) {
+  return edgeWorkerBundleSha(files, MODERATION_FILES);
+}
+
+export function emailWorkerBundleSha(files) {
+  return edgeWorkerBundleSha(files, EMAIL_WORKER_FILES);
 }
 
 export const MOBILE_CATALOGUE_CANDIDATE = 'mobile-catalogue-india-v1';
@@ -119,6 +138,12 @@ export const CANDIDATES = Object.freeze({
   [MODERATION_WORKER_CANDIDATE]: Object.freeze({
     id: MODERATION_WORKER_CANDIDATE,
     edgeWorker: true,
+    autoPromote: true,
+  }),
+  [EMAIL_WORKER_CANDIDATE]: Object.freeze({
+    id: EMAIL_WORKER_CANDIDATE,
+    edgeWorker: true,
+    emailWorker: true,
     autoPromote: true,
   }),
   'backend-cleanup-v1': Object.freeze({
@@ -610,8 +635,9 @@ export function getCandidate(candidateId) {
 export function verifyCandidateSha(candidateId, repoRoot = process.cwd()) {
   const candidate = getCandidate(candidateId);
   if (candidate.edgeWorker) {
-    const files = new Map(MODERATION_FILES.map(path => [path, readFileSync(resolve(repoRoot, path))]));
-    return {candidate, files, sha256: moderationBundleSha(files)};
+    const fileList = candidate.emailWorker ? EMAIL_WORKER_FILES : MODERATION_FILES;
+    const files = new Map(fileList.map(path => [path, readFileSync(resolve(repoRoot, path))]));
+    return {candidate, files, sha256: edgeWorkerBundleSha(files, fileList)};
   }
   const fullPath = resolve(repoRoot, candidate.path);
   const content = readFileSync(fullPath);
