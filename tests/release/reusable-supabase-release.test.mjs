@@ -200,14 +200,16 @@ test('moderation worker multipart download handles metadata filename, file:// pr
   const entryPrefix = 'file:///tmp/user_fn_fixture/source/';
   const partPrefix = '/tmp/user_fn_fixture/source/';
   let usePathHeader = false;
+  let relativePrefix = null;
   let omitClosing = false;
   const buildBody = (extraPart = null) => {
     const chunks = [
       Buffer.from(`--${boundary}\nContent-Disposition: form-data; name="metadata"; filename="metadata.json"\nContent-Type: application/json\n\n{"deno2_entrypoint_path":"${entryPrefix}${MODERATION_ENTRY}"}\n`),
     ];
     for (const [path, bytes] of files) {
-      const filename = usePathHeader ? path.split('/').at(-1) : partPrefix + path;
-      const pathHeader = usePathHeader ? 'Supabase-Path: ' + partPrefix + path + '\n' : '';
+      const downloadPath = (relativePrefix ?? partPrefix) + path;
+      const filename = usePathHeader ? path.split('/').at(-1) : downloadPath;
+      const pathHeader = usePathHeader ? 'Supabase-Path: ' + downloadPath + '\n' : '';
       chunks.push(Buffer.from(`--${boundary}\nContent-Disposition: form-data; name="file"; filename="${filename}"\n${pathHeader}Content-Type: application/octet-stream\n\n`));
       chunks.push(bytes);
       chunks.push(Buffer.from('\n'));
@@ -240,6 +242,19 @@ test('moderation worker multipart download handles metadata filename, file:// pr
   assert.equal(receipt.bundleSha256, sha256);
   usePathHeader = true;
   assert.equal((await releaseReusable({candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner})).bundleSha256, sha256);
+  for (const prefix of ['source/', './source/']) {
+    relativePrefix = prefix;
+    for (const header of [false, true]) {
+      usePathHeader = header;
+      assert.equal((await releaseReusable({candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner})).bundleSha256, sha256);
+    }
+  }
+  // Refuse lookalike roots and traversals even when the remaining suffix matches.
+  for (const prefix of ['other/source/', 'source/../source/', 'source//']) {
+    relativePrefix = prefix;
+    await assert.rejects(releaseReusable({candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner}), /MODERATION_WORKER_BUNDLE_FILES_INVALID/);
+  }
+  relativePrefix = null;
 
   extra = `--${boundary}\nContent-Disposition: form-data; name="file"; filename="${partPrefix}unexpected.ts"\n\nbad\n`;
   await assert.rejects(releaseReusable({candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner}), /MODERATION_WORKER_BUNDLE_FILES_INVALID/);
