@@ -41,16 +41,27 @@ const files = [
   "../../supabase/forward-migrations/account-security-email/20261122213000_account_security_digilocker_email_outbox.sql",
   "./fixture-jobs.sql",
   "../../supabase/forward-migrations/communication-gateway-v1/20261130130000_communication_gateway_v1.sql",
+  "../../supabase/forward-migrations/communication-gateway-v2/20261130150000_communication_gateway_v2.sql",
   "./assertions.sql",
 ];
 await sql(files.map((file) => readFileSync(new URL(file, import.meta.url), "utf8")).join("\n"));
 console.log("PASS: database gateway assertions");
 
 const ids = ["7505908c-882f-465a-92de-4f45c656d5bc", "8a9f13b6-8b41-48b9-9e1f-67d2d7d34c20"];
+const seedIds = [
+  "11111111-1111-4111-8111-111111111111",
+  "22222222-2222-4222-8222-222222222222",
+  "33333333-3333-4333-8333-333333333333",
+];
 await sql(`
   select public.fixture_claim_gateway_job('listing', '${ids[0]}');
   select public.fixture_claim_gateway_job('security', '${ids[1]}');
-  update public.email_providers set daily_budget = 1, period_budget = 1 where provider = 'mailtrap';
+  ${seedIds.map((seed) => `
+    insert into public.email_delivery_attempts (id, queue, job_id, lock_token, provider, recipient_hash, status)
+    values ('${seed}', 'listing', '${seed}', '${seed}', 'mailtrap', repeat('d', 64), 'accepted');
+    insert into public.email_provider_usage (attempt_id, provider, reserved_at)
+    values ('${seed}', 'mailtrap', clock_timestamp());
+  `).join("\n")}
 `);
 const results = await Promise.all(ids.map((id, index) => sql(`
   begin;
@@ -62,5 +73,5 @@ const results = await Promise.all(ids.map((id, index) => sql(`
   commit;
 `)));
 assert.deepEqual(results.sort(), ["deferred", "reserved"]);
-assert.equal(await sql("select count(*) from public.email_provider_usage where charged"), "1");
-console.log("PASS: concurrent reservations share one quota slot");
+assert.equal(await sql("select count(*) from public.email_provider_usage where charged"), "4");
+console.log("PASS: concurrent reservations share one rate-limit slot");

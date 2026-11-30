@@ -196,7 +196,6 @@ describe("communication gateway", () => {
       const response = await handleOutboxWorkerRequest(new Request("https://example.invalid"), {
         checkGatewayActivation: true, supabaseUrl: url, supabaseServiceRoleKey: "mock",
         emailFrom: email, siteUrl: "https://example.invalid", emailWorkerSecret: "mock", gateway,
-        testRecipients: [email],
       }, db(rpc), fetcher);
       expect(response.status).toBe(500);
     }
@@ -225,31 +224,25 @@ describe("communication gateway", () => {
     expect(rpc).not.toHaveBeenCalled();
   });
 
-  it("restricts both active and legacy FairSwapTest sends to configured recipients", async () => {
-    const testConfig = {
-      supabaseUrl: "https://wpppxlnbzqynvhpeuavd.supabase.co", supabaseServiceRoleKey: "mock",
-      resendApiKey: "mock", emailFrom: email, siteUrl: "https://example.invalid", emailWorkerSecret: "mock",
-    };
-    expect(WorkerConfigSchema.safeParse(testConfig).success).toBe(false);
-    expect(WorkerConfigSchema.safeParse({ ...testConfig, testRecipients: [" "] }).success).toBe(false);
-    for (const gateway of [undefined, config]) {
-      const rpc = vi.fn().mockResolvedValue(ok(true));
-      const getUserById = vi.fn().mockResolvedValue(ok({ user: { email: "other@example.invalid" } }));
-      const client = { rpc, auth: { admin: { getUserById } } } as unknown as SupabaseClient;
-      const fetcher = vi.fn<typeof fetch>();
-      const parsed = WorkerConfigSchema.parse({ ...testConfig, gateway, testRecipients: [" EXAMPLE@EXAMPLE.INVALID "] });
-      expect(await processSingleJob(client, { ...job, payload: {} }, parsed, fetcher))
-        .toEqual({ success: false, error: "TEST_RECIPIENT_NOT_ALLOWED" });
-      expect(rpc).toHaveBeenCalledWith("fail_email_outbox_job", expect.objectContaining({
-        p_error_code: "TEST_RECIPIENT_NOT_ALLOWED", p_is_permanent: true,
-      }));
-      expect(fetcher).not.toHaveBeenCalled();
-
-      getUserById.mockResolvedValue(ok({ user: { email } }));
-      if (gateway) rpc.mockResolvedValueOnce(ok({ status: "reserved", provider: "mailtrap", attempt: id }));
-      fetcher.mockResolvedValue(Response.json({ id: "accepted", message_ids: ["accepted"] }));
-      expect((await processSingleJob(client, { ...job, payload: {} }, parsed, fetcher)).success).toBe(true);
-      expect(fetcher).toHaveBeenCalledTimes(1);
+  it("allows unrestricted transactional routing in both Test and Production", async () => {
+    for (const [url, environment] of [
+      ["https://wpppxlnbzqynvhpeuavd.supabase.co", "test"],
+      ["https://kriuhwppxgxsyyrbjsau.supabase.co", "production"],
+    ] as const) {
+      const envConfig = {
+        supabaseUrl: url, supabaseServiceRoleKey: "mock",
+        resendApiKey: "mock", emailFrom: email, siteUrl: "https://example.invalid", emailWorkerSecret: "mock",
+      };
+      for (const gateway of [undefined, { ...config, environment }]) {
+        const rpc = vi.fn().mockResolvedValue(ok(true));
+        const getUserById = vi.fn().mockResolvedValue(ok({ user: { email: "any.recipient@example.invalid" } }));
+        const client = { rpc, auth: { admin: { getUserById } } } as unknown as SupabaseClient;
+        const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ id: "accepted", message_ids: ["accepted"] }));
+        const parsed = WorkerConfigSchema.parse({ ...envConfig, gateway });
+        if (gateway) rpc.mockResolvedValueOnce(ok({ status: "reserved", provider: "mailtrap", attempt: id }));
+        expect((await processSingleJob(client, { ...job, payload: {} }, parsed, fetcher)).success).toBe(true);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+      }
     }
   });
 

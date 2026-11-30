@@ -13,15 +13,16 @@ begin
   end;
   begin
     perform public.email_gateway_activated(true, 'production', array['mailtrap']);
-    raise sqlstate 'ZX001' using message = 'Production activated with Test quotas';
+    raise sqlstate 'ZX001' using message = 'Production activated with Test environment';
   exception when raise_exception then null;
   end;
   begin
-    perform public.email_gateway_activated(true, 'test', array['loops']);
-    raise sqlstate 'ZX001' using message = 'Disabled Loops activated the gateway';
+    perform public.email_gateway_activated(true, 'test', array['resend']);
+    raise sqlstate 'ZX001' using message = 'Resend activated the gateway';
   exception when raise_exception then null;
   end;
   if public.email_gateway_activated(false, null, '{}') is distinct from false
+    or public.email_gateway_activated(true, 'test', array['loops']) is distinct from true
     or public.email_gateway_activated(true, 'test', array['mailtrap']) is distinct from true
     or public.email_gateway_activated(false, null, '{}') is distinct from true then
     raise exception 'Gateway activation did not persist';
@@ -69,10 +70,10 @@ $$;
 set local test.staff_aal = 'aal2';
 do $$
 begin
-  perform public.staff_email_gateway('configure', 'mailtrap', true, 10, 1, 1);
+  perform public.staff_email_gateway('configure', 'mailtrap', true, 10, 21, 501);
   begin
-    perform public.staff_email_gateway('configure', 'mailtrap', true, 10, 21, 501);
-    raise exception 'Test ceiling was bypassed';
+    perform public.staff_email_gateway('configure', 'mailtrap', true, 10, -1, 0);
+    raise exception 'Negative budget was accepted';
   exception when check_violation then null;
   end;
   if jsonb_array_length(public.staff_email_gateway('audit')) <> 1 then
@@ -97,8 +98,6 @@ declare
   first_attempt uuid;
   prior timestamp with time zone;
 begin
-  update public.email_providers set period_budget = 1, enabled = true where provider = 'loops';
-
   first_job := public.fixture_claim_gateway_job('listing');
   lookup := public.reserve_email_gateway_attempt('listing', first_job, lease, array['mailtrap', 'brevo'], recipient);
   if lookup->>'provider' is distinct from 'mailtrap' then raise exception 'Primary not selected'; end if;
@@ -109,23 +108,28 @@ begin
 
   other_job := public.fixture_claim_gateway_job('security');
   lookup := public.reserve_email_gateway_attempt('security', other_job, lease, array['mailtrap', 'brevo'], recipient);
-  if lookup->>'provider' is distinct from 'brevo' then raise exception 'Daily exhaustion did not fail over'; end if;
+  if lookup->>'provider' is distinct from 'mailtrap' then raise exception 'Internal quota unexpectedly blocked primary'; end if;
   attempt := (lookup->>'attempt')::uuid;
   if not public.finish_email_gateway_attempt('security', other_job, lease, attempt, 'deferred', null, 429, 60) then
     raise exception '429 not persisted';
   end if;
   if (select charged from public.email_provider_usage where attempt_id = attempt) then
-    raise exception '429 consumed quota';
+    raise exception '429 remained charged';
   end if;
 
-  update public.email_provider_usage set reserved_at = clock_timestamp() - interval '25 hours' where attempt_id = first_attempt;
   lookup := public.reserve_email_gateway_attempt('security', other_job, lease, array['mailtrap', 'brevo'], recipient);
-  if lookup->>'status' is distinct from 'deferred' then raise exception 'Monthly exhaustion or cooldown bypassed'; end if;
+  if lookup->>'provider' is distinct from 'brevo' then raise exception 'Cooldown did not fail over to Brevo'; end if;
+  attempt := (lookup->>'attempt')::uuid;
+  if not public.finish_email_gateway_attempt('security', other_job, lease, attempt, 'deferred', null, 429, 60) then
+    raise exception 'Brevo 429 not persisted';
+  end if;
+  lookup := public.reserve_email_gateway_attempt('security', other_job, lease, array['mailtrap', 'brevo'], recipient);
+  if lookup->>'status' is distinct from 'deferred' then raise exception 'Cooldown bypassed'; end if;
   if (select attempt_count from public.security_email_outbox where id = other_job) <> 0 then
     raise exception 'Deferral consumed delivery retry';
   end if;
 
-  update public.email_provider_usage set reserved_at = clock_timestamp() - interval '32 days' where attempt_id = first_attempt;
+  update public.email_providers set cooldown_until = null where provider in ('mailtrap', 'brevo');
   unresolved_job := public.fixture_claim_gateway_job('listing');
   lookup := public.reserve_email_gateway_attempt('listing', unresolved_job, lease, array['mailtrap', 'brevo'], recipient);
   if lookup->>'provider' is distinct from 'mailtrap' then raise exception 'Primary did not recover'; end if;
@@ -162,15 +166,9 @@ begin
   attempt := (lookup->>'attempt')::uuid;
   perform public.finish_email_gateway_attempt('listing', loop_job, lease, attempt, 'accepted', null, 200, 0);
 
-  update public.email_provider_usage set reserved_at = clock_timestamp() - interval '719 hours' where attempt_id = attempt;
-  loop_job := public.fixture_claim_gateway_job('listing');
-  lookup := public.reserve_email_gateway_attempt('listing', loop_job, lease, array['loops'], distinct_recipient);
-  if lookup->>'status' is distinct from 'deferred' then raise exception 'Rolling quota bypassed'; end if;
-
-  update public.email_provider_usage set reserved_at = clock_timestamp() - interval '721 hours' where attempt_id = attempt;
   rejected_job := public.fixture_claim_gateway_job('listing');
   lookup := public.reserve_email_gateway_attempt('listing', rejected_job, lease, array['loops'], distinct_recipient);
-  if lookup->>'provider' is distinct from 'loops' then raise exception 'Rolling quota did not reset'; end if;
+  if lookup->>'provider' is distinct from 'loops' then raise exception 'Loops unexpectedly blocked by internal quota'; end if;
   perform public.finish_email_gateway_attempt('listing', rejected_job, lease, (lookup->>'attempt')::uuid, 'rejected', null, 422, 0);
   if public.staff_email_gateway('retry', queue => 'listing', job => rejected_job) <> 'true'::jsonb then
     raise exception 'Confirmed safe failure was not requeued';

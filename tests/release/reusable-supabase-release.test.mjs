@@ -817,7 +817,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -3902,7 +3902,7 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
   for (const target of ['test', 'production', 'adopt']) {
     assert.equal(productionJobRuns(yaml, {candidate: 'post-ad-family-photo-parity', target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
   }
-  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'communication-gateway-v1', 'communication-gateway-worker-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
+  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
     'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
     'taxonomy-v2-foundation', 'v3-provider-neutral-activation']);
 });
@@ -5833,7 +5833,7 @@ test('completed standalone releases are absent from the menu; recovery and activ
     assert(!options.includes(id), id);
     assert.equal(getCandidate(id).id, id);
   }
-  for (const id of ['accessories-v1-foundation', 'communication-gateway-v1', 'communication-gateway-worker-v1', 'v3-test-remaining-batch', 'v3-production-disabled-batch', 'v3-goods-batch-activate', 'v3-goods-batch-deactivate']) assert(options.includes(id), id);
+  for (const id of ['accessories-v1-foundation', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'v3-test-remaining-batch', 'v3-production-disabled-batch', 'v3-goods-batch-activate', 'v3-goods-batch-deactivate']) assert(options.includes(id), id);
   assert.equal(new Set(options).size, options.length);
 });
 
@@ -5918,7 +5918,7 @@ async function checkProjectBoundConnection(id) {
   const cleanup = id === 'backend-cleanup-v1';
   const photoParity = id === 'post-ad-family-photo-parity';
   const databaseParity = id === 'post-ad-database-parity-v1';
-  const gateway = id === 'communication-gateway-v1';
+  const gateway = id === 'communication-gateway-v1' || id === 'communication-gateway-v2';
   const statementsSha256 = cleanup ? candidate.statementsSha256 : 'b'.repeat(64);
   let history = [...new Set([...baseHistory, ...candidate.requiredLedgerVersions, ...(databaseParity ? ['20261130110000'] : [])])].sort();
   let priorRows = history.map(version => ({
@@ -6049,7 +6049,7 @@ async function checkProjectBoundConnection(id) {
     } finally { rmSync(dir, {recursive:true,force:true}); }
   }
 }
-for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'communication-gateway-v1']) {
+for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'communication-gateway-v1', 'communication-gateway-v2']) {
   test(`${id} uses a project-bound TLS URL and fails closed before fetch on identity mismatch`,
     () => checkProjectBoundConnection(id));
 }
@@ -6289,20 +6289,23 @@ test('database parity: actual installed family functions preserve legitimate pos
 
 test('communication gateway workflow requires a verified same-run Test receipt for Production', () => {
   const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
-  const candidate = 'communication-gateway-v1';
-  const options = {candidate, target:'test', autoPromote:true};
-  const outputs = {sql_promotion_ledger_sha: 'b'.repeat(64)};
-  assert.equal(productionJobRuns(yaml, options), false);
-  assert.equal(productionJobRuns(yaml, {...options, outputs}), true);
-  assert.equal(productionJobRuns(yaml, {...options, outputs, verifyTest:'failure'}), false);
-  assert.equal(productionJobRuns(yaml, {...options, outputs, target:'production', test:'skipped', verifyTest:'skipped'}), false);
+  for (const candidate of ['communication-gateway-v1', 'communication-gateway-v2']) {
+    const options = {candidate, target:'test', autoPromote:true};
+    const outputs = {sql_promotion_ledger_sha: 'b'.repeat(64)};
+    assert.equal(productionJobRuns(yaml, options), false);
+    assert.equal(productionJobRuns(yaml, {...options, outputs}), true);
+    assert.equal(productionJobRuns(yaml, {...options, outputs, verifyTest:'failure'}), false);
+    assert.equal(productionJobRuns(yaml, {...options, outputs, target:'production', test:'skipped', verifyTest:'skipped'}), false);
+  }
 });
 
-test('disposable PostgreSQL verifies the communication gateway SQL postflight before activation',
+test('disposable PostgreSQL verifies communication gateway V1 and V2 SQL postflight including activated Test upgrade',
   {skip: PGlite ? false : 'Pinned PGlite unavailable in auxiliary CI job'}, async () => {
   const id = 'communication-gateway-v1';
   const candidate = verifyCandidateSha(id).candidate;
+  const v2 = verifyCandidateSha('communication-gateway-v2').candidate;
   assert.equal(candidate.version, '20261130130000');
+  assert.equal(v2.version, '20261130150000');
   const db = new PGlite();
   try {
     for (const path of [
@@ -6318,10 +6321,18 @@ test('disposable PostgreSQL verifies the communication gateway SQL postflight be
     });
     const check = async () => (await db.exec(postflightSql)).flatMap(result => result.rows).map(row => Object.values(row)[0]);
     assert.deepEqual(await check(), ['true']);
-    await db.exec("update public.email_providers set enabled = true where provider = 'loops'");
+    // Simulate an already-activated Test gateway before applying communication-gateway-v2.
+    await db.exec("update public.email_providers set gateway_activated_at = now() where provider = 'resend'");
+    await db.exec(readFileSync(v2.path, 'utf8'));
+    await verifyRemotePostflight('FairSwapTest', 'communication-gateway-v2', 'postgres://mock', {}, (_cmd, args) => {
+      postflightSql = args.at(-1);
+      return 'true';
+    });
+    assert.deepEqual(await check(), ['true']);
+    await db.exec("update public.email_providers set daily_budget = 10 where provider = 'mailtrap'");
     assert.deepEqual(await check(), ['false']);
-    await assert.rejects(verifyRemotePostflight('FairSwapTest', id, 'postgres://mock', {}, () => 'false'),
-      /COMMUNICATION_GATEWAY_POSTFLIGHT_FAILED/);
+    await assert.rejects(verifyRemotePostflight('FairSwapTest', 'communication-gateway-v2', 'postgres://mock', {}, () => 'false'),
+      /COMMUNICATION_GATEWAY_V2_POSTFLIGHT_FAILED/);
   } finally {
     await db.close();
   }
@@ -6363,8 +6374,12 @@ test('communication gateway worker promotes only verified source, prerequisites 
   t.after(() => rmSync(receiptDir, {recursive: true, force: true}));
 
   const prevHashes = {
-    [REFS.FairSwapTest]: '4de77afe568e4e0b19f744d5c226f41ff1fb62b44a492fd627a51e54fad7c674',
-    [REFS.FairSwapProd]: '76c9cae516294f091ed5b8180d0c866a8756bb4cfd7c5c8d22f90ba316d61c47',
+    [REFS.FairSwapTest]: 'a8e2bb50f1d572fe931660646bfd07d925a35ba0679a5661bfc127961b55923a',
+    [REFS.FairSwapProd]: 'a8e2bb50f1d572fe931660646bfd07d925a35ba0679a5661bfc127961b55923a',
+  };
+  const baseVersions = {
+    [REFS.FairSwapTest]: 56,
+    [REFS.FairSwapProd]: 34,
   };
   const legacyFixtures = {
     [REFS.FairSwapTest]: {
@@ -6413,13 +6428,14 @@ test('communication gateway worker promotes only verified source, prerequisites 
       return Response.json({}, {status: 201});
     }
     const prefix = '/tmp/user_fn_fixture/source/';
-    const isCanonical = deployed.has(projectRef) && !postDeployLegacy;
+    const isCanonical = !postDeployLegacy && !badLegacyEntry;
     const legacy = legacyFixtures[projectRef];
     assert.ok(urlPath.endsWith('/' + EMAIL_WORKER));
     const entry = badLegacyEntry ? 'unexpected/index.ts' : (isCanonical ? EMAIL_WORKER_ENTRY : legacy.entry);
     const importMap = isCanonical ? EMAIL_WORKER_IMPORT_MAP : legacy.importMap;
+    const baseVersion = baseVersions[projectRef];
     return Response.json({
-      slug: EMAIL_WORKER, status: 'ACTIVE', version: deployed.has(projectRef) ? 21 : 20, verify_jwt: false, import_map: true,
+      slug: EMAIL_WORKER, status: 'ACTIVE', version: deployed.has(projectRef) ? baseVersion + 1 : baseVersion, verify_jwt: false, import_map: true,
       entrypoint_path: prefix + entry, import_map_path: prefix + importMap,
       ezbr_sha256: deployed.has(projectRef) ? 'b'.repeat(64) : (unexpectedHosted ? '0'.repeat(64) : prevHashes[projectRef]),
     });
@@ -6428,7 +6444,8 @@ test('communication gateway worker promotes only verified source, prerequisites 
     if (command === 'psql') {
       const sql = args.at(-1);
       assert.match(sql, /20261130130000/);
-      assert.match(sql, /gateway_activated_at IS NULL/);
+      assert.match(sql, /20261130150000/);
+      assert.match(sql, /provider = 'resend' OR gateway_activated_at IS NULL/);
       assert.match(sql, /process-email-outbox-retries/);
       assert.equal(env.SUPABASE_ACCESS_TOKEN, undefined);
       return prereqsOk ? 't\n' : 'f\n';
@@ -6451,7 +6468,7 @@ test('communication gateway worker promotes only verified source, prerequisites 
       if (cliDownloadMode === 'omit-deno' && path === EMAIL_WORKER_IMPORT_MAP) continue;
       const outPath = join(workdir, path);
       mkdirSync(join(outPath, '..'), {recursive: true});
-      const content = cliDownloadMode === 'drifted' && path === EMAIL_WORKER_ENTRY
+      const content = (!deployed.has(projectRef) || cliDownloadMode === 'drifted') && path === EMAIL_WORKER_ENTRY
         ? Buffer.from('drifted')
         : bytes;
       writeFileSync(outPath, content);
@@ -6503,16 +6520,17 @@ test('communication gateway worker promotes only verified source, prerequisites 
   runtimeProbe = 'valid';
 
   const testReceipt = await releaseReusable(options);
-  assert.equal(testReceipt.gatewayInactive, true);
   assert.equal(testReceipt.migrationVerified, true);
+  assert.equal(testReceipt.previousVersion, 56);
+  assert.equal(testReceipt.version, 57);
   assert.equal(verifyEmailWorkerTestReceipt(testReceipt, context), sha256);
-  assert.deepEqual(cliDownloads, [REFS.FairSwapTest]);
+  assert.deepEqual(cliDownloads, [REFS.FairSwapTest, REFS.FairSwapTest]);
 
   // Interrupted deployment recovery: canonical 7-file layout already hosted at exact sha256
   const idempotentReceipt = await releaseReusable(options);
   assert.equal(idempotentReceipt.bundleSha256, sha256);
   assert.deepEqual(uploads, [REFS.FairSwapTest]);
-  assert.deepEqual(cliDownloads, [REFS.FairSwapTest, REFS.FairSwapTest]);
+  assert.deepEqual(cliDownloads, [REFS.FairSwapTest, REFS.FairSwapTest, REFS.FairSwapTest]);
 
   projectRef = REFS.FairSwapProd;
   const prodReceipt = await releaseReusable({
@@ -6520,7 +6538,9 @@ test('communication gateway worker promotes only verified source, prerequisites 
     context: {...context, EMAIL_WORKER_TEST_BUNDLE_SHA: sha256},
   });
   assert.equal(prodReceipt.environment, 'FairSwapProd');
+  assert.equal(prodReceipt.previousVersion, 34);
+  assert.equal(prodReceipt.version, 35);
   assert.equal(prodReceipt.bundleSha256, sha256);
   assert.deepEqual(uploads, [REFS.FairSwapTest, REFS.FairSwapProd]);
-  assert.deepEqual(cliDownloads, [REFS.FairSwapTest, REFS.FairSwapTest, REFS.FairSwapProd]);
+  assert.deepEqual(cliDownloads, [REFS.FairSwapTest, REFS.FairSwapTest, REFS.FairSwapTest, REFS.FairSwapProd, REFS.FairSwapProd]);
 });
