@@ -452,6 +452,36 @@ export async function verifyRemotePostflight(environment, candidateId, psqlUrl, 
     }
     return result;
   }
+  if (candidate.communicationGateway) {
+    const verified = psqlQuery(`begin read only;
+      set local statement_timeout = '15s';
+      select (
+        to_regclass('public.email_outbox') is not null
+        and to_regclass('public.security_email_outbox') is not null
+        and (select count(*) = 4 and bool_and(c.relrowsecurity
+          and not has_table_privilege('anon', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          and not has_table_privilege('authenticated', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+          from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where n.nspname = 'public' and c.relname in ('email_providers', 'email_provider_usage',
+            'email_delivery_attempts', 'email_suppressions'))
+        and (select count(*) = 4 and bool_and(environment = 'test' and gateway_activated_at is null
+          and enabled = (provider in ('mailtrap', 'brevo'))
+          and daily_budget = case provider when 'mailtrap' then 20 when 'brevo' then 40 else 0 end
+          and period_budget = case when provider in ('mailtrap', 'loops') then 500 else 0 end)
+          from public.email_providers)
+        and (select bool_and(to_regprocedure(s) is not null
+          and has_function_privilege('service_role', to_regprocedure(s), 'EXECUTE')
+          and not has_function_privilege('anon', to_regprocedure(s), 'EXECUTE')
+          and not has_function_privilege('authenticated', to_regprocedure(s), 'EXECUTE'))
+          from (values ('public.email_gateway_activated(boolean,text,text[])'),
+           ('public.reserve_email_gateway_attempt(text,uuid,uuid,text[],text)'),
+           ('public.finish_email_gateway_attempt(text,uuid,uuid,uuid,text,text,integer,integer)'),
+           ('public.record_email_gateway_event(text,uuid,text,text)')) as signatures(s))
+      )::text;
+      commit;`, psqlUrl, env, runner, 'postflight_sql').trim();
+    if (verified !== 'true') throw new Error('COMMUNICATION_GATEWAY_POSTFLIGHT_FAILED');
+    return {status: 'verified'};
+  }
   if (candidate.postAdDatabaseParity) {
     const result = JSON.parse(psqlQuery(databaseParityPostflightSql(environment), psqlUrl, env, runner, 'postflight_sql').trim());
     if (!DATABASE_PARITY_POSTFLIGHT_KEYS.every(key => result[key] === true))
@@ -1016,6 +1046,10 @@ export async function releaseReusable({
     throw new Error('REUSABLE_RELEASE_POST_AD_FAMILY_PHOTO_PARITY_TEST_ONLY');
   }
   const databaseParity = candidate.postAdDatabaseParity === true;
+  const gateway = candidate.communicationGateway === true;
+  if (gateway && (context.TARGET !== 'test' ||
+      (environment === 'FairSwapProd' && !SHA256.test(context.SQL_PROMOTION_TEST_LEDGER_SHA ?? ''))))
+    throw new Error('COMMUNICATION_GATEWAY_TEST_EVIDENCE_REQUIRED');
   if (databaseParity && (context.TARGET !== 'test' ||
       (environment === 'FairSwapProd' && !SHA256.test(context.SQL_PROMOTION_TEST_LEDGER_SHA ?? ''))))
     throw new Error('POST_AD_DATABASE_PARITY_TEST_EVIDENCE_REQUIRED');
@@ -1074,7 +1108,7 @@ export async function releaseReusable({
     throw new Error('REUSABLE_RELEASE_MOBILE_CATALOGUE_TEST_EVIDENCE_REQUIRED');
   }
   // Accessories evidence (Web SHAs, earlier stages) is re-derived here; no-op for non-strict candidates.
-  const stagePlan = databaseParity ? planDispatch({candidateId, target: 'test', context})
+  const stagePlan = (databaseParity || gateway) ? planDispatch({candidateId, target: 'test', context})
     : (candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity) ? planDispatch({candidateId,
     target: environment === 'FairSwapProd' ? 'production' : 'test',
     inputs: {test_catalogue_run_id: context.TEST_CATALOGUE_RUN_ID}, context,
@@ -1174,7 +1208,7 @@ export async function releaseReusable({
     // 2. Post Ad uses one project-bound, verify-full Session pooler URL for
     // history, dry run, apply and postflight. No unrelated Management API
     // link permissions are needed. New SQL-only candidates reuse the same path.
-    const directDatabase = candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity || databaseParity || sqlPromotion;
+    const directDatabase = candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity || databaseParity || gateway || sqlPromotion;
     const historyTarget = directDatabase ? ['--db-url', psqlUrl] : ['--linked'];
     if (directDatabase) {
       phase = 'connection_preflight';
@@ -1211,9 +1245,9 @@ export async function releaseReusable({
     // statements hash is carried Test -> Production through the receipts.
     const v3 = Boolean(candidate.unifiedPublishingV3) || v3IdentityPrerequisite || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true || candidate.postAdFamilyPhotoParity === true || databaseParity;
     const idv = idvDigilocker || idvDigilockerV2 || idvRequired || idvAcr || idvRequest || idvProd;
-    const pinned = sqlPromotion || v3 || tablets || wearables || mobileCatalogue || listingValidity || taxonomy || catalogueUpdate || idv;
-    const ordered = sqlPromotion || v3 || candidate.strict || mobileCatalogue || listingValidity || taxonomy || idv || accountSecurityEmail;
-    const label = sqlPromotion ? 'SQL_PROMOTION' : v3 ? 'V3' : idvProd ? 'IDV_DIGILOCKER_PROD' : idvRequest ? 'IDV_DIGILOCKER_REQUEST' : idvAcr ? 'IDV_DIGILOCKER_ACR' : idvRequired ? 'IDV_DIGILOCKER_REQUIRED' : idvDigilockerV2 ? 'IDV_DIGILOCKER_V2' : idvDigilocker ? 'IDV_DIGILOCKER' : taxonomy ? 'TAXONOMY' : listingValidity ? 'LISTING_VALIDITY' : mobileCatalogue ? 'MOBILE_CATALOGUE' : wearables ? 'WEARABLES' : 'TABLETS';
+    const pinned = sqlPromotion || gateway || v3 || tablets || wearables || mobileCatalogue || listingValidity || taxonomy || catalogueUpdate || idv;
+    const ordered = sqlPromotion || gateway || v3 || candidate.strict || mobileCatalogue || listingValidity || taxonomy || idv || accountSecurityEmail;
+    const label = sqlPromotion ? 'SQL_PROMOTION' : gateway ? 'COMMUNICATION_GATEWAY' : v3 ? 'V3' : idvProd ? 'IDV_DIGILOCKER_PROD' : idvRequest ? 'IDV_DIGILOCKER_REQUEST' : idvAcr ? 'IDV_DIGILOCKER_ACR' : idvRequired ? 'IDV_DIGILOCKER_REQUIRED' : idvDigilockerV2 ? 'IDV_DIGILOCKER_V2' : idvDigilocker ? 'IDV_DIGILOCKER' : taxonomy ? 'TAXONOMY' : listingValidity ? 'LISTING_VALIDITY' : mobileCatalogue ? 'MOBILE_CATALOGUE' : wearables ? 'WEARABLES' : 'TABLETS';
     const foundationVersion = wearables ? '20261104120000' : '20261102165946';
     const readLedger = () => readTabletsLedger(sql => psqlQuery(sql, psqlUrl, env, runner, 'ledger_sql'));
     let catalogueBefore;
@@ -1337,7 +1371,7 @@ export async function releaseReusable({
           ledgerBefore.find(row => row.version === foundationVersion)?.statementsSha256 !== context.TABLETS_FOUNDATION_LEDGER_SHA) {
         throw new Error(`REUSABLE_RELEASE_${label}_FOUNDATION_EVIDENCE_MISMATCH`);
       }
-      if (!sqlPromotion && !v3Production && !mobileCatalogue && !listingValidity && !taxonomy && !idv && !accountSecurityEmail && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !candidate.postAdQualityRelease && !databaseParity && environment === 'FairSwapProd' && !/^[a-f0-9]{64}$/.test(context.TABLETS_CANDIDATE_LEDGER_SHA ?? '')) {
+      if (!sqlPromotion && !v3Production && !mobileCatalogue && !listingValidity && !taxonomy && !idv && !accountSecurityEmail && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !candidate.postAdQualityRelease && !databaseParity && !gateway && environment === 'FairSwapProd' && !/^[a-f0-9]{64}$/.test(context.TABLETS_CANDIDATE_LEDGER_SHA ?? '')) {
         throw new Error(`REUSABLE_RELEASE_${label}_TEST_LEDGER_EVIDENCE_REQUIRED`);
       }
       if (ledgerBefore.length !== beforeRemote.size || ledgerBefore.some(row =>
@@ -1490,7 +1524,7 @@ export async function releaseReusable({
         if (idvAcr && ledgerStatementsSha256 !== IDV_DIGILOCKER_ACR_LEDGER.statementsSha256) {
           throw new Error('REUSABLE_RELEASE_IDV_DIGILOCKER_ACR_LEDGER_MISMATCH');
         }
-        const testLedger = (sqlPromotion || databaseParity) ? sqlTestLedger : candidate.canonicalFamilyChooser ? familyTestLedger : candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease ? familyTestLedger : idv ? idvTestLedger : taxonomy ? taxonomyTestLedger : listingValidity ? validityTestLedger : mobileCatalogue ? mobileTestLedger : context.TABLETS_CANDIDATE_LEDGER_SHA;
+        const testLedger = (sqlPromotion || databaseParity || gateway) ? sqlTestLedger : candidate.canonicalFamilyChooser ? familyTestLedger : candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease ? familyTestLedger : idv ? idvTestLedger : taxonomy ? taxonomyTestLedger : listingValidity ? validityTestLedger : mobileCatalogue ? mobileTestLedger : context.TABLETS_CANDIDATE_LEDGER_SHA;
         if (environment === 'FairSwapProd' && !v3IdentityPrerequisite && ledgerStatementsSha256 !== (v3Production ? testV3Ledger : testLedger)) {
           throw new Error(candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH' : `REUSABLE_RELEASE_${label}_TEST_LEDGER_MISMATCH`);
         }
@@ -1528,8 +1562,8 @@ export async function releaseReusable({
         releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT,
         ...(environment === 'FairSwapProd' ? {testLedgerStatementsSha256: sqlTestLedger} : {})
       } : {}),
-      ...(databaseParity ? {
-        postflightScope: DATABASE_PARITY_SCOPE,
+      ...((databaseParity || gateway) ? {
+        postflightScope: databaseParity ? DATABASE_PARITY_SCOPE : candidate.id,
         releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT,
         ...(environment === 'FairSwapProd' ? {testLedgerStatementsSha256: sqlTestLedger} : {})
       } : {}),

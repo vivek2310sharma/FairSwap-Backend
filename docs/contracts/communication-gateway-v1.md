@@ -1,0 +1,74 @@
+# FairSwap Communication Gateway V1
+
+The worker sends marketplace and account-security outbox mail. Supabase Auth uses its existing Resend sender and templates. Unset or `legacy` mode preserves transactional Resend before the first activation. Active mode routes Mailtrap, Brevo, then Loops by database priority. The worker derives its environment from the canonical Supabase project URL. The database validates all provider rows against that environment and requires an enabled, configured provider with positive applicable budgets before recording first activation. A rejected activation leaves legacy delivery available. The current worker rejects legacy mode after successful activation. Use `paused` to stop transactional dispatch while retaining the queues.
+
+## Budgets
+
+| Provider | Account plan | FairSwapProd maximum | FairSwapTest maximum |
+| --- | --- | --- | --- |
+| Mailtrap | 150/day and 4,000/billing month | 120/day and 3,300/month | 20/day and 500/month |
+| Brevo | 300/day | 240/day | 40/day |
+| Loops | 4,000/rolling 30 days | 3,300/rolling 30 days | 500/rolling 30 days |
+
+Local days and months are UTC. A second rolling 24-hour check for Mailtrap and Brevo, and a rolling 31-day check for Mailtrap, prevent bursts spanning different provider billing boundaries. Recovery occurs automatically when both applicable windows have capacity. Loops uses a true 720-hour window. The worker also caps reservations at four requests per second per provider per environment. Quota settings are bounded by fixed environment ceilings in SQL. Usage from other provider workflows still consumes account capacity and can affect availability. FairSwap performs no cross-project budget borrowing.
+
+- Mailtrap live sending requires a verified, compliance-approved domain. Free sending covers one domain. The documented token rate is 150 requests per 10 seconds. [Pricing](https://mailtrap.io/pricing/) · [Mailtrap Email API](https://mailtrap.io/email-api/) · [Billing](https://docs.mailtrap.io/account-and-organization/billing/faqs)
+- Brevo requires a verified sender and transactional activation. The free daily allocation does not roll over. Brevo can retain up to 1,000 extra transactional messages in its retry queue and can discard queued messages after 72 hours. Any 2xx send response owns the delivery on Brevo's side. Brevo documents a separate limit for the send endpoint. [Free plan](https://help.brevo.com/hc/en-us/articles/208580669-FAQs-What-are-the-limits-of-the-Free-plan) · [Queue behavior](https://help.brevo.com/hc/en-us/articles/360021917460-Why-are-emails-added-to-a-queue) · [Send API](https://developers.brevo.com/reference/send-transac-email) · [Rate limits](https://developers.brevo.com/docs/api-limits)
+- Loops' free plan covers its first 1,000 contacts and combines marketing and transactional sends over 30 days. The general API limit is 10 requests per second per team. Loops supplies no individual delivery ID on its successful send response. It enforces its own recipient restrictions and suppressions. Sending sets `addToAudience: false`. [Plan and transactional sending](https://loops.so/transactional-email) · [OpenAPI](https://app.loops.so/openapi.json) · [Rate limit](https://loops.so/resources/migrate-mailchimp-to-loops)
+
+## Dispatch and delivery
+
+Existing outbox claim RPCs retain their leases, retry limits, and dead-letter behavior. A batch sends the security jobs first. A provider row lock serializes selection and reservation for the database. A reservation creates an attempt before sending. Known request-throttle responses (HTTP 429) release the send quota, retain request-rate evidence, and impose a provider cooldown. Exhaustion defers the job by 60 seconds and releases its claim attempt. HTTP 401 and a Loops HTTP 404 are confirmed provider-level rejections. They suspend that provider, release the reservation and permit safe failover. HTTP 403 suspends the provider and stops the affected job for review. Later jobs can use other eligible providers or defer when none are available. An administrator can re-enable a provider after resolving the cause. Other definitive request failures stop dispatch for the affected job. Unknown responses or transport failures remain ambiguous. An accepted, unresolved, or terminal delivery attempt prevents dispatch through another provider.
+
+A transport failure, unclear response, or crash after reservation requires positive acceptance evidence. An authenticated callback correlated by the attempt tag or provider message ID can resolve it. A stale `submitting` attempt appears as `ambiguous` after ten minutes even if the existing outbox recovery path reached its retry ceiling. An authorized operator can review unresolved attempts, including pre-cutover jobs that might have already been sent through Resend. Absence of a callback or a provider record is insufficient to retry. Loops records provider acceptance with delivery confirmation unknown. No public callback route is registered for Loops.
+
+Delivery callback paths use environment-specific credentials. Mailtrap uses Basic authentication and the configured endpoint can receive JSON batches or JSON Lines. Brevo sends the configured custom secret header. Each provider callback is off by default. An explicit per-environment isolation attestation and its callback credential are both required. Callbacks also require the matching FairSwap environment marker from the provider payload. Mailtrap events must be transactional. Only attempts from the local database may be updated. Suppression uses a SHA-256 digest of the normalized recipient address obtained from Auth, recorded before send. Callback-supplied email addresses and payloads are discarded. Monotonic status updates deduplicate repeats and prevent late events from erasing a bounce or complaint. Both queues check the local suppression list, including security jobs. Account owners must use provider scoping or event filters that keep Production payloads out of Test. If the shared provider account cannot isolate callbacks, leave that callback unconfigured and treat individual delivery as unknown. [Mailtrap webhook formats](https://github.com/mailtrap/mailtrap-docs/blob/main/documentation/email-api-smtp/webhooks.md) · [Brevo callback authentication](https://developers.brevo.com/docs/secured-webhooks) · [Brevo events](https://developers.brevo.com/docs/transactional-webhooks)
+
+## Admin RPCs
+
+Call `staff_email_gateway` in the signed-in environment with administrator role and AAL2. All optional arguments default to null except `page_size` (50, maximum 100). All timestamps are UTC instants.
+
+| `action` | Arguments | Result |
+| --- | --- | --- |
+| `providers` | | Provider settings, local reservation counts, cooldown, quota-based availability, and the latest provider-reported account snapshot if available. Availability is independent of Edge secret presence and Loops template eligibility. |
+| `configure` | `provider`, `enabled`, `priority`, `daily_budget`, `period_budget` | Updated provider settings and a staff audit event. Zero disables the applicable quota. Resend is monitoring-only. |
+| `jobs` | `queue` (`listing` or `security`), optional `job`, `before_at`, `page_size` | Redacted job summaries with pending, accepted, delivered, failed, bounced, complained, or ambiguous status. Accepted means the provider took responsibility. Delivery is unknown pending authenticated evidence. |
+| `attempts` | `queue`, `job`, optional `before_at`, `page_size` | Attempt ID, provider ID, status, HTTP status, creation and last-state-change timestamps. |
+| `retry` | `queue`, `job` | True for an eligible confirmed rejection and an audit event. After the request or template issue is corrected, HTTP 404, 413, or 422 can be retried if there is no suppression or possibly accepted attempt. |
+| `audit` | Optional `before_at`, `page_size` | Gateway changes from the existing staff audit log. |
+
+Admin receives no recipient hashes, recipient addresses, templates, message bodies, or credentials. The service-role-only `email_gateway_aggregate` exports provider/environment labels and local quota counts. A future trusted Admin backend can combine each project's export under its own authorization, keeping Production credentials outside FairSwapTest.
+
+`usage_source=local_reservations` is a conservative estimate. `account_usage_at` marks the last successful provider-reported observation. Resend daily/monthly and Mailtrap billing-period totals come from the usage APIs when the relevant server credential has scope. Brevo's plan credits are returned as reported and are not a verified remaining daily balance. Loops has no billing balance in this contract. Snapshots are observational and may include other account activity. [Mailtrap billing tool](https://github.com/mailtrap/mailtrap-mcp#get-billing-usage) · [Brevo Get account details](https://developers.brevo.com/reference/get-account) · [Resend Usage API](https://resend.com/changelog/account-usage-api)
+
+## Release prerequisites and recovery
+
+1. Use independent Test and Production histories and the existing protected release process. Apply the current account-security email outbox forward migration if it is missing. Apply `20261130130000_communication_gateway_v1.sql` in the isolated target history. Select `communication-gateway-v1` with `target=test` in the existing protected reusable SQL release. Verified Test ledger and postflight evidence gate automatic Production SQL promotion. The candidate installs schema only. Release the worker separately in FairSwapTest first. Keep the worker in legacy mode until the release is ready for activation. Set Test’s recipient allowlist before releasing the worker, including in legacy mode. Missing or invalid configuration stops Test claims. Jobs for addresses outside the list are closed without sending.
+2. Verify sender DNS and account activation for `FairSwap <notifications@notify.fairswap.in>`. Verify the provider plan, reset times, account usage outside this gateway, and Test credential and callback isolation. Keep keys stored separately per project. Active mode requires the project’s canonical HTTPS Supabase URL. Leave both callback isolation flags unset unless provider-side filtering has been demonstrated independently for that environment. Leave Supabase Auth sender settings as they are.
+3. The migration uses Test allocations. In FairSwapProd only, after validating the project identity and before activation, set all four provider rows to `environment='production'` and set Mailtrap daily/period to 120/3300, Brevo daily/period to 240/0, and Loops daily/period to 0/3300 in one operator-controlled transaction. Keep Resend at 0/0 and Loops disabled.
+4. Configure the server environment described below. Before activation, pause dispatch and let legacy in-flight invocations settle. Resolve existing Resend attempts from authoritative evidence when available. Start the new worker in active mode only after draining. Previously claimed jobs without definitive disposition are held for review on first gateway claim rather than sent through a second provider.
+5. Keep automated CI gates and verify Test migration, grants, queue processing, and callback isolation before continuing to Production. Repeat in Production. Production postflight should verify source, migration and function receipts, the expected environment budgets and activation marker, provider usage timestamps where configured, absence of cross-environment callback data, and continuity of security and Auth mail.
+6. After activation, use `paused` to stop sends or adjust enabled providers through the AAL2 RPC to recover. Keep additive history, in-flight attempts, and suppressions. Roll forward with an active-capable worker. Deploying a worker version from before the gateway activation guard can send through Resend and is unsafe after activation.
+
+| Edge environment variable | Purpose |
+| --- | --- |
+| `EMAIL_GATEWAY_TEST_RECIPIENTS` | FairSwapTest only. Comma-separated exact email addresses. Required for live Test sends through both legacy and active paths. |
+| `EMAIL_GATEWAY_MODE` | `legacy` or unset before activation, `active` after cutover, `paused` for a transaction-mail stop. |
+| `MAILTRAP_API_TOKEN`, `BREVO_API_KEY`, `LOOPS_API_KEY` | Existing send credentials, scoped per environment where supported. Unconfigured providers are ineligible. |
+| `EMAIL_GATEWAY_VERIFIED_LOOPS_TEMPLATES` | Published event-to-ID JSON after template verification. Absent until all four IDs and variables are verified. |
+| `EMAIL_WEBHOOK_MAILTRAP_ISOLATION_VERIFIED`, `EMAIL_WEBHOOK_BREVO_ISOLATION_VERIFIED` | Opt in per provider only after establishing provider-side event isolation. Both default off. |
+| `EMAIL_WEBHOOK_MAILTRAP_BASIC` | Base64 of the environment-specific Mailtrap webhook username and password pair, without the `Basic ` prefix. |
+| `EMAIL_WEBHOOK_BREVO_SECRET` | Value of the environment-specific `x-email-gateway-webhook-secret` header. |
+| `MAILTRAP_USAGE_API_TOKEN`, `RESEND_USAGE_API_KEY` | Optional dedicated server-only reporting credentials. Resend's endpoint requires full-access scope. |
+| `EMAIL_WORKER_SECRET`, `RESEND_API_KEY`, `EMAIL_FROM`, `SITE_URL` | Existing worker and legacy configuration. |
+
+## Loops provisioning
+
+Run `node scripts/provision-loops-transactional.ts --dry-run` from Backend with Node 24. The local plan derives branded LMX and the subject from the canonical four-event renderer. The compiler uses native Loops image, heading, paragraph, and CTA elements. Keep the send provider disabled until sender, link rendering, published content, and case-sensitive variables are verified.
+
+In a separately authorized operator session, `--apply` creates or refreshes drafts and `--apply --publish` explicitly publishes eligible drafts. The utility looks up stable names across all pages, refuses duplicate matches, serializes local runs, and checks existing published templates before returning their IDs. Use one operator/run across the shared account. After a crash or timeout, confirm prior create completion before rerunning. A previously published template with differing content requires review and is left intact. [Content API](https://app.loops.so/openapi.json) · [LMX documentation](https://loops.so/agents/lmx)
+
+## Local verification entry points
+
+- `corepack pnpm test:unit` and existing explicit unit report verification.
+- `node tests/email-gateway-pg17/run-disposable.mjs SOCKET_DIRECTORY PORT` on a fresh native PostgreSQL 17 cluster with a Unix socket and no TCP listener. The suite applies the original listing and account-security outbox migrations over minimal upstream fixtures. It uses the real claim RPCs and checks independent connections contending for one slot. The existing native PostgreSQL 17 Backend CI job invokes `tests/email-gateway-pg17/run-native.sh`.

@@ -137,6 +137,15 @@ export const CANDIDATES = Object.freeze({
     postAdDatabaseParity: true, stage: 'catalogue', autoPromote: true,
     requiredLedgerVersions: Object.freeze(['20261118092010', '20261119114512', '20261123123000', '20261123190000', '20261129120000', '20261130100000']),
   }),
+  'communication-gateway-v1': Object.freeze({
+    id: 'communication-gateway-v1', version: '20261130130000',
+    filename: '20261130130000_communication_gateway_v1.sql',
+    path: 'supabase/forward-migrations/communication-gateway-v1/20261130130000_communication_gateway_v1.sql',
+    sha256: '346d33558e61942d8ee19ea7cb4745dd1663a71e0523deceb9abf1ed82c6f082',
+    description: 'Install inactive Communication Gateway V1 schema; no Edge deploy or activation',
+    communicationGateway: true, autoPromote: true,
+    requiredLedgerVersions: Object.freeze(['20261122213000']),
+  }),
   'account-security-email-v2': Object.freeze({
     id: 'account-security-email-v2',
     version: '20261122213000',
@@ -663,6 +672,10 @@ export function planDispatch({candidateId, target = 'test', inputs = {}, context
   }
   if (candidate.postAdFamilyPhotoParity) {
     need(target === 'test', 'POST_AD_FAMILY_PHOTO_PARITY_TEST_ONLY');
+    return {candidate, target, priorRuns: [], webStagingSha: null, webProductionSha: null};
+  }
+  if (candidate.communicationGateway) {
+    need(target === 'test', 'COMMUNICATION_GATEWAY_REQUIRES_TEST_DISPATCH');
     return {candidate, target, priorRuns: [], webStagingSha: null, webProductionSha: null};
   }
   if (candidate.postAdDatabaseParity) {
