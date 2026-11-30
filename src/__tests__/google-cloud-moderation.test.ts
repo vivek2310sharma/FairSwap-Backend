@@ -533,7 +533,7 @@ describe("FairSwap Google Cloud Moderation V1 - Scoped Automated Tests", () => {
       }
     });
 
-    it("never auto-approves if Azure succeeds but Google Cloud flags content", async () => {
+    it.each(["FLAG", "REJECT"])("routes a Google %s verdict to review when Azure approves", async (verdict) => {
       const mockSupabase = createMockSupabase();
       const options: ModerationJobOptions = {
         mode: "dual_cloud",
@@ -559,8 +559,8 @@ describe("FairSwap Google Cloud Moderation V1 - Scoped Automated Tests", () => {
             new Response(
               JSON.stringify({
                 ...createCleanScanResponse(mockJob),
-                verdict: "FLAG",
-                flags: [{ check: "check_ocr_qr", field: "qr", code: "PHISHING_URL", severity: "critical" }],
+                verdict,
+                flags: [],
               }),
               { status: 200 }
             )
@@ -576,7 +576,7 @@ describe("FairSwap Google Cloud Moderation V1 - Scoped Automated Tests", () => {
         const receipts = mockSupabase._rpcCalls["register_moderation_scan_receipt"];
         expect(receipts).toHaveLength(2);
         expect(receipts[0].p_verdict).toBe("APPROVE"); // Azure was clean
-        expect(receipts[1].p_verdict).toBe("FLAG"); // Google flagged
+        expect(receipts[1].p_verdict).toBe(verdict);
 
         const finalizer = mockSupabase._rpcCalls["impl_finalize_moderation_result"][0];
         expect(finalizer.p_outcome).toBe("needs_review");

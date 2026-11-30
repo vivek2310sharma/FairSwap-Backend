@@ -38,6 +38,11 @@ import {
 import {verifyV3ProductionEvidence, v3ProductionState} from './v3-production-evidence.mjs';
 import {IDV_PROD_CANDIDATE, IDV_PROD_SCOPE, runIdvProdPreflight, runIdvProdPostflight} from './idv-digilocker-production-release.mjs';
 
+import {
+  MODERATION_WORKER, MODERATION_ENTRY, MODERATION_IMPORT_MAP,
+  MODERATION_WORKER_CANDIDATE, moderationBundleSha
+} from './reusable-candidates.mjs';
+
 const productionBatch = Symbol('V3 Production batch');
 
 export async function releaseV3ProductionBatch(options = {}) {
@@ -1020,6 +1025,181 @@ export function assertRemainingCategoriesLedger(environment, candidate, ledger) 
   throw new Error('REMAINING_CATEGORIES_UNEXPECTED_LEDGER_TAIL');
 }
 
+const moderationWorkflow = 'vivek2310sharma/FairSwap-Backend/.github/workflows/reusable-supabase-release.yml@refs/heads/main';
+const previousModerationBundle = 'a1007e9d6c9286cbcf7d9caa75e9fdaa62e3273e3414df4d2b7016e5583cffdd';
+
+export function verifyModerationTestReceipt(receipt, context) {
+  const {sha256} = verifyCandidateSha(MODERATION_WORKER_CANDIDATE, root);
+  if (receipt?.environment !== 'FairSwapTest' || receipt.projectRef !== REFS.FairSwapTest ||
+      receipt.candidateId !== MODERATION_WORKER_CANDIDATE || receipt.worker !== MODERATION_WORKER ||
+      receipt.status !== 'EDGE_BUNDLE_VERIFIED' || receipt.verifyJwt !== false ||
+      receipt.cloudFlagsDisabled !== true || receipt.runtimeUnauthorized !== true || receipt.bundleSha256 !== sha256 ||
+      context.EXPECTED_SHA !== sha256 || !/^[0-9a-f]{40}$/.test(context.GITHUB_SHA ?? '') ||
+      !/^[1-9]\d*$/.test(context.GITHUB_RUN_ID ?? '') ||
+      !/^[1-9]\d*$/.test(context.GITHUB_RUN_ATTEMPT ?? '') ||
+      receipt.reviewedCommit !== context.GITHUB_SHA || receipt.releaseWorkflowRun !== context.GITHUB_RUN_ID ||
+      receipt.releaseWorkflowAttempt !== context.GITHUB_RUN_ATTEMPT ||
+      !Number.isSafeInteger(receipt.version) || receipt.version < 1) {
+    throw new Error('MODERATION_WORKER_TEST_RECEIPT_INVALID');
+  }
+  return sha256;
+}
+
+async function releaseModerationWorker({environment, context, runner, fetcher, receiptDir}) {
+  const {files, sha256} = verifyCandidateSha(MODERATION_WORKER_CANDIDATE, root);
+  if (context.GITHUB_ACTIONS !== 'true' || context.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
+      context.GITHUB_WORKFLOW_REF !== moderationWorkflow || context.GITHUB_REF !== 'refs/heads/main' ||
+      context.GITHUB_REPOSITORY !== 'vivek2310sharma/FairSwap-Backend' ||
+      context.GITHUB_ACTOR !== 'vivek2310sharma' || context.GITHUB_TRIGGERING_ACTOR !== 'vivek2310sharma' ||
+      context.GITHUB_SHA !== context.APPROVED_SHA || !/^[0-9a-f]{40}$/.test(context.GITHUB_SHA ?? '') ||
+      !/^[1-9]\d*$/.test(context.GITHUB_RUN_ID ?? '') || !/^[1-9]\d*$/.test(context.GITHUB_RUN_ATTEMPT ?? '') ||
+      context.TARGET !== 'test' || context.EXPECTED_SHA !== sha256 ||
+      (environment === 'FairSwapProd' && context.MODERATION_TEST_BUNDLE_SHA !== sha256)) {
+    throw new Error('MODERATION_WORKER_RELEASE_CONTEXT_INVALID');
+  }
+
+  const projectRef = REFS[environment];
+  const {SUPABASE_ACCESS_TOKEN: token, CHAT_DATABASE_PASSWORD: password,
+    CHAT_DB_SSL_ROOT_CERT_PEM: ca, CHAT_DB_POOLER_HOST: pooler} = context;
+  if (!token || !password || !ca || !/^aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(pooler ?? '')) {
+    throw new Error('MODERATION_WORKER_RELEASE_CONFIGURATION_INVALID');
+  }
+
+  const api = `https://api.supabase.com/v1/projects/${projectRef}/functions`;
+  const request = async (path, {method = 'GET', accept = 'application/json', body} = {}) => {
+    const response = await fetcher(api + path, {
+      method, body, redirect: 'error', signal: AbortSignal.timeout(90_000),
+      headers: {Authorization: `Bearer ${token}`, Accept: accept},
+    });
+    if (!response.ok) throw new Error(`MODERATION_WORKER_MANAGEMENT_${method}_${response.status}`);
+    return response;
+  };
+
+  const readMetadata = async () => {
+    const metadata = await (await request('/' + MODERATION_WORKER)).json();
+    if (metadata.slug !== MODERATION_WORKER || metadata.status !== 'ACTIVE' ||
+        metadata.verify_jwt !== false || metadata.import_map !== true ||
+        !Number.isSafeInteger(metadata.version) || metadata.version < 1 ||
+        !SHA256.test(metadata.ezbr_sha256 ?? '') ||
+        typeof metadata.entrypoint_path !== 'string' || typeof metadata.import_map_path !== 'string' ||
+        !(metadata.entrypoint_path === MODERATION_ENTRY || metadata.entrypoint_path.endsWith('/' + MODERATION_ENTRY)) ||
+        metadata.import_map_path !== metadata.entrypoint_path.slice(0, -MODERATION_ENTRY.length) + MODERATION_IMPORT_MAP) {
+      throw new Error('MODERATION_WORKER_METADATA_INVALID');
+    }
+    return metadata;
+  };
+
+  const readBundle = async metadata => {
+    const prefix = metadata.entrypoint_path.slice(0, -MODERATION_ENTRY.length);
+    const response = await request('/' + MODERATION_WORKER + '/body', {accept: 'multipart/form-data'});
+    const form = await response.formData();
+    const sources = new Map();
+    for (const [field, part] of form) {
+      if (field === 'metadata' && typeof part === 'string') continue;
+      const path = part.name?.startsWith(prefix) ? part.name.slice(prefix.length) : part.name;
+      if (!files.has(path) || sources.has(path)) throw new Error('MODERATION_WORKER_BUNDLE_FILES_INVALID');
+      sources.set(path, Buffer.from(await part.arrayBuffer()));
+    }
+    const afterRead = await readMetadata();
+    if (sources.size !== files.size || afterRead.version !== metadata.version ||
+        afterRead.ezbr_sha256 !== metadata.ezbr_sha256) {
+      throw new Error('MODERATION_WORKER_BUNDLE_READ_INVALID');
+    }
+    return moderationBundleSha(sources);
+  };
+
+  const tempDir = mkdtempSync(join(tmpdir(), 'fs-moderation-release-'));
+  try {
+    const cert = join(tempDir, 'ca.pem');
+    writeFileSync(cert, validateRootCertificate(ca), {flag: 'wx', mode: 0o600});
+    const dbUrl = `postgresql://postgres.${projectRef}@${pooler}:5432/postgres?sslmode=verify-full&sslrootcert=${encodeURIComponent(cert)}&connect_timeout=10`;
+    const checkCloudFlags = () => {
+      const output = psqlQuery(`BEGIN READ ONLY;
+        SET LOCAL statement_timeout = '15s';
+        SELECT current_database() = 'postgres' AND current_user = 'postgres' AND
+          count(*) = 2 AND bool_and(setting_value IS NOT DISTINCT FROM 'false')
+        FROM public.app_system_settings
+        WHERE setting_key IN ('moderation_azure_enabled', 'moderation_google_cloud_enabled');
+        ROLLBACK;`, dbUrl, {PATH: process.env.PATH, PGPASSWORD: password}, runner, 'moderation_cloud_flags');
+      if (output.trim() !== 't') throw new Error('MODERATION_WORKER_CLOUD_FLAGS_NOT_DISABLED');
+    };
+
+    checkCloudFlags();
+    let metadata = await readMetadata();
+    const before = metadata.version;
+    if (await readBundle(metadata) !== sha256) {
+      if (metadata.ezbr_sha256 !== previousModerationBundle) throw new Error('MODERATION_WORKER_UNREVIEWED_HOSTED_BUNDLE');
+      const form = new FormData();
+      form.append('metadata', JSON.stringify({
+        name: MODERATION_WORKER, verify_jwt: false,
+        entrypoint_path: MODERATION_ENTRY, import_map_path: MODERATION_IMPORT_MAP,
+      }));
+      for (const [path, bytes] of files) form.append('file', new Blob([bytes]), path);
+      const deployed = await request('/deploy?slug=' + MODERATION_WORKER, {method: 'POST', body: form});
+      await deployed.body?.cancel();
+      metadata = await readMetadata();
+      if (metadata.version <= before || await readBundle(metadata) !== sha256) {
+        throw new Error('MODERATION_WORKER_POSTFLIGHT_BUNDLE_MISMATCH');
+      }
+    }
+    // Exercise only the worker's early missing-secret rejection. No credentials,
+    // job payload, or provider call may be sent by this postflight.
+    try {
+      const probe = await fetcher(`https://${projectRef}.supabase.co/functions/v1/${MODERATION_WORKER}`, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+        headers: {Accept: 'application/json'},
+      });
+      if (probe.status !== 401 || !/^application\/json(?:\s*;|$)/i.test(probe.headers.get('content-type') ?? '')) {
+        await probe.body?.cancel();
+        throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_INVALID');
+      }
+      const reader = probe.body?.getReader();
+      if (!reader) throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_INVALID');
+      const chunks = [];
+      let size = 0;
+      try {
+        for (;;) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > 256) throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_INVALID');
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        await reader.cancel();
+      }
+      const denied = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (denied?.error !== 'Unauthorized' || Object.keys(denied).length !== 1) {
+        throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_INVALID');
+      }
+    } catch {
+      throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_FAILED');
+    }
+    const afterProbe = await readMetadata();
+    if (afterProbe.version !== metadata.version || afterProbe.ezbr_sha256 !== metadata.ezbr_sha256) {
+      throw new Error('MODERATION_WORKER_RUNTIME_VERSION_CHANGED');
+    }
+    checkCloudFlags();
+
+    const receipt = {
+      environment, projectRef, candidateId: MODERATION_WORKER_CANDIDATE, worker: MODERATION_WORKER,
+      status: 'EDGE_BUNDLE_VERIFIED', bundleSha256: sha256, version: metadata.version,
+      previousVersion: before, verifyJwt: false, cloudFlagsDisabled: true, runtimeUnauthorized: true,
+      reviewedCommit: context.GITHUB_SHA, releaseWorkflowRun: context.GITHUB_RUN_ID,
+      releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT,
+    };
+    const filename = `${receipt.candidateId}-${environment.toLowerCase()}.json`;
+    const bytes = JSON.stringify(receipt, null, 2) + '\n';
+    mkdirSync(receiptDir, {recursive: true, mode: 0o700});
+    writeFileSync(join(receiptDir, filename), bytes, {mode: 0o600});
+    writeFileSync(join(receiptDir, `SHA256SUMS_${environment.toLowerCase()}`),
+      `${sha(bytes)}  ${filename}\n`, {mode: 0o600});
+    return receipt;
+  } finally {
+    rmSync(tempDir, {recursive: true, force: true});
+  }
+}
+
 export async function releaseReusable({
   environment,
   candidateId,
@@ -1033,6 +1213,7 @@ export async function releaseReusable({
     throw new Error(`REUSABLE_RELEASE_INVALID_ENVIRONMENT: ${environment}`);
   }
   const candidate = getCandidate(candidateId);
+  if (candidate.edgeWorker) return releaseModerationWorker({environment, context, runner, fetcher, receiptDir});
   if (candidate.v3Batch) return releaseV3GoodsBatch({environment, candidateId, context, runner, fetcher, receiptDir});
   if (candidate.v3Operation) return releaseV3Leaf({environment, candidateId, context, runner, fetcher, receiptDir});
   // Test-only candidates can never reach Production, whatever the workflow inputs or job conditions.

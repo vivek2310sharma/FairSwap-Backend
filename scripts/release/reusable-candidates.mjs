@@ -3,6 +3,26 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 
+export const MODERATION_WORKER_CANDIDATE = 'listing-moderation-worker-v1';
+export const MODERATION_WORKER = 'process-listing-moderation';
+export const MODERATION_ENTRY = `supabase/functions/${MODERATION_WORKER}/index.ts`;
+export const MODERATION_IMPORT_MAP = `supabase/functions/${MODERATION_WORKER}/deno.json`;
+export const MODERATION_FILES = Object.freeze([
+  MODERATION_ENTRY, MODERATION_IMPORT_MAP,
+  ...['azure-moderation-worker', 'listing-moderation-worker', 'moderation-mode-selector',
+    'openai-moderation-adapter', 'supabase-keys'].map(name => `supabase/functions/_shared/${name}.ts`),
+  ...['checker', 'contract', 'rules', 'india/checker', 'india/contract', 'india/rules']
+    .map(name => `src/lib/moderation/${name}.ts`),
+].sort());
+
+export function moderationBundleSha(files) {
+  const manifest = MODERATION_FILES.map(path => {
+    const digest = createHash('sha256').update(files.get(path)).digest('hex');
+    return `${digest}  ${path}\n`;
+  }).join('');
+  return createHash('sha256').update(manifest).digest('hex');
+}
+
 export const MOBILE_CATALOGUE_CANDIDATE = 'mobile-catalogue-india-v1';
 
 export const LISTING_VALIDITY_CANDIDATE = 'listing-validity-365';
@@ -95,6 +115,11 @@ export const CANDIDATES = Object.freeze({
     description: 'Launch remaining 12 categories: 10 disabled contracts, Dogs and Other Pets free rehoming, and reviewed publication path',
     remainingCategoriesLaunch: true, stage: 'catalogue', autoPromote: false,
     requiredLedgerVersions: Object.freeze(['20261118092010', '20261119114512', '20261123123000']),
+  }),
+  [MODERATION_WORKER_CANDIDATE]: Object.freeze({
+    id: MODERATION_WORKER_CANDIDATE,
+    edgeWorker: true,
+    autoPromote: true,
   }),
   'backend-cleanup-v1': Object.freeze({
     id: 'backend-cleanup-v1', version: '20261130100000',
@@ -584,6 +609,10 @@ export function getCandidate(candidateId) {
 
 export function verifyCandidateSha(candidateId, repoRoot = process.cwd()) {
   const candidate = getCandidate(candidateId);
+  if (candidate.edgeWorker) {
+    const files = new Map(MODERATION_FILES.map(path => [path, readFileSync(resolve(repoRoot, path))]));
+    return {candidate, files, sha256: moderationBundleSha(files)};
+  }
   const fullPath = resolve(repoRoot, candidate.path);
   const content = readFileSync(fullPath);
   const digest = createHash('sha256').update(content).digest('hex');
@@ -606,6 +635,10 @@ function need(ok, code) {
 export function planDispatch({candidateId, target = 'test', inputs = {}, context = {}}) {
   const candidate = getCandidate(candidateId);
   need(target === 'test' || target === 'production' || target === 'adopt', 'INVALID_TARGET');
+  if (candidate.edgeWorker) {
+    need(target === 'test', 'EDGE_WORKER_REQUIRES_TEST_DISPATCH');
+    return {candidate, target, priorRuns: [], webStagingSha: null, webProductionSha: null};
+  }
   if (candidate.verifiedSqlPromotion) {
     need(target === 'test', 'SQL_PROMOTION_REQUIRES_TEST_DISPATCH');
     return {candidate, target, priorRuns: [], webStagingSha: null, webProductionSha: null};
