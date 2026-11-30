@@ -9,12 +9,6 @@ on:
         default: 'accessories-v1-foundation'
         type: choice
         options:
-          # FairSwapTest only: testOnly, never promoted; Production is refused by the registry, the runner and the production job.
-          - idv-digilocker-required-gate
-          # FairSwapTest only (gate stays ON): testOnly, never promoted; Production is refused by the registry, the runner and the production job.
-          - idv-digilocker-aadhaar-acr
-          # FairSwapTest only: fixed ACR request, signed DigiLocker ID; no signed response ACR required.
-          - idv-digilocker-acr-request-only
           - accessories-v1-foundation
           - accessories-v1-activation
           - tablets-v1-foundation
@@ -23,14 +17,7 @@ on:
           - wearables-v11-catalogue
           - wearables-v1-foundation
           - wearables-v1-activation
-          # Unified Publishing V3: disabled-schema preparation in Test only.
-          - ordinary-goods-v3
-          - bounded-goods-v3
-          - pedal-and-parts-v3
-          - property-intake-v3
-          - regulated-vehicle-drafts-v3
-          - specialist-vehicle-draft-binding-v3
-          - v3-require-active-seller-identity
+          # Retain batch recovery operations; installed individual migrations are retired from the menu.
           - v3-test-remaining-batch
           - v3-production-disabled-batch
           - v3-books-activate

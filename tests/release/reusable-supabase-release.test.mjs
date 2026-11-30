@@ -177,6 +177,85 @@ test('moderation worker promotes only verified source, authentication and flags 
   assert.equal(uploads, 2);
 });
 
+test('moderation worker multipart download handles metadata filename, file:// prefix, LF endings and quoted boundary', async t => {
+  const candidateId = MODERATION_WORKER_CANDIDATE;
+  const {files, sha256} = verifyCandidateSha(candidateId);
+  const validRootPem = rootCertificates.find(p => {
+    const c = new X509Certificate(p);
+    return c.ca && Date.parse(c.validFrom) <= Date.now() && Date.parse(c.validTo) > Date.now();
+  });
+  const context = {
+    GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main',
+    GITHUB_WORKFLOW_REF: 'vivek2310sharma/FairSwap-Backend/.github/workflows/reusable-supabase-release.yml@refs/heads/main',
+    GITHUB_REPOSITORY: 'vivek2310sharma/FairSwap-Backend', GITHUB_ACTOR: 'vivek2310sharma',
+    GITHUB_TRIGGERING_ACTOR: 'vivek2310sharma', GITHUB_SHA: 'a'.repeat(40), APPROVED_SHA: 'a'.repeat(40),
+    GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1', EXPECTED_SHA: sha256, TARGET: 'test',
+    SUPABASE_ACCESS_TOKEN: 'test-management-token', CHAT_DATABASE_PASSWORD: 'test-db-password',
+    CHAT_DB_SSL_ROOT_CERT_PEM: validRootPem, CHAT_DB_POOLER_HOST: 'aws-0-test.pooler.supabase.com',
+  };
+  const receiptDir = mkdtempSync(join(tmpdir(), 'fs-worker-multipart-'));
+  t.after(() => rmSync(receiptDir, {recursive: true, force: true}));
+
+  const boundary = 'sb-boundary-12345';
+  const entryPrefix = 'file:///tmp/user_fn_fixture/source/';
+  const partPrefix = '/tmp/user_fn_fixture/source/';
+  let usePathHeader = false;
+  let omitClosing = false;
+  const buildBody = (extraPart = null) => {
+    const chunks = [
+      Buffer.from(`--${boundary}\nContent-Disposition: form-data; name="metadata"; filename="metadata.json"\nContent-Type: application/json\n\n{"deno2_entrypoint_path":"${entryPrefix}${MODERATION_ENTRY}"}\n`),
+    ];
+    for (const [path, bytes] of files) {
+      const filename = usePathHeader ? path.split('/').at(-1) : partPrefix + path;
+      const pathHeader = usePathHeader ? 'Supabase-Path: ' + partPrefix + path + '\n' : '';
+      chunks.push(Buffer.from(`--${boundary}\nContent-Disposition: form-data; name="file"; filename="${filename}"\n${pathHeader}Content-Type: application/octet-stream\n\n`));
+      chunks.push(bytes);
+      chunks.push(Buffer.from('\n'));
+    }
+    if (extraPart) chunks.push(Buffer.from(extraPart));
+    if (!omitClosing) chunks.push(Buffer.from(`--${boundary}--\n`));
+    return Buffer.concat(chunks);
+  };
+
+  let extra = null;
+  const fetcher = async url => {
+    if (url === `https://${REFS.FairSwapTest}.supabase.co/functions/v1/${MODERATION_WORKER}`) {
+      return Response.json({error: 'Unauthorized'}, {status: 401});
+    }
+    const urlPath = new URL(url).pathname;
+    if (urlPath.endsWith('/body')) {
+      return new Response(buildBody(extra), {
+        status: 200,
+        headers: {'Content-Type': `multipart/form-data; boundary="${boundary}"`},
+      });
+    }
+    return Response.json({
+      slug: MODERATION_WORKER, status: 'ACTIVE', version: 51, verify_jwt: false, import_map: true,
+      entrypoint_path: entryPrefix + MODERATION_ENTRY, import_map_path: entryPrefix + MODERATION_IMPORT_MAP,
+      ezbr_sha256: 'a'.repeat(64),
+    });
+  };
+  const runner = () => 't\n';
+  const receipt = await releaseReusable({candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner});
+  assert.equal(receipt.bundleSha256, sha256);
+  usePathHeader = true;
+  assert.equal((await releaseReusable({candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner})).bundleSha256, sha256);
+
+  extra = `--${boundary}\nContent-Disposition: form-data; name="file"; filename="${partPrefix}unexpected.ts"\n\nbad\n`;
+  await assert.rejects(releaseReusable({candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner}), /MODERATION_WORKER_BUNDLE_FILES_INVALID/);
+  const [duplicatePath, duplicateBytes] = files.entries().next().value;
+  extra = '--' + boundary + '\nContent-Disposition: form-data; name="file"; filename="duplicate.ts"\nSupabase-Path: ' + partPrefix + duplicatePath + '\n\n' + duplicateBytes.toString('utf8') + '\n';
+  await assert.rejects(releaseReusable({candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner}), /MODERATION_WORKER_BUNDLE_FILES_INVALID/);
+  extra = '--' + boundary + '\nContent-Disposition: form-data; name="metadata"\n\n{}\n';
+  await assert.rejects(releaseReusable({candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner}), /MODERATION_WORKER_BUNDLE_READ_INVALID/);
+  extra = null;
+  omitClosing = true;
+  await assert.rejects(releaseReusable({candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner}), /MODERATION_WORKER_BUNDLE_READ_INVALID/);
+  omitClosing = false;
+  extra = 'x'.repeat(8 * 1024 * 1024);
+  await assert.rejects(releaseReusable({candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner}), /MODERATION_WORKER_BUNDLE_READ_INVALID/);
+});
+
 test('Account Security Email V2 candidate pins its exact migration and Test-to-Production plan', () => {
   const candidate = getCandidate('account-security-email-v2');
   assert.equal(candidate.version, '20261122213000');
@@ -4596,11 +4675,11 @@ test('IDV required gate: exact Test-only registry entry, source-derived pins, an
 
   const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
   assert.doesNotMatch(yaml, /^ {10}- idv-digilocker-oidc-v2$/m);
-  assert.match(yaml, /^ {10}- idv-digilocker-required-gate$/m);
+  assert.doesNotMatch(yaml, /^ {10}- idv-digilocker-required-gate$/m);
   assert.ok(yaml.includes("inputs.candidate != 'v3-test-remaining-batch' && inputs.candidate != 'idv-digilocker-required-gate' &&"));
   assert.ok(yaml.includes("if: ${{ inputs.candidate == 'idv-digilocker-required-gate' }}"));
   assert.ok(yaml.includes('verifyIdvDigilockerRequiredTestReceipt'));
-  assert.equal((yaml.match(/idv-digilocker-required-gate/g) ?? []).length, 4);   // option, receipt step (2), production exclusion
+  assert.equal((yaml.match(/idv-digilocker-required-gate/g) ?? []).length, 3);   // receipt step (2), production exclusion
   assert.doesNotMatch(yaml, /identity_verification_required/i);
 });
 
@@ -4933,11 +5012,11 @@ test('IDV Aadhaar ACR: exact Test-only registry entry, source-derived pins, and 
   assert.doesNotMatch(text.split('\n').filter(line => !line.startsWith('--')).join('\n'), /app_system_settings|identity_verification_required/i);   // never touches the switch
 
   const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
-  assert.match(yaml, /- idv-digilocker-required-gate\n(?: {10}#[^\n]*\n)? {10}- idv-digilocker-aadhaar-acr\n/);
+  assert.doesNotMatch(yaml, /^ {10}- idv-digilocker-aadhaar-acr$/m);
   assert.ok(yaml.includes("inputs.candidate != 'idv-digilocker-required-gate' && inputs.candidate != 'idv-digilocker-aadhaar-acr' &&"));
   assert.ok(yaml.includes("if: ${{ inputs.candidate == 'idv-digilocker-aadhaar-acr' }}"));
   assert.ok(yaml.includes('verifyIdvDigilockerAcrTestReceipt'));
-  assert.equal((yaml.match(/idv-digilocker-aadhaar-acr/g) ?? []).length, 4);   // option, receipt step condition, receipt path, production exclusion
+  assert.equal((yaml.match(/idv-digilocker-aadhaar-acr/g) ?? []).length, 3);   // receipt step condition, receipt path, production exclusion
   assert.doesNotMatch(yaml, /identity_verification_required/i);
 });
 
@@ -5485,7 +5564,7 @@ test('IDV request-only ACR: signed identity remains mandatory, requested acr sta
   assert.match(sql, /oidc_v2_signed_aadhaar_acr/);
   assert.doesNotMatch(sql, /update public\.app_system_settings/i);
   const wf=readFileSync('.github/workflows/reusable-supabase-release.yml','utf8');
-  assert.match(wf, /- idv-digilocker-acr-request-only/);
+  assert.doesNotMatch(wf, /^ {10}- idv-digilocker-acr-request-only$/m);
   assert.match(wf, /inputs\.candidate != 'idv-digilocker-acr-request-only'/);
   assert.ok(Object.keys(IDV_DIGILOCKER_REQUEST_PREFLIGHT).includes('acr_bodies_exact'));
   assert.ok(IDV_DIGILOCKER_REQUEST_POSTFLIGHT.acr_bodies_exact.includes('oidc_v2_signed_id_requested_aadhaar'));
@@ -5750,11 +5829,11 @@ test('completed standalone releases are absent from the menu; recovery and activ
   const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
   const menu = yaml.slice(yaml.indexOf('      candidate:\n'), yaml.indexOf('      v3_batch:\n'));
   const options = [...menu.matchAll(/^ {10}- (.+)$/gm)].map(m => m[1]);
-  for (const id of ["moderation-analytics-v1","moderation-azure-v1","moderation-switching-v1","moderation-google-cloud-v1","mobile-catalogue-india-v1","listing-validity-365","taxonomy-v2-foundation","taxonomy-v2-catalogue","idv-digilocker-v1","idv-digilocker-oidc-v2","idv-digilocker-prod-parity","account-security-email-v2","canonical-family-chooser-v1","remaining-categories-launch-v1","v3-provider-neutral-activation"]) {
+  for (const id of ["moderation-analytics-v1","moderation-azure-v1","moderation-switching-v1","moderation-google-cloud-v1","mobile-catalogue-india-v1","listing-validity-365","taxonomy-v2-foundation","taxonomy-v2-catalogue","idv-digilocker-v1","idv-digilocker-oidc-v2","idv-digilocker-prod-parity","account-security-email-v2","canonical-family-chooser-v1","remaining-categories-launch-v1","v3-provider-neutral-activation","idv-digilocker-required-gate","idv-digilocker-aadhaar-acr","idv-digilocker-acr-request-only","ordinary-goods-v3","bounded-goods-v3","pedal-and-parts-v3","property-intake-v3","regulated-vehicle-drafts-v3","specialist-vehicle-draft-binding-v3","v3-require-active-seller-identity"]) {
     assert(!options.includes(id), id);
     assert.equal(getCandidate(id).id, id);
   }
-  for (const id of ['accessories-v1-foundation', 'idv-digilocker-required-gate', 'v3-goods-batch-activate', 'v3-goods-batch-deactivate']) assert(options.includes(id), id);
+  for (const id of ['accessories-v1-foundation', 'communication-gateway-v1', 'communication-gateway-worker-v1', 'v3-test-remaining-batch', 'v3-production-disabled-batch', 'v3-goods-batch-activate', 'v3-goods-batch-deactivate']) assert(options.includes(id), id);
   assert.equal(new Set(options).size, options.length);
 });
 
@@ -6339,9 +6418,14 @@ test('communication gateway worker promotes only verified source, prerequisites 
         form.append('metadata', JSON.stringify({deno2_entrypoint_path: prefix + EMAIL_WORKER_ENTRY}));
         for (const [path, bytes] of files) form.append('file', new Blob([bytes]), prefix + path);
       } else {
-        form.append('metadata', JSON.stringify({deno2_entrypoint_path: prefix + legacy.entry}));
-        for (const path of legacy.paths) form.append('file', new Blob(['legacy']), prefix + path);
-        if (unexpectedLegacyFile) form.append('file', new Blob(['extra']), prefix + '_shared/unexpected.ts');
+        // Match the CLI's dedicated Supabase-Path header for legacy layouts.
+        const boundary = 'email-legacy-fixture';
+        const chunks = [Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n${JSON.stringify({deno2_entrypoint_path: prefix + legacy.entry})}\r\n`)];
+        for (const path of [...legacy.paths, ...(unexpectedLegacyFile ? ['_shared/unexpected.ts'] : [])]) {
+          chunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${path.split('/').at(-1)}"\r\nSupabase-Path: ${prefix}${path}\r\n\r\nlegacy\r\n`));
+        }
+        chunks.push(Buffer.from(`--${boundary}--\r\n`));
+        return new Response(Buffer.concat(chunks), {headers: {'Content-Type': `multipart/form-data; boundary=${boundary}`}});
       }
       return new Response(form);
     }

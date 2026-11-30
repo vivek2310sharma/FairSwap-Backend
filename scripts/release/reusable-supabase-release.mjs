@@ -1197,17 +1197,107 @@ async function releaseEdgeWorker({candidateId, environment, context, runner, fet
     throw new Error(`${spec.prefix}_METADATA_INVALID`);
   };
 
+  const stripPrefix = (rawPath, prefix) => {
+    if (typeof rawPath !== 'string' || !rawPath) return '';
+    if (prefix && rawPath.startsWith(prefix)) return rawPath.slice(prefix.length);
+    const normPrefix = prefix.replace(/^file:\/\//, '');
+    const normPath = rawPath.replace(/^file:\/\//, '');
+    if (normPrefix && normPath.startsWith(normPrefix)) return normPath.slice(normPrefix.length);
+    return normPath;
+  };
+
+  // Match the pinned Supabase CLI v2.117.0 download contract: preserve the
+  // raw Content-Disposition filename, preferring the Supabase-Path header.
+  // Never write downloaded paths to disk. Only exact reviewed paths are accepted.
+  const parseMultipartBundle = async (response, prefix, expectedFiles) => {
+    const invalid = () => new Error(`${spec.prefix}_BUNDLE_READ_INVALID`);
+    const contentType = response.headers.get('content-type') ?? '';
+    const boundaryMatch = contentType.match(/^multipart\/form-data\s*;\s*boundary=(?:"([^"]+)"|([^;\s]+))\s*$/i);
+    const boundary = boundaryMatch?.[1] ?? boundaryMatch?.[2];
+    if (!boundary || !/^[0-9A-Za-z'()+_,.\/:=? -]{1,70}$/.test(boundary) || boundary.endsWith(' ')) throw invalid();
+
+    const reader = response.body?.getReader();
+    if (!reader) throw invalid();
+    const chunks = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 8 * 1024 * 1024) throw invalid();
+        chunks.push(Buffer.from(value));
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    const raw = Buffer.concat(chunks, size);
+    const delimiter = Buffer.from('--' + boundary);
+    const sources = new Map();
+    const lineBreak = index => raw[index] === 0x0d && raw[index + 1] === 0x0a ? 2 : raw[index] === 0x0a ? 1 : 0;
+    const isClosing = index => raw[index] === 0x2d && raw[index + 1] === 0x2d;
+    let metadataSeen = false;
+    let offset = raw.indexOf(delimiter);
+    if (offset !== 0) throw invalid();
+
+    for (;;) {
+      let start = offset + delimiter.length;
+      if (isClosing(start)) {
+        if (!/^(?:\r?\n)?$/.test(raw.subarray(start + 2).toString('latin1'))) throw invalid();
+        return sources;
+      }
+      const openingBreak = lineBreak(start);
+      if (!openingBreak) throw invalid();
+      start += openingBreak;
+      let next = raw.indexOf(delimiter, start);
+      while (next !== -1 && (raw[next - 1] !== 0x0a ||
+          (!lineBreak(next + delimiter.length) && !isClosing(next + delimiter.length)))) {
+        next = raw.indexOf(delimiter, next + delimiter.length);
+      }
+      if (next === -1) throw invalid();
+      const end = next - (raw[next - 2] === 0x0d ? 2 : 1);
+      const part = raw.subarray(start, end);
+      let headerEnd = part.indexOf('\r\n\r\n');
+      let sepLen = 4;
+      const lfEnd = part.indexOf('\n\n');
+      if (headerEnd === -1 || (lfEnd !== -1 && lfEnd < headerEnd)) {
+        headerEnd = lfEnd;
+        sepLen = 2;
+      }
+      if (headerEnd < 0 || headerEnd > 16384) throw invalid();
+      const headers = new Map();
+      for (const line of part.subarray(0, headerEnd).toString('utf8').split(/\r?\n/)) {
+        const match = line.match(/^([A-Za-z0-9-]+):[ \t]*([^\r\n]*)$/);
+        if (!match || headers.has(match[1].toLowerCase())) throw invalid();
+        headers.set(match[1].toLowerCase(), match[2].trim());
+      }
+      const disposition = headers.get('content-disposition') ?? '';
+      if (!/^form-data\s*;/i.test(disposition)) throw invalid();
+      const field = disposition.match(/;\s*name="([^"]*)"/i)?.[1] ?? disposition.match(/;\s*name=([^;\s]+)/i)?.[1];
+      const filename = disposition.match(/;\s*filename="([^"]*)"/i)?.[1] ?? disposition.match(/;\s*filename=([^;\s]+)/i)?.[1];
+      const pathHeader = headers.get('supabase-path');
+      const body = part.subarray(headerEnd + sepLen);
+      if (!field) throw invalid();
+      if (field === 'metadata') {
+        if (metadataSeen || pathHeader || (filename && !['metadata', 'metadata.json'].includes(filename))) throw invalid();
+        let metadata;
+        try { metadata = JSON.parse(body.toString('utf8')); } catch { throw invalid(); }
+        if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw invalid();
+        metadataSeen = true;
+      } else {
+        const path = stripPrefix(pathHeader || filename || field, prefix);
+        if (!expectedFiles.has(path) || sources.has(path)) throw new Error(`${spec.prefix}_BUNDLE_FILES_INVALID`);
+        sources.set(path, Buffer.from(body));
+      }
+      offset = next;
+    }
+  };
+
   const readBundle = async (metadata, layout, {allowLegacy = false} = {}) => {
     const prefix = metadata.entrypoint_path.slice(0, -layout.entry.length);
     const response = await request('/' + spec.worker + '/body', {accept: 'multipart/form-data'});
-    const form = await response.formData();
-    const sources = new Map();
-    for (const [field, part] of form) {
-      if (field === 'metadata' && typeof part === 'string') continue;
-      const path = part.name?.startsWith(prefix) ? part.name.slice(prefix.length) : part.name;
-      if (!layout.files.has(path) || sources.has(path)) throw new Error(`${spec.prefix}_BUNDLE_FILES_INVALID`);
-      sources.set(path, Buffer.from(await part.arrayBuffer()));
-    }
+    const sources = await parseMultipartBundle(response, prefix, layout.files);
     const {metadata: afterRead} = await readMetadata({allowLegacy});
     if (sources.size !== layout.files.size || afterRead.version !== metadata.version ||
         afterRead.ezbr_sha256 !== metadata.ezbr_sha256) {
