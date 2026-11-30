@@ -611,7 +611,9 @@ export async function processClaimedModerationJob(
       }
 
       // Both enabled cloud providers must complete independently and successfully
-      const eitherFlagged = azResult.verdict === "FLAG" || gResult.verdict === "FLAG" || flags.length > 0;
+      const eitherFlagged = [azResult, gResult].some(({ verdict }) =>
+        verdict === "FLAG" || verdict === "REJECT"
+      ) || flags.length > 0;
       const eitherFailed = !azResult.success || !gResult.success || azResult.verdict === "INCOMPLETE" || gResult.verdict === "INCOMPLETE" || failedChecks.length > 0;
 
       if (eitherFlagged) {

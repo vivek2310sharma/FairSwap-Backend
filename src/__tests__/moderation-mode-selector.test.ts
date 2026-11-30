@@ -33,6 +33,19 @@ describe("Server-Side Moderation Mode Selector - Four Combinations", () => {
     expect(res.mode).toBeUndefined();
   });
 
+  it.each([null, "", "TRUE", "invalid"])("fails closed on an invalid cloud flag (%j)", async (value) => {
+    const supabase = createMockSupabase({
+      moderation_automation_enabled: "true",
+      moderation_azure_enabled: value,
+      moderation_google_cloud_enabled: "false",
+    });
+    await expect(resolveModerationMode(supabase)).resolves.toMatchObject({
+      enabled: false,
+      allowed: false,
+      error: "INVALID_MODERATION_SETTING",
+    });
+  });
+
   it("Combination 1: selects baseline mode when neither Azure nor Google Cloud is enabled", async () => {
     const supabase = createMockSupabase({
       moderation_automation_enabled: "true",

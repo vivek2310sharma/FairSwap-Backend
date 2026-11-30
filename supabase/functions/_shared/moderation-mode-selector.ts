@@ -57,8 +57,16 @@ export async function resolveModerationMode(
   }
 
   const map = new Map<string, string>();
-  for (const row of data) {
-    map.set(row.setting_key, row.setting_value);
+  for (const { setting_key, setting_value } of data) {
+    if (map.has(setting_key) || (setting_value !== "true" && setting_value !== "false")) {
+      return {
+        enabled: false,
+        allowed: false,
+        error: "INVALID_MODERATION_SETTING",
+        settings: { automationEnabled: false, azureEnabled: false, googleCloudEnabled: false },
+      };
+    }
+    map.set(setting_key, setting_value);
   }
 
   // Ensure all required system settings exist in database
