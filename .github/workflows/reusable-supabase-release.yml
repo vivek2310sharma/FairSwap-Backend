@@ -43,6 +43,7 @@ on:
           - post-ad-family-photo-parity
           - post-ad-database-parity-v1
           - backend-cleanup-v1
+          - listing-moderation-worker-v1
       v3_batch:
         description: 'V3 Goods Batch (max 5 leaves per dispatch): JSON array of [{candidateId, testActivationRunId?, testE2eRunId?, booksAcceptanceRunId?}]'
         required: false
@@ -56,7 +57,7 @@ on:
         required: true
         type: string
       expected_candidate_sha256:
-        description: 'Candidate SQL SHA-256 or V3 Production manifest SHA-256; leave empty for the pinned V3 Test batch'
+        description: 'Candidate SQL, worker bundle or V3 Production manifest SHA-256; leave empty for the pinned V3 Test batch'
         required: false
         type: string
       target:
@@ -173,7 +174,14 @@ jobs:
         if: ${{ inputs.candidate == 'v3-production-disabled-batch' }}
         run: node tests/ordinary-goods/run.mjs
 
-      - name: Verify candidate registry and candidate SQL SHA-256
+      - name: Check moderation worker on Deno and run network-blocked fixtures
+        if: ${{ inputs.candidate == 'listing-moderation-worker-v1' }}
+        run: |
+          npm exec --yes --package=deno@2.5.6 -- deno check --no-lock --config supabase/functions/process-listing-moderation/deno.json supabase/functions/process-listing-moderation/index.ts
+          corepack pnpm exec vitest run --config vitest.moderation-azure.config.ts
+          corepack pnpm test:unit
+
+      - name: Verify candidate registry and candidate SHA-256
         env:
           CANDIDATE: ${{ inputs.candidate }}
           EXPECTED_SHA: ${{ inputs.expected_candidate_sha256 }}
@@ -194,7 +202,8 @@ jobs:
                 throw new Error('V3_BATCH_CANDIDATE_PIN_INVALID_' + id);
             }
           } else {
-            const {sha256} = verifyCandidateSha(candidateId);
+            const {candidate, sha256} = verifyCandidateSha(candidateId);
+            if (candidate.edgeWorker && process.env.TARGET !== 'test') throw new Error('EDGE_WORKER_REQUIRES_TEST_DISPATCH');
             if (sha256 !== expectedSha) throw new Error(`Candidate SHA mismatch: expected ${expectedSha}, got ${sha256}`);
           }
           NODE
@@ -347,6 +356,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
 
       - name: Install pinned Supabase CLI
+        if: ${{ inputs.candidate != 'listing-moderation-worker-v1' }}
         run: bash scripts/release/install-inbox-cli.sh
 
       - name: Execute Test release and automated read-only verification
@@ -359,6 +369,7 @@ jobs:
           TABLETS_FOUNDATION_LEDGER_SHA: ${{ needs.verify.outputs.foundation_ledger_sha }}
           TABLETS_CANDIDATE_LEDGER_SHA: ${{ needs.verify.outputs.candidate_ledger_sha }}
           CANDIDATE: ${{ inputs.candidate }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
           EXPECTED_SHA: ${{ inputs.expected_candidate_sha256 }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_TEST_SUPABASE_ACCESS_TOKEN }}
           CHAT_DATABASE_PASSWORD: ${{ secrets.FAIRSWAP_TEST_DB_PASSWORD }}
@@ -452,6 +463,7 @@ jobs:
   verify_test:
     needs: [verify, test]
     outputs:
+      moderation_bundle_sha: ${{ steps.moderation_proof.outputs.bundle_sha }}
       sql_promotion_ledger_sha: ${{ steps.sql_promotion_proof.outputs.ledger_sha }}
       taxonomy_ledger_sha: ${{ steps.taxonomy_proof.outputs.ledger_sha }}
       listing_validity_ledger_sha: ${{ steps.listing_validity_proof.outputs.ledger_sha }}
@@ -489,6 +501,20 @@ jobs:
           else
             printf '%s  %s-fairswaptest.json\n' "$EXPECTED_SHA" "$CANDIDATE" | sha256sum --check --status
           fi
+
+      - name: Verify same-attempt Test worker receipt
+        id: moderation_proof
+        if: ${{ inputs.candidate == 'listing-moderation-worker-v1' }}
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_candidate_sha256 }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import {appendFileSync, readFileSync} from 'node:fs';
+          import {verifyModerationTestReceipt} from './scripts/release/reusable-supabase-release.mjs';
+          const receipt = JSON.parse(readFileSync('test-evidence/listing-moderation-worker-v1-fairswaptest.json','utf8'));
+          const digest = verifyModerationTestReceipt(receipt, process.env);
+          appendFileSync(process.env.GITHUB_OUTPUT, 'bundle_sha=' + digest + '\n');
+          NODE
 
       - name: Verify account-security email Test receipt (before any Production promotion)
         if: ${{ inputs.candidate == 'account-security-email-v2' }}
@@ -674,6 +700,7 @@ jobs:
       ${{ always() && needs.verify.result == 'success' && github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' &&
       inputs.candidate != 'v3-test-remaining-batch' && inputs.candidate != 'idv-digilocker-required-gate' && inputs.candidate != 'idv-digilocker-aadhaar-acr' && inputs.candidate != 'idv-digilocker-acr-request-only' && inputs.candidate != 'post-ad-family-photo-parity' &&
       ((inputs.target == 'test' && needs.verify.outputs.auto_promote == 'true' && needs.test.result == 'success' && needs.verify_test.result == 'success' &&
+      (inputs.candidate != 'listing-moderation-worker-v1' || needs.verify_test.outputs.moderation_bundle_sha != '') &&
       (inputs.candidate != 'backend-cleanup-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'post-ad-database-parity-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'v3-provider-neutral-activation' || needs.verify_test.outputs.correction_ledger_sha != '') &&
@@ -684,7 +711,7 @@ jobs:
       (inputs.candidate != 'listing-validity-365' || needs.verify_test.outputs.listing_validity_ledger_sha != '') &&
       (inputs.candidate != 'taxonomy-v2-foundation' || needs.verify_test.outputs.taxonomy_ledger_sha != '') &&
       (inputs.candidate != 'taxonomy-v2-catalogue' || needs.verify_test.outputs.taxonomy_ledger_sha != '')) ||
-      (inputs.target == 'production' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped' && inputs.candidate != 'v3-provider-neutral-activation' && inputs.candidate != 'mobile-catalogue-india-v1' && inputs.candidate != 'idv-digilocker-v1' && inputs.candidate != 'idv-digilocker-oidc-v2' && inputs.candidate != 'idv-digilocker-prod-parity' && inputs.candidate != 'backend-cleanup-v1' && inputs.candidate != 'post-ad-database-parity-v1' && inputs.candidate != 'listing-validity-365' && inputs.candidate != 'taxonomy-v2-foundation' && inputs.candidate != 'taxonomy-v2-catalogue') ||
+      (inputs.target == 'production' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped' && inputs.candidate != 'v3-provider-neutral-activation' && inputs.candidate != 'mobile-catalogue-india-v1' && inputs.candidate != 'idv-digilocker-v1' && inputs.candidate != 'idv-digilocker-oidc-v2' && inputs.candidate != 'idv-digilocker-prod-parity' && inputs.candidate != 'backend-cleanup-v1' && inputs.candidate != 'listing-moderation-worker-v1' && inputs.candidate != 'post-ad-database-parity-v1' && inputs.candidate != 'listing-validity-365' && inputs.candidate != 'taxonomy-v2-foundation' && inputs.candidate != 'taxonomy-v2-catalogue') ||
       (inputs.target == 'adopt' && inputs.candidate == 'accessories-v1-foundation' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.candidate == 'v3-production-disabled-batch' && 45 || startsWith(inputs.candidate, 'v3-goods-batch-') && 30 || 20 }}
@@ -767,6 +794,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
 
       - name: Install pinned Supabase CLI
+        if: ${{ inputs.candidate != 'listing-moderation-worker-v1' }}
         run: bash scripts/release/install-inbox-cli.sh
 
       - name: Verify DigiLocker Production Web and provider secret names before gate activation
@@ -804,6 +832,7 @@ jobs:
       - name: Execute Production release and automated read-only verification
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          MODERATION_TEST_BUNDLE_SHA: ${{ needs.verify_test.outputs.moderation_bundle_sha }}
           SQL_PROMOTION_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.sql_promotion_ledger_sha }}
           TAXONOMY_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.taxonomy_ledger_sha }}
           LISTING_VALIDITY_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.listing_validity_ledger_sha }}
@@ -818,6 +847,7 @@ jobs:
           TABLETS_FOUNDATION_LEDGER_SHA: ${{ needs.verify.outputs.foundation_ledger_sha }}
           TABLETS_CANDIDATE_LEDGER_SHA: ${{ needs.verify.outputs.candidate_ledger_sha }}
           CANDIDATE: ${{ inputs.candidate }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
           EXPECTED_SHA: ${{ inputs.expected_candidate_sha256 }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_PROD_SUPABASE_ACCESS_TOKEN }}
           CHAT_DATABASE_PASSWORD: ${{ secrets.FAIRSWAP_PROD_DB_PASSWORD }}

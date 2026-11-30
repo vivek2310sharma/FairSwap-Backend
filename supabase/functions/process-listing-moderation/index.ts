@@ -109,7 +109,7 @@ export async function processListingModerationHandler(req: Request): Promise<Res
     );
   }
 
-  if (!modeResolution.mode) {
+  if (!modeResolution.allowed || !modeResolution.mode) {
     return new Response(
       JSON.stringify({
         error: "MODERATION_MODE_RESOLUTION_FAILED: Missing mode",

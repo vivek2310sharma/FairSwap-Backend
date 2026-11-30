@@ -41,20 +41,39 @@ Use a new migration version and retain both CLI ledger entries.
 
 ## Moderation worker reconciliation
 
-On 29 November, Test v47 and Production v33 of `process-listing-moderation`
-used older dispatch code that rejected Google and dual-cloud selection. Both
-projects had automation on and both cloud switches off. The source bundle
-keeps those settings and the database publication gate, resolves Edge imports,
-shares single-cloud scan processing, and handles incomplete or uncategorized
-OpenAI results without auto-publishing. Cloud scans remain conditional on a
-clean baseline. The worker uses the existing Supabase secret-key configuration
-and Vault authentication.
+Read-only comparison found identical 13-file bundles in Test v50 and
+Production v37. Seven paths differ from Backend main: the entrypoint, its Deno
+import map, the worker dispatcher, the mode selector, the OpenAI adapter, and
+the India checker and rules. The hosted bundle uses the earlier baseline/Azure
+dispatcher and permissive OpenAI parser. Deliver the main bundle with its
+explicit Edge imports, strict OpenAI response validation and shared scan
+processing. Invalid provider settings fail closed. A cloud rejection routes to
+review even when the provider reports no flags. The worker retains Vault
+authorization before claim and the database finalizer's publication checks.
 
-Worker delivery is independent of the migration. For an authorized worker
-release, verify the reviewed bundle in Test and then Production, with the
-same provider flags. Check authenticated queue processing and incomplete and
-flagged results through automated fixtures. If the worker regresses, restore
-the previous bundle for the affected environment.
+For an authorized release, dispatch `listing-moderation-worker-v1` with
+`target=test`, the approved main SHA, and the reviewed bundle digest below.
+
+```sh
+node --input-type=module -e 'import {verifyCandidateSha} from "./scripts/release/reusable-candidates.mjs"; console.log(verifyCandidateSha("listing-moderation-worker-v1").sha256)'
+```
+
+The existing release workflow requires exact-commit CI, Deno and network-blocked
+moderation fixtures. It verifies both cloud flags are false before and after
+each rollout via read-only SQL with the existing project database credentials.
+The existing project-scoped access tokens read and deploy the single Edge
+Function. Each environment verifies the complete downloaded file set and
+runtime metadata, including `verify_jwt=false`. Production requires the same
+run and attempt's verified Test receipt for the same bundle digest. The
+workflow does not invoke the hosted worker or run a migration.
+
+Retain the independently verified v50/v37 source bundle as the rollback
+artifact before authorizing dispatch. If verification fails, stop promotion.
+For a separately authorized rollback, restore that reviewed bundle in the
+affected project, verify the installed file hashes and JWT setting, and
+confirm both cloud flags remain false. An interrupted release can be retried
+as a full dispatch. An already-installed byte match is verified without
+another upload.
 
 ## Scope retained
 
