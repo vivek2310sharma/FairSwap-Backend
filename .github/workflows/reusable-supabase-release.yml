@@ -30,6 +30,7 @@ on:
           - post-ad-family-photo-parity
           - post-ad-database-parity-v1
           - communication-gateway-v1
+          - communication-gateway-worker-v1
           - backend-cleanup-v1
           - listing-moderation-worker-v1
       v3_batch:
@@ -167,6 +168,12 @@ jobs:
         run: |
           npm exec --yes --package=deno@2.5.6 -- deno check --no-lock --config supabase/functions/process-listing-moderation/deno.json supabase/functions/process-listing-moderation/index.ts
           corepack pnpm exec vitest run --config vitest.moderation-azure.config.ts
+          corepack pnpm test:unit
+
+      - name: Check communication gateway worker on Deno and run network-blocked fixtures
+        if: ${{ inputs.candidate == 'communication-gateway-worker-v1' }}
+        run: |
+          npm exec --yes --package=deno@2.5.6 -- deno check --no-lock --config supabase/functions/process-email-outbox/deno.json supabase/functions/process-email-outbox/index.ts
           corepack pnpm test:unit
 
       - name: Verify candidate registry and candidate SHA-256
@@ -344,7 +351,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
 
       - name: Install pinned Supabase CLI
-        if: ${{ inputs.candidate != 'listing-moderation-worker-v1' }}
+        if: ${{ inputs.candidate != 'listing-moderation-worker-v1' && inputs.candidate != 'communication-gateway-worker-v1' }}
         run: bash scripts/release/install-inbox-cli.sh
 
       - name: Execute Test release and automated read-only verification
@@ -452,6 +459,7 @@ jobs:
     needs: [verify, test]
     outputs:
       moderation_bundle_sha: ${{ steps.moderation_proof.outputs.bundle_sha }}
+      email_worker_bundle_sha: ${{ steps.email_worker_proof.outputs.bundle_sha }}
       sql_promotion_ledger_sha: ${{ steps.sql_promotion_proof.outputs.ledger_sha }}
       taxonomy_ledger_sha: ${{ steps.taxonomy_proof.outputs.ledger_sha }}
       listing_validity_ledger_sha: ${{ steps.listing_validity_proof.outputs.ledger_sha }}
@@ -501,6 +509,20 @@ jobs:
           import {verifyModerationTestReceipt} from './scripts/release/reusable-supabase-release.mjs';
           const receipt = JSON.parse(readFileSync('test-evidence/listing-moderation-worker-v1-fairswaptest.json','utf8'));
           const digest = verifyModerationTestReceipt(receipt, process.env);
+          appendFileSync(process.env.GITHUB_OUTPUT, 'bundle_sha=' + digest + '\n');
+          NODE
+
+      - name: Verify same-attempt Test email worker receipt
+        id: email_worker_proof
+        if: ${{ inputs.candidate == 'communication-gateway-worker-v1' }}
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_candidate_sha256 }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import {appendFileSync, readFileSync} from 'node:fs';
+          import {verifyEmailWorkerTestReceipt} from './scripts/release/reusable-supabase-release.mjs';
+          const receipt = JSON.parse(readFileSync('test-evidence/communication-gateway-worker-v1-fairswaptest.json','utf8'));
+          const digest = verifyEmailWorkerTestReceipt(receipt, process.env);
           appendFileSync(process.env.GITHUB_OUTPUT, 'bundle_sha=' + digest + '\n');
           NODE
 
@@ -691,6 +713,7 @@ jobs:
       inputs.candidate != 'v3-test-remaining-batch' && inputs.candidate != 'idv-digilocker-required-gate' && inputs.candidate != 'idv-digilocker-aadhaar-acr' && inputs.candidate != 'idv-digilocker-acr-request-only' && inputs.candidate != 'post-ad-family-photo-parity' &&
       ((inputs.target == 'test' && needs.verify.outputs.auto_promote == 'true' && needs.test.result == 'success' && needs.verify_test.result == 'success' &&
       (inputs.candidate != 'listing-moderation-worker-v1' || needs.verify_test.outputs.moderation_bundle_sha != '') &&
+      (inputs.candidate != 'communication-gateway-worker-v1' || needs.verify_test.outputs.email_worker_bundle_sha != '') &&
       (inputs.candidate != 'backend-cleanup-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'post-ad-database-parity-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'communication-gateway-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
@@ -702,7 +725,7 @@ jobs:
       (inputs.candidate != 'listing-validity-365' || needs.verify_test.outputs.listing_validity_ledger_sha != '') &&
       (inputs.candidate != 'taxonomy-v2-foundation' || needs.verify_test.outputs.taxonomy_ledger_sha != '') &&
       (inputs.candidate != 'taxonomy-v2-catalogue' || needs.verify_test.outputs.taxonomy_ledger_sha != '')) ||
-      (inputs.target == 'production' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped' && inputs.candidate != 'v3-provider-neutral-activation' && inputs.candidate != 'mobile-catalogue-india-v1' && inputs.candidate != 'idv-digilocker-v1' && inputs.candidate != 'idv-digilocker-oidc-v2' && inputs.candidate != 'idv-digilocker-prod-parity' && inputs.candidate != 'backend-cleanup-v1' && inputs.candidate != 'listing-moderation-worker-v1' && inputs.candidate != 'post-ad-database-parity-v1' && inputs.candidate != 'communication-gateway-v1' && inputs.candidate != 'listing-validity-365' && inputs.candidate != 'taxonomy-v2-foundation' && inputs.candidate != 'taxonomy-v2-catalogue') ||
+      (inputs.target == 'production' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped' && inputs.candidate != 'v3-provider-neutral-activation' && inputs.candidate != 'mobile-catalogue-india-v1' && inputs.candidate != 'idv-digilocker-v1' && inputs.candidate != 'idv-digilocker-oidc-v2' && inputs.candidate != 'idv-digilocker-prod-parity' && inputs.candidate != 'backend-cleanup-v1' && inputs.candidate != 'listing-moderation-worker-v1' && inputs.candidate != 'communication-gateway-worker-v1' && inputs.candidate != 'post-ad-database-parity-v1' && inputs.candidate != 'communication-gateway-v1' && inputs.candidate != 'listing-validity-365' && inputs.candidate != 'taxonomy-v2-foundation' && inputs.candidate != 'taxonomy-v2-catalogue') ||
       (inputs.target == 'adopt' && inputs.candidate == 'accessories-v1-foundation' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.candidate == 'v3-production-disabled-batch' && 45 || startsWith(inputs.candidate, 'v3-goods-batch-') && 30 || 20 }}
@@ -785,7 +808,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
 
       - name: Install pinned Supabase CLI
-        if: ${{ inputs.candidate != 'listing-moderation-worker-v1' }}
+        if: ${{ inputs.candidate != 'listing-moderation-worker-v1' && inputs.candidate != 'communication-gateway-worker-v1' }}
         run: bash scripts/release/install-inbox-cli.sh
 
       - name: Verify DigiLocker Production Web and provider secret names before gate activation
@@ -824,6 +847,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           MODERATION_TEST_BUNDLE_SHA: ${{ needs.verify_test.outputs.moderation_bundle_sha }}
+          EMAIL_WORKER_TEST_BUNDLE_SHA: ${{ needs.verify_test.outputs.email_worker_bundle_sha }}
           SQL_PROMOTION_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.sql_promotion_ledger_sha }}
           TAXONOMY_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.taxonomy_ledger_sha }}
           LISTING_VALIDITY_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.listing_validity_ledger_sha }}

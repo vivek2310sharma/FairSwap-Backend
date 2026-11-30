@@ -40,7 +40,9 @@ import {IDV_PROD_CANDIDATE, IDV_PROD_SCOPE, runIdvProdPreflight, runIdvProdPostf
 
 import {
   MODERATION_WORKER, MODERATION_ENTRY, MODERATION_IMPORT_MAP,
-  MODERATION_WORKER_CANDIDATE, moderationBundleSha
+  MODERATION_WORKER_CANDIDATE, moderationBundleSha,
+  EMAIL_WORKER, EMAIL_WORKER_ENTRY, EMAIL_WORKER_IMPORT_MAP,
+  EMAIL_WORKER_CANDIDATE, emailWorkerBundleSha,
 } from './reusable-candidates.mjs';
 
 const productionBatch = Symbol('V3 Production batch');
@@ -1027,26 +1029,123 @@ export function assertRemainingCategoriesLedger(environment, candidate, ledger) 
 
 const moderationWorkflow = 'vivek2310sharma/FairSwap-Backend/.github/workflows/reusable-supabase-release.yml@refs/heads/main';
 const previousModerationBundle = 'a1007e9d6c9286cbcf7d9caa75e9fdaa62e3273e3414df4d2b7016e5583cffdd';
+const previousEmailBundles = Object.freeze({
+  FairSwapTest: '4de77afe568e4e0b19f744d5c226f41ff1fb62b44a492fd627a51e54fad7c674',
+  FairSwapProd: '76c9cae516294f091ed5b8180d0c866a8756bb4cfd7c5c8d22f90ba316d61c47',
+});
 
-export function verifyModerationTestReceipt(receipt, context) {
-  const {sha256} = verifyCandidateSha(MODERATION_WORKER_CANDIDATE, root);
+const EDGE_WORKER_SPECS = Object.freeze({
+  [MODERATION_WORKER_CANDIDATE]: {
+    candidateId: MODERATION_WORKER_CANDIDATE,
+    worker: MODERATION_WORKER,
+    entry: MODERATION_ENTRY,
+    importMap: MODERATION_IMPORT_MAP,
+    bundleShaFn: moderationBundleSha,
+    prefix: 'MODERATION_WORKER',
+    testBundleEnvKey: 'MODERATION_TEST_BUNDLE_SHA',
+    previousBundle: () => previousModerationBundle,
+    dbCheckName: 'moderation_cloud_flags',
+    dbError: 'MODERATION_WORKER_CLOUD_FLAGS_NOT_DISABLED',
+    dbSql: `BEGIN READ ONLY;
+      SET LOCAL statement_timeout = '15s';
+      SELECT current_database() = 'postgres' AND current_user = 'postgres' AND
+        count(*) = 2 AND bool_and(setting_value IS NOT DISTINCT FROM 'false')
+      FROM public.app_system_settings
+      WHERE setting_key IN ('moderation_azure_enabled', 'moderation_google_cloud_enabled');
+      ROLLBACK;`,
+    receiptFields: Object.freeze({cloudFlagsDisabled: true}),
+  },
+  [EMAIL_WORKER_CANDIDATE]: {
+    candidateId: EMAIL_WORKER_CANDIDATE,
+    worker: EMAIL_WORKER,
+    entry: EMAIL_WORKER_ENTRY,
+    importMap: EMAIL_WORKER_IMPORT_MAP,
+    bundleShaFn: emailWorkerBundleSha,
+    prefix: 'EMAIL_WORKER',
+    testBundleEnvKey: 'EMAIL_WORKER_TEST_BUNDLE_SHA',
+    previousBundle: environment => previousEmailBundles[environment],
+    dbCheckName: 'email_gateway_prerequisites',
+    dbError: 'EMAIL_WORKER_PREREQUISITES_NOT_MET',
+    dbSql: `BEGIN READ ONLY;
+      SET LOCAL statement_timeout = '15s';
+      SELECT current_database() = 'postgres' AND current_user = 'postgres'
+        AND EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20261130130000')
+        AND to_regclass('public.email_outbox') IS NOT NULL
+        AND to_regclass('public.security_email_outbox') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'process-email-outbox-retries' AND active)
+        AND (SELECT count(*) = 4 AND bool_and(c.relrowsecurity
+          AND NOT has_table_privilege('anon', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          AND NOT has_table_privilege('authenticated', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname IN ('email_providers', 'email_provider_usage',
+            'email_delivery_attempts', 'email_suppressions'))
+        AND (SELECT count(*) = 4 AND bool_and(gateway_activated_at IS NULL
+          AND (provider <> 'loops' OR NOT enabled))
+          FROM public.email_providers)
+        AND (SELECT bool_and(to_regprocedure(s) IS NOT NULL
+          AND has_function_privilege('service_role', to_regprocedure(s), 'EXECUTE')
+          AND NOT has_function_privilege('anon', to_regprocedure(s), 'EXECUTE')
+          AND NOT has_function_privilege('authenticated', to_regprocedure(s), 'EXECUTE'))
+          FROM (VALUES ('public.email_gateway_activated(boolean,text,text[])'),
+            ('public.reserve_email_gateway_attempt(text,uuid,uuid,text[],text)'),
+            ('public.finish_email_gateway_attempt(text,uuid,uuid,uuid,text,text,integer,integer)'),
+            ('public.record_email_gateway_event(text,uuid,text,text)')) AS signatures(s));
+      ROLLBACK;`,
+    legacyLayouts: Object.freeze({
+      FairSwapTest: Object.freeze({
+        entry: `${EMAIL_WORKER}/index.ts`,
+        importMap: `${EMAIL_WORKER}/deno.json`,
+        files: new Set([
+          `${EMAIL_WORKER}/index.ts`,
+          `${EMAIL_WORKER}/deno.json`,
+          '_shared/email-outbox-worker.ts',
+          '_shared/supabase-keys.ts',
+        ]),
+      }),
+      FairSwapProd: Object.freeze({
+        entry: `functions/${EMAIL_WORKER}/index.ts`,
+        importMap: `functions/${EMAIL_WORKER}/deno.json`,
+        files: new Set([
+          `functions/${EMAIL_WORKER}/index.ts`,
+          `functions/${EMAIL_WORKER}/deno.json`,
+          'functions/_shared/email-outbox-worker.ts',
+        ]),
+      }),
+    }),
+    receiptFields: Object.freeze({gatewayInactive: true, migrationVerified: true}),
+  },
+});
+
+function verifyEdgeWorkerTestReceipt(spec, receipt, context) {
+  const {sha256} = verifyCandidateSha(spec.candidateId, root);
+  const fieldsMatch = Object.entries(spec.receiptFields).every(([k, v]) => receipt?.[k] === v);
   if (receipt?.environment !== 'FairSwapTest' || receipt.projectRef !== REFS.FairSwapTest ||
-      receipt.candidateId !== MODERATION_WORKER_CANDIDATE || receipt.worker !== MODERATION_WORKER ||
+      receipt.candidateId !== spec.candidateId || receipt.worker !== spec.worker ||
       receipt.status !== 'EDGE_BUNDLE_VERIFIED' || receipt.verifyJwt !== false ||
-      receipt.cloudFlagsDisabled !== true || receipt.runtimeUnauthorized !== true || receipt.bundleSha256 !== sha256 ||
+      !fieldsMatch || receipt.runtimeUnauthorized !== true || receipt.bundleSha256 !== sha256 ||
       context.EXPECTED_SHA !== sha256 || !/^[0-9a-f]{40}$/.test(context.GITHUB_SHA ?? '') ||
       !/^[1-9]\d*$/.test(context.GITHUB_RUN_ID ?? '') ||
       !/^[1-9]\d*$/.test(context.GITHUB_RUN_ATTEMPT ?? '') ||
       receipt.reviewedCommit !== context.GITHUB_SHA || receipt.releaseWorkflowRun !== context.GITHUB_RUN_ID ||
       receipt.releaseWorkflowAttempt !== context.GITHUB_RUN_ATTEMPT ||
       !Number.isSafeInteger(receipt.version) || receipt.version < 1) {
-    throw new Error('MODERATION_WORKER_TEST_RECEIPT_INVALID');
+    throw new Error(`${spec.prefix}_TEST_RECEIPT_INVALID`);
   }
   return sha256;
 }
 
-async function releaseModerationWorker({environment, context, runner, fetcher, receiptDir}) {
-  const {files, sha256} = verifyCandidateSha(MODERATION_WORKER_CANDIDATE, root);
+export function verifyModerationTestReceipt(receipt, context) {
+  return verifyEdgeWorkerTestReceipt(EDGE_WORKER_SPECS[MODERATION_WORKER_CANDIDATE], receipt, context);
+}
+
+export function verifyEmailWorkerTestReceipt(receipt, context) {
+  return verifyEdgeWorkerTestReceipt(EDGE_WORKER_SPECS[EMAIL_WORKER_CANDIDATE], receipt, context);
+}
+
+async function releaseEdgeWorker({candidateId, environment, context, runner, fetcher, receiptDir}) {
+  const spec = EDGE_WORKER_SPECS[candidateId];
+  if (!spec) throw new Error(`REUSABLE_RELEASE_UNKNOWN_EDGE_WORKER: ${candidateId}`);
+  const {files, sha256} = verifyCandidateSha(spec.candidateId, root);
   if (context.GITHUB_ACTIONS !== 'true' || context.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
       context.GITHUB_WORKFLOW_REF !== moderationWorkflow || context.GITHUB_REF !== 'refs/heads/main' ||
       context.GITHUB_REPOSITORY !== 'vivek2310sharma/FairSwap-Backend' ||
@@ -1054,15 +1153,15 @@ async function releaseModerationWorker({environment, context, runner, fetcher, r
       context.GITHUB_SHA !== context.APPROVED_SHA || !/^[0-9a-f]{40}$/.test(context.GITHUB_SHA ?? '') ||
       !/^[1-9]\d*$/.test(context.GITHUB_RUN_ID ?? '') || !/^[1-9]\d*$/.test(context.GITHUB_RUN_ATTEMPT ?? '') ||
       context.TARGET !== 'test' || context.EXPECTED_SHA !== sha256 ||
-      (environment === 'FairSwapProd' && context.MODERATION_TEST_BUNDLE_SHA !== sha256)) {
-    throw new Error('MODERATION_WORKER_RELEASE_CONTEXT_INVALID');
+      (environment === 'FairSwapProd' && context[spec.testBundleEnvKey] !== sha256)) {
+    throw new Error(`${spec.prefix}_RELEASE_CONTEXT_INVALID`);
   }
 
   const projectRef = REFS[environment];
   const {SUPABASE_ACCESS_TOKEN: token, CHAT_DATABASE_PASSWORD: password,
     CHAT_DB_SSL_ROOT_CERT_PEM: ca, CHAT_DB_POOLER_HOST: pooler} = context;
   if (!token || !password || !ca || !/^aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(pooler ?? '')) {
-    throw new Error('MODERATION_WORKER_RELEASE_CONFIGURATION_INVALID');
+    throw new Error(`${spec.prefix}_RELEASE_CONFIGURATION_INVALID`);
   }
 
   const api = `https://api.supabase.com/v1/projects/${projectRef}/functions`;
@@ -1071,22 +1170,31 @@ async function releaseModerationWorker({environment, context, runner, fetcher, r
       method, body, redirect: 'error', signal: AbortSignal.timeout(90_000),
       headers: {Authorization: `Bearer ${token}`, Accept: accept},
     });
-    if (!response.ok) throw new Error(`MODERATION_WORKER_MANAGEMENT_${method}_${response.status}`);
+    if (!response.ok) throw new Error(`${spec.prefix}_MANAGEMENT_${method}_${response.status}`);
     return response;
   };
 
-  const readMetadata = async () => {
-    const metadata = await (await request('/' + MODERATION_WORKER)).json();
-    if (metadata.slug !== MODERATION_WORKER || metadata.status !== 'ACTIVE' ||
+  const matchesLayout = (metadata, entry, importMap) =>
+    typeof metadata.entrypoint_path === 'string' && typeof metadata.import_map_path === 'string' &&
+    (metadata.entrypoint_path === entry || metadata.entrypoint_path.endsWith('/' + entry)) &&
+    metadata.import_map_path === metadata.entrypoint_path.slice(0, -entry.length) + importMap;
+
+  const legacyLayout = spec.legacyLayouts?.[environment];
+  const readMetadata = async ({allowLegacy = false} = {}) => {
+    const metadata = await (await request('/' + spec.worker)).json();
+    if (metadata.slug !== spec.worker || metadata.status !== 'ACTIVE' ||
         metadata.verify_jwt !== false || metadata.import_map !== true ||
         !Number.isSafeInteger(metadata.version) || metadata.version < 1 ||
-        !SHA256.test(metadata.ezbr_sha256 ?? '') ||
-        typeof metadata.entrypoint_path !== 'string' || typeof metadata.import_map_path !== 'string' ||
-        !(metadata.entrypoint_path === MODERATION_ENTRY || metadata.entrypoint_path.endsWith('/' + MODERATION_ENTRY)) ||
-        metadata.import_map_path !== metadata.entrypoint_path.slice(0, -MODERATION_ENTRY.length) + MODERATION_IMPORT_MAP) {
-      throw new Error('MODERATION_WORKER_METADATA_INVALID');
+        !SHA256.test(metadata.ezbr_sha256 ?? '')) {
+      throw new Error(`${spec.prefix}_METADATA_INVALID`);
     }
-    return metadata;
+    if (matchesLayout(metadata, spec.entry, spec.importMap)) {
+      return {metadata, layout: {entry: spec.entry, importMap: spec.importMap, files, isLegacy: false}};
+    }
+    if (allowLegacy && legacyLayout && matchesLayout(metadata, legacyLayout.entry, legacyLayout.importMap)) {
+      return {metadata, layout: {...legacyLayout, isLegacy: true}};
+    }
+    throw new Error(`${spec.prefix}_METADATA_INVALID`);
   };
 
   const stripPrefix = (rawPath, prefix) => {
@@ -1101,8 +1209,8 @@ async function releaseModerationWorker({environment, context, runner, fetcher, r
   // Match the pinned Supabase CLI v2.117.0 download contract: preserve the
   // raw Content-Disposition filename, preferring the Supabase-Path header.
   // Never write downloaded paths to disk. Only exact reviewed paths are accepted.
-  const parseMultipartBundle = async (response, prefix) => {
-    const invalid = () => new Error('MODERATION_WORKER_BUNDLE_READ_INVALID');
+  const parseMultipartBundle = async (response, prefix, expectedFiles) => {
+    const invalid = () => new Error(`${spec.prefix}_BUNDLE_READ_INVALID`);
     const contentType = response.headers.get('content-type') ?? '';
     const boundaryMatch = contentType.match(/^multipart\/form-data\s*;\s*boundary=(?:"([^"]+)"|([^;\s]+))\s*$/i);
     const boundary = boundaryMatch?.[1] ?? boundaryMatch?.[2];
@@ -1179,72 +1287,67 @@ async function releaseModerationWorker({environment, context, runner, fetcher, r
         metadataSeen = true;
       } else {
         const path = stripPrefix(pathHeader || filename || field, prefix);
-        if (!files.has(path) || sources.has(path)) throw new Error('MODERATION_WORKER_BUNDLE_FILES_INVALID');
+        if (!expectedFiles.has(path) || sources.has(path)) throw new Error(`${spec.prefix}_BUNDLE_FILES_INVALID`);
         sources.set(path, Buffer.from(body));
       }
       offset = next;
     }
   };
 
-  const readBundle = async metadata => {
-    const prefix = metadata.entrypoint_path.slice(0, -MODERATION_ENTRY.length);
-    const response = await request('/' + MODERATION_WORKER + '/body', {accept: 'multipart/form-data'});
-    const sources = await parseMultipartBundle(response, prefix);
-    const afterRead = await readMetadata();
-    if (sources.size !== files.size || afterRead.version !== metadata.version ||
+  const readBundle = async (metadata, layout, {allowLegacy = false} = {}) => {
+    const prefix = metadata.entrypoint_path.slice(0, -layout.entry.length);
+    const response = await request('/' + spec.worker + '/body', {accept: 'multipart/form-data'});
+    const sources = await parseMultipartBundle(response, prefix, layout.files);
+    const {metadata: afterRead} = await readMetadata({allowLegacy});
+    if (sources.size !== layout.files.size || afterRead.version !== metadata.version ||
         afterRead.ezbr_sha256 !== metadata.ezbr_sha256) {
-      throw new Error('MODERATION_WORKER_BUNDLE_READ_INVALID');
+      throw new Error(`${spec.prefix}_BUNDLE_READ_INVALID`);
     }
-    return moderationBundleSha(sources);
+    return layout.isLegacy ? null : spec.bundleShaFn(sources);
   };
 
-  const tempDir = mkdtempSync(join(tmpdir(), 'fs-moderation-release-'));
+  const tempDir = mkdtempSync(join(tmpdir(), 'fs-worker-release-'));
   try {
     const cert = join(tempDir, 'ca.pem');
     writeFileSync(cert, validateRootCertificate(ca), {flag: 'wx', mode: 0o600});
     const dbUrl = `postgresql://postgres.${projectRef}@${pooler}:5432/postgres?sslmode=verify-full&sslrootcert=${encodeURIComponent(cert)}&connect_timeout=10`;
-    const checkCloudFlags = () => {
-      const output = psqlQuery(`BEGIN READ ONLY;
-        SET LOCAL statement_timeout = '15s';
-        SELECT current_database() = 'postgres' AND current_user = 'postgres' AND
-          count(*) = 2 AND bool_and(setting_value IS NOT DISTINCT FROM 'false')
-        FROM public.app_system_settings
-        WHERE setting_key IN ('moderation_azure_enabled', 'moderation_google_cloud_enabled');
-        ROLLBACK;`, dbUrl, {PATH: process.env.PATH, PGPASSWORD: password}, runner, 'moderation_cloud_flags');
-      if (output.trim() !== 't') throw new Error('MODERATION_WORKER_CLOUD_FLAGS_NOT_DISABLED');
+    const checkDb = () => {
+      const output = psqlQuery(spec.dbSql, dbUrl, {PATH: process.env.PATH, PGPASSWORD: password}, runner, spec.dbCheckName);
+      if (output.trim() !== 't') throw new Error(spec.dbError);
     };
 
-    checkCloudFlags();
-    let metadata = await readMetadata();
+    checkDb();
+    let {metadata, layout} = await readMetadata({allowLegacy: true});
     const before = metadata.version;
-    if (await readBundle(metadata) !== sha256) {
-      if (metadata.ezbr_sha256 !== previousModerationBundle) throw new Error('MODERATION_WORKER_UNREVIEWED_HOSTED_BUNDLE');
+    const currentSha = await readBundle(metadata, layout, {allowLegacy: true});
+    if (layout.isLegacy || currentSha !== sha256) {
+      if (metadata.ezbr_sha256 !== spec.previousBundle(environment)) throw new Error(`${spec.prefix}_UNREVIEWED_HOSTED_BUNDLE`);
       const form = new FormData();
       form.append('metadata', JSON.stringify({
-        name: MODERATION_WORKER, verify_jwt: false,
-        entrypoint_path: MODERATION_ENTRY, import_map_path: MODERATION_IMPORT_MAP,
+        name: spec.worker, verify_jwt: false,
+        entrypoint_path: spec.entry, import_map_path: spec.importMap,
       }));
       for (const [path, bytes] of files) form.append('file', new Blob([bytes]), path);
-      const deployed = await request('/deploy?slug=' + MODERATION_WORKER, {method: 'POST', body: form});
+      const deployed = await request('/deploy?slug=' + spec.worker, {method: 'POST', body: form});
       await deployed.body?.cancel();
-      metadata = await readMetadata();
-      if (metadata.version <= before || await readBundle(metadata) !== sha256) {
-        throw new Error('MODERATION_WORKER_POSTFLIGHT_BUNDLE_MISMATCH');
+      ({metadata, layout} = await readMetadata());
+      if (metadata.version <= before || await readBundle(metadata, layout) !== sha256) {
+        throw new Error(`${spec.prefix}_POSTFLIGHT_BUNDLE_MISMATCH`);
       }
     }
     // Exercise only the worker's early missing-secret rejection. No credentials,
     // job payload, or provider call may be sent by this postflight.
     try {
-      const probe = await fetcher(`https://${projectRef}.supabase.co/functions/v1/${MODERATION_WORKER}`, {
+      const probe = await fetcher(`https://${projectRef}.supabase.co/functions/v1/${spec.worker}`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
         headers: {Accept: 'application/json'},
       });
       if (probe.status !== 401 || !/^application\/json(?:\s*;|$)/i.test(probe.headers.get('content-type') ?? '')) {
         await probe.body?.cancel();
-        throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_INVALID');
+        throw new Error(`${spec.prefix}_RUNTIME_POSTFLIGHT_INVALID`);
       }
       const reader = probe.body?.getReader();
-      if (!reader) throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_INVALID');
+      if (!reader) throw new Error(`${spec.prefix}_RUNTIME_POSTFLIGHT_INVALID`);
       const chunks = [];
       let size = 0;
       try {
@@ -1252,7 +1355,7 @@ async function releaseModerationWorker({environment, context, runner, fetcher, r
           const {done, value} = await reader.read();
           if (done) break;
           size += value.byteLength;
-          if (size > 256) throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_INVALID');
+          if (size > 256) throw new Error(`${spec.prefix}_RUNTIME_POSTFLIGHT_INVALID`);
           chunks.push(Buffer.from(value));
         }
       } finally {
@@ -1260,21 +1363,21 @@ async function releaseModerationWorker({environment, context, runner, fetcher, r
       }
       const denied = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (denied?.error !== 'Unauthorized' || Object.keys(denied).length !== 1) {
-        throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_INVALID');
+        throw new Error(`${spec.prefix}_RUNTIME_POSTFLIGHT_INVALID`);
       }
     } catch {
-      throw new Error('MODERATION_WORKER_RUNTIME_POSTFLIGHT_FAILED');
+      throw new Error(`${spec.prefix}_RUNTIME_POSTFLIGHT_FAILED`);
     }
-    const afterProbe = await readMetadata();
+    const {metadata: afterProbe} = await readMetadata();
     if (afterProbe.version !== metadata.version || afterProbe.ezbr_sha256 !== metadata.ezbr_sha256) {
-      throw new Error('MODERATION_WORKER_RUNTIME_VERSION_CHANGED');
+      throw new Error(`${spec.prefix}_RUNTIME_VERSION_CHANGED`);
     }
-    checkCloudFlags();
+    checkDb();
 
     const receipt = {
-      environment, projectRef, candidateId: MODERATION_WORKER_CANDIDATE, worker: MODERATION_WORKER,
+      environment, projectRef, candidateId: spec.candidateId, worker: spec.worker,
       status: 'EDGE_BUNDLE_VERIFIED', bundleSha256: sha256, version: metadata.version,
-      previousVersion: before, verifyJwt: false, cloudFlagsDisabled: true, runtimeUnauthorized: true,
+      previousVersion: before, verifyJwt: false, ...spec.receiptFields, runtimeUnauthorized: true,
       reviewedCommit: context.GITHUB_SHA, releaseWorkflowRun: context.GITHUB_RUN_ID,
       releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT,
     };
@@ -1303,7 +1406,7 @@ export async function releaseReusable({
     throw new Error(`REUSABLE_RELEASE_INVALID_ENVIRONMENT: ${environment}`);
   }
   const candidate = getCandidate(candidateId);
-  if (candidate.edgeWorker) return releaseModerationWorker({environment, context, runner, fetcher, receiptDir});
+  if (candidate.edgeWorker) return releaseEdgeWorker({candidateId, environment, context, runner, fetcher, receiptDir});
   if (candidate.v3Batch) return releaseV3GoodsBatch({environment, candidateId, context, runner, fetcher, receiptDir});
   if (candidate.v3Operation) return releaseV3Leaf({environment, candidateId, context, runner, fetcher, receiptDir});
   // Test-only candidates can never reach Production, whatever the workflow inputs or job conditions.
