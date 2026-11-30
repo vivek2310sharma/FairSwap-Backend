@@ -55,7 +55,6 @@ export const WorkerConfigSchema = z.object({
   supabaseServiceRoleKey: z.string().min(1, { message: "SUPABASE_SERVICE_ROLE_KEY is required" }),
   resendApiKey: z.string().min(1).optional(),
   gateway: gatewaySchema.optional(),
-  testRecipients: z.array(z.string().trim().toLowerCase().email()).min(1).optional(),
   checkGatewayActivation: z.boolean().optional(),
   accountUsageKeys: z.object({
     mailtrap: z.string().min(1).optional(),
@@ -75,8 +74,7 @@ export const WorkerConfigSchema = z.object({
 }).refine((config) => config.gateway
   ? config.gateway.environment === gatewayEnvironment(config.supabaseUrl) &&
     eligibleProviders(config.gateway, events[0]).length > 0
-  : Boolean(config.resendApiKey))
-  .refine((config) => gatewayEnvironment(config.supabaseUrl) !== "test" || Boolean(config.testRecipients?.length));
+  : Boolean(config.resendApiKey));
 
 export type WorkerConfig = z.infer<typeof WorkerConfigSchema>;
 
@@ -577,20 +575,6 @@ export async function processSingleJob(
   }
 
   const recipientEmail = userData.user.email;
-  if (gatewayEnvironment(config.supabaseUrl) === "test" &&
-      !config.testRecipients?.includes(recipientEmail.trim().toLowerCase())) {
-    await assertRpcSuccess(supabase.rpc(failRpcName, {
-      p_job_id: job.id,
-      p_lock_token: job.lock_token,
-      p_error_code: "TEST_RECIPIENT_NOT_ALLOWED",
-      p_error_status: 403,
-      p_error_message: "Recipient is outside the Test delivery allowlist",
-      p_is_permanent: true,
-      p_max_attempts: maxAttempts,
-      p_backoff_seconds: 0,
-    }), "Failed to record Test recipient exclusion");
-    return { success: false, error: "TEST_RECIPIENT_NOT_ALLOWED" };
-  }
 
   // 2. Render template
   let rendered: RenderedEmail;

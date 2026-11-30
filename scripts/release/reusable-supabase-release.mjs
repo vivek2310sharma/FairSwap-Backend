@@ -459,6 +459,43 @@ export async function verifyRemotePostflight(environment, candidateId, psqlUrl, 
     }
     return result;
   }
+  if (candidate.communicationGatewayV2) {
+    const verified = psqlQuery(`begin read only;
+      set local statement_timeout = '15s';
+      select (
+        to_regclass('public.email_outbox') is not null
+        and to_regclass('public.security_email_outbox') is not null
+        and (select count(*) = 4 and bool_and(c.relrowsecurity
+          and not has_table_privilege('anon', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          and not has_table_privilege('authenticated', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+          from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where n.nspname = 'public' and c.relname in ('email_providers', 'email_provider_usage',
+            'email_delivery_attempts', 'email_suppressions'))
+        and (select count(*) = 4 and bool_and(
+          daily_budget = 0 and period_budget = 0
+          and (provider = 'resend' or gateway_activated_at is null)
+          and (provider <> 'resend' or not enabled)
+          and (provider <> 'loops' or enabled or suspended_reason is not null))
+          from public.email_providers)
+        and not exists (
+          select 1 from pg_catalog.pg_constraint
+          where conrelid = 'public.email_providers'::regclass
+            and contype = 'c'
+            and pg_catalog.pg_get_constraintdef(oid) ~ '\\m(?:20|40|120|240|500|3300)\\M'
+        )
+        and (select bool_and(to_regprocedure(s) is not null
+          and has_function_privilege('service_role', to_regprocedure(s), 'EXECUTE')
+          and not has_function_privilege('anon', to_regprocedure(s), 'EXECUTE')
+          and not has_function_privilege('authenticated', to_regprocedure(s), 'EXECUTE'))
+          from (values ('public.email_gateway_activated(boolean,text,text[])'),
+           ('public.reserve_email_gateway_attempt(text,uuid,uuid,text[],text)'),
+           ('public.finish_email_gateway_attempt(text,uuid,uuid,uuid,text,text,integer,integer)'),
+           ('public.record_email_gateway_event(text,uuid,text,text)')) as signatures(s))
+      )::text;
+      commit;`, psqlUrl, env, runner, 'postflight_sql').trim();
+    if (verified !== 'true') throw new Error('COMMUNICATION_GATEWAY_V2_POSTFLIGHT_FAILED');
+    return {status: 'verified'};
+  }
   if (candidate.communicationGateway) {
     const verified = psqlQuery(`begin read only;
       set local statement_timeout = '15s';
@@ -1030,8 +1067,8 @@ export function assertRemainingCategoriesLedger(environment, candidate, ledger) 
 const moderationWorkflow = 'vivek2310sharma/FairSwap-Backend/.github/workflows/reusable-supabase-release.yml@refs/heads/main';
 const previousModerationBundle = 'a1007e9d6c9286cbcf7d9caa75e9fdaa62e3273e3414df4d2b7016e5583cffdd';
 const previousEmailBundles = Object.freeze({
-  FairSwapTest: '4de77afe568e4e0b19f744d5c226f41ff1fb62b44a492fd627a51e54fad7c674',
-  FairSwapProd: '76c9cae516294f091ed5b8180d0c866a8756bb4cfd7c5c8d22f90ba316d61c47',
+  FairSwapTest: 'a8e2bb50f1d572fe931660646bfd07d925a35ba0679a5661bfc127961b55923a',
+  FairSwapProd: 'a8e2bb50f1d572fe931660646bfd07d925a35ba0679a5661bfc127961b55923a',
 });
 
 const EDGE_WORKER_SPECS = Object.freeze({
@@ -1070,6 +1107,7 @@ const EDGE_WORKER_SPECS = Object.freeze({
       SET LOCAL statement_timeout = '15s';
       SELECT current_database() = 'postgres' AND current_user = 'postgres'
         AND EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20261130130000')
+        AND EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20261130150000')
         AND to_regclass('public.email_outbox') IS NOT NULL
         AND to_regclass('public.security_email_outbox') IS NOT NULL
         AND EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'process-email-outbox-retries' AND active)
@@ -1079,8 +1117,9 @@ const EDGE_WORKER_SPECS = Object.freeze({
           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relname IN ('email_providers', 'email_provider_usage',
             'email_delivery_attempts', 'email_suppressions'))
-        AND (SELECT count(*) = 4 AND bool_and(gateway_activated_at IS NULL
-          AND (provider <> 'loops' OR NOT enabled))
+        AND (SELECT count(*) = 4
+          AND bool_and(provider <> 'resend' OR NOT enabled)
+          AND bool_and(provider = 'resend' OR gateway_activated_at IS NULL)
           FROM public.email_providers)
         AND (SELECT bool_and(to_regprocedure(s) IS NOT NULL
           AND has_function_privilege('service_role', to_regprocedure(s), 'EXECUTE')
@@ -1113,7 +1152,7 @@ const EDGE_WORKER_SPECS = Object.freeze({
       }),
     }),
     verifyViaCli: true,
-    receiptFields: Object.freeze({gatewayInactive: true, migrationVerified: true}),
+    receiptFields: Object.freeze({migrationVerified: true}),
   },
 });
 
@@ -1472,7 +1511,7 @@ export async function releaseReusable({
     throw new Error('REUSABLE_RELEASE_POST_AD_FAMILY_PHOTO_PARITY_TEST_ONLY');
   }
   const databaseParity = candidate.postAdDatabaseParity === true;
-  const gateway = candidate.communicationGateway === true;
+  const gateway = candidate.communicationGateway === true || candidate.communicationGatewayV2 === true;
   if (gateway && (context.TARGET !== 'test' ||
       (environment === 'FairSwapProd' && !SHA256.test(context.SQL_PROMOTION_TEST_LEDGER_SHA ?? ''))))
     throw new Error('COMMUNICATION_GATEWAY_TEST_EVIDENCE_REQUIRED');

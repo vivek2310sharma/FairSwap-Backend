@@ -58,8 +58,6 @@ if (typeof Deno !== "undefined" && typeof Deno.serve === "function") {
 
     const rawEnv = {
       gateway,
-      testRecipients: gatewayEnvironment(supabaseUrl ?? "") === "test"
-        ? Deno.env.get("EMAIL_GATEWAY_TEST_RECIPIENTS")?.split(",") : undefined,
       checkGatewayActivation: true,
       accountUsageKeys: mode === "active" ? {
         mailtrap: Deno.env.get("MAILTRAP_USAGE_API_TOKEN"),

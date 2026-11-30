@@ -196,6 +196,15 @@ export const CANDIDATES = Object.freeze({
     communicationGateway: true, autoPromote: true,
     requiredLedgerVersions: Object.freeze(['20261122213000']),
   }),
+  'communication-gateway-v2': Object.freeze({
+    id: 'communication-gateway-v2', version: '20261130150000',
+    filename: '20261130150000_communication_gateway_v2.sql',
+    path: 'supabase/forward-migrations/communication-gateway-v2/20261130150000_communication_gateway_v2.sql',
+    sha256: '7499c73b701349ff94e15d73a7b297123c1a24570f37f3dbb1ee0189a382a279',
+    description: 'Remove internal daily/monthly provider quota enforcement and enable Loops eligibility',
+    communicationGatewayV2: true, autoPromote: true,
+    requiredLedgerVersions: Object.freeze(['20261122213000', '20261130130000']),
+  }),
   'account-security-email-v2': Object.freeze({
     id: 'account-security-email-v2',
     version: '20261122213000',
@@ -733,7 +742,7 @@ export function planDispatch({candidateId, target = 'test', inputs = {}, context
     need(target === 'test', 'POST_AD_FAMILY_PHOTO_PARITY_TEST_ONLY');
     return {candidate, target, priorRuns: [], webStagingSha: null, webProductionSha: null};
   }
-  if (candidate.communicationGateway) {
+  if (candidate.communicationGateway || candidate.communicationGatewayV2) {
     need(target === 'test', 'COMMUNICATION_GATEWAY_REQUIRES_TEST_DISPATCH');
     return {candidate, target, priorRuns: [], webStagingSha: null, webProductionSha: null};
   }
