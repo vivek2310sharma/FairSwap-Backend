@@ -1508,7 +1508,10 @@ test('workflow verifies the deployed Web release before any database step and us
 
 test('workflow gates Production behind verified evidence and keeps moderation auto-promotion', () => {
   const yaml = readFileSync(join(process.cwd(), '.github/workflows/reusable-supabase-release.yml'), 'utf8');
-  for (const id of ['accessories-v1-foundation', 'accessories-v1-activation']) assert(yaml.includes(`- ${id}`));
+  for (const id of ['accessories-v1-foundation', 'accessories-v1-activation']) {
+    assert(!yaml.includes(`- ${id}\n`));
+    assert.equal(getCandidate(id).id, id);
+  }
   assert.doesNotMatch(yaml, /^ {10}- moderation-analytics-v1$/m);
   for (const input of ['target:', 'web_staging_sha:', 'web_production_sha:', 'test_foundation_run_id:', 'test_activation_run_id:', 'prod_foundation_run_id:']) assert(yaml.includes(input));
   assert(yaml.includes('requireStageEvidence'));
@@ -2356,7 +2359,10 @@ test('Wearables release fails closed on history, drift, ledger and postflight pr
 
 test('Wearables uses the existing reusable workflow only, with no new secrets and ordered gates', () => {
   const yaml = readFileSync(join(process.cwd(), '.github/workflows/reusable-supabase-release.yml'), 'utf8');
-  for (const id of [WF, WA]) assert.ok(yaml.includes(`- ${id}`));
+  for (const id of [WF, WA]) {
+    assert.ok(!yaml.includes(`- ${id}\n`));
+    assert.equal(getCandidate(id).id, id);
+  }
   for (const input of ['accessories_prod_foundation_run_id:', 'test_e2e_run_id:']) assert.ok(yaml.includes(input));
   assert.equal(readdirSync(join(process.cwd(), '.github/workflows')).filter(f => /wearable/i.test(f)).length, 0);
   assert.ok(yaml.includes('requirePriorCommitEvidence'));
@@ -2770,7 +2776,8 @@ test('Tablets V2 executable Production boundary rejects unverified Test evidence
 
 test('Tablets V2 workflow exposes a separate Test run, carries its ledger hash, and preserves automatic postflight',()=>{
   const yaml=readFileSync('.github/workflows/reusable-supabase-release.yml','utf8');
-  assert.match(yaml,/\n          - tablets-v2-catalogue\n/);
+  assert.doesNotMatch(yaml,/\n          - tablets-v2-catalogue\n/);
+  assert.equal(getCandidate(TV2).id, TV2);
   assert.match(yaml,/test_catalogue_run_id:/);
   const guards = readFileSync('scripts/release/reusable-workflow-guards.mjs', 'utf8');
   assert.match(guards, /test_catalogue_run_id: env\.TEST_CATALOGUE_RUN_ID/);
@@ -5848,7 +5855,13 @@ test('completed standalone releases are absent from the menu; recovery and activ
     assert(!options.includes(id), id);
     assert.equal(getCandidate(id).id, id);
   }
-  for (const id of ['accessories-v1-foundation', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'v3-test-remaining-batch', 'v3-production-disabled-batch', 'v3-goods-batch-activate', 'v3-goods-batch-deactivate']) assert(options.includes(id), id);
+  // Verified installations stay available to historical receipt checks, not new dispatches.
+  for (const id of ["accessories-v1-foundation","accessories-v1-activation","tablets-v1-foundation","tablets-v1-activation","tablets-v2-catalogue","wearables-v11-catalogue","wearables-v1-foundation","wearables-v1-activation","post-ad-quality-release","post-ad-family-photo-parity","post-ad-database-parity-v1","communication-gateway-v1","communication-gateway-v2","communication-gateway-worker-v1","backend-cleanup-v1","listing-moderation-worker-v1"]) {
+    assert(!options.includes(id), id);
+    assert.equal(getCandidate(id).id, id);
+  }
+  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","backend-trigger-acl-v1"]);
+  assert(menu.includes("default: 'backend-trigger-acl-v1'"));
   assert.equal(new Set(options).size, options.length);
 });
 
