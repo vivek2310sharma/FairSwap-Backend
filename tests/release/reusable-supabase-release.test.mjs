@@ -5848,7 +5848,13 @@ test('completed standalone releases are absent from the menu; recovery and activ
     assert(!options.includes(id), id);
     assert.equal(getCandidate(id).id, id);
   }
-  for (const id of ['accessories-v1-foundation', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'v3-test-remaining-batch', 'v3-production-disabled-batch', 'v3-goods-batch-activate', 'v3-goods-batch-deactivate']) assert(options.includes(id), id);
+  // Verified installations stay available to historical receipt checks, not new dispatches.
+  for (const id of ["accessories-v1-foundation","accessories-v1-activation","tablets-v1-foundation","tablets-v1-activation","tablets-v2-catalogue","wearables-v11-catalogue","wearables-v1-foundation","wearables-v1-activation","post-ad-quality-release","post-ad-family-photo-parity","post-ad-database-parity-v1","communication-gateway-v1","communication-gateway-v2","communication-gateway-worker-v1","backend-cleanup-v1","listing-moderation-worker-v1"]) {
+    assert(!options.includes(id), id);
+    assert.equal(getCandidate(id).id, id);
+  }
+  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","backend-trigger-acl-v1"]);
+  assert(menu.includes("default: 'backend-trigger-acl-v1'"));
   assert.equal(new Set(options).size, options.length);
 });
 
