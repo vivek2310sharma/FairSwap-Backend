@@ -166,6 +166,28 @@ export const CANDIDATES = Object.freeze({
     autoPromote: true, verifiedSqlPromotion: 'trigger-function-execute-acl-hardening',
     requiredLedgerVersions: Object.freeze(['20261130100000']),
   }),
+  'moderation-v2-retirement-v1': Object.freeze({
+    id: 'moderation-v2-retirement-v1', version: '20261201120000',
+    filename: '20261201120000_retire_moderation_v2.sql',
+    path: 'supabase/forward-migrations/moderation-v2-retirement/20261201120000_retire_moderation_v2.sql',
+    sha256: '7ac36f31148a6f083daceb596e62725798dd2b3ea32ac3fa80b5dd9612c980c1',
+    statementsSha256: 'eb2c6815a5080e7ff3535043c003229bbb5b733ee3d2f7ac66660a7ff8ee84a2',
+    description: 'Retire Moderation V2 shared-table triggers and public wrappers while preserving evidence and V1 moderation',
+    autoPromote: true, verifiedSqlPromotion: 'retire-moderation-v2',
+    requiredLedgerVersions: Object.freeze([]),
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: Object.freeze([
+        ['20261019213132', 'moderation_v2_c2a_private_foundation'],
+        ['20261019213204', 'moderation_v2_c2a_input_validation'],
+        ['20261019213317', 'moderation_v2_c2b_input_lease'],
+      ]),
+      FairSwapProd: Object.freeze([
+        ['20261018172250', 'moderation_v2_private_foundation'],
+        ['20261018182448', 'moderation_v2_input_validation'],
+        ['20261019102255', 'moderation_v2_input_lease'],
+      ]),
+    }),
+  }),
   'post-ad-quality-release': Object.freeze({
     id: 'post-ad-quality-release', version: '20261129120000',
     filename: '20261129120000_post_ad_quality_release.sql',

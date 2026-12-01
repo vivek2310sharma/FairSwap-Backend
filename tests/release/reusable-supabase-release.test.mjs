@@ -832,7 +832,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -3925,7 +3925,7 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
     assert.equal(productionJobRuns(yaml, {candidate: 'post-ad-family-photo-parity', target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
   }
   assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
-    'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
+    'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
     'taxonomy-v2-foundation', 'v3-provider-neutral-activation']);
 });
 
@@ -5862,7 +5862,7 @@ test('completed standalone releases are absent from the menu; recovery and activ
   }
   assert(!options.includes("backend-trigger-acl-v1"));
   assert.equal(getCandidate("backend-trigger-acl-v1").id, "backend-trigger-acl-v1");
-  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate"]);
+  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1"]);
   assert(menu.includes("default: 'v3-goods-batch-activate'"));
   assert.equal(new Set(options).size, options.length);
 });
@@ -5946,13 +5946,16 @@ test('subprocess diagnostics classify CLI authorization and pgx errors without r
 async function checkProjectBoundConnection(id) {
   const candidate = getCandidate(id);
   const cleanup = id === 'backend-cleanup-v1' || id === 'backend-trigger-acl-v1';
+  const retirement = id === 'moderation-v2-retirement-v1';
   const photoParity = id === 'post-ad-family-photo-parity';
   const databaseParity = id === 'post-ad-database-parity-v1';
   const gateway = id === 'communication-gateway-v1' || id === 'communication-gateway-v2';
-  const statementsSha256 = cleanup ? candidate.statementsSha256 : 'b'.repeat(64);
-  let history = [...new Set([...baseHistory, ...candidate.requiredLedgerVersions, ...(databaseParity ? ['20261130110000'] : [])])].sort();
+  const statementsSha256 = (cleanup || retirement) ? candidate.statementsSha256 : 'b'.repeat(64);
+  const envPrereqs = candidate.requiredLedgerVersionsByEnv?.[REFS.FairSwapTest ? 'FairSwapTest' : ''] ?? [];
+  let history = [...new Set([...baseHistory, ...candidate.requiredLedgerVersions, ...envPrereqs.map(([v]) => v), ...(databaseParity ? ['20261130110000'] : [])])].sort();
+  const envNames = Object.fromEntries(envPrereqs);
   let priorRows = history.map(version => ({
-    version, name: Object.values(CANDIDATES).find(c => c.version === version)?.filename.slice(15, -4) ?? 'fixture',
+    version, name: Object.values(CANDIDATES).find(c => c.version === version)?.filename.slice(15, -4) ?? envNames[version] ?? 'fixture',
     hasStatements: true, statementCount: 1, statementsSha256: 'a'.repeat(64)
   }));
   const postflight = {catalogue_leaf_count:63, owner_context:true, owner_acl:true, conditional_safety:true,
@@ -5996,6 +5999,7 @@ async function checkProjectBoundConnection(id) {
           if (databaseParity && query.includes('exact_bodies_and_environment'))
             return JSON.stringify(Object.fromEntries(DATABASE_PARITY_POSTFLIGHT_KEYS.map(key=>[key,true])));
           if (cleanup && (query.includes('idx_support_tickets_user') || query.includes('handle_listing_before_insert'))) return 'true';
+          if (retirement && query.includes('claim_moderation_v2_input')) return 'true';
           if (gateway && query.includes('gateway_activated_at is null')) return 'true';
           if (query.includes('schema_migrations')) return JSON.stringify(applied ? [...priorRows, {
             version:candidate.version, name:candidate.filename.slice(15,-4), hasStatements:true,
@@ -6079,7 +6083,7 @@ async function checkProjectBoundConnection(id) {
     } finally { rmSync(dir, {recursive:true,force:true}); }
   }
 }
-for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'communication-gateway-v1', 'communication-gateway-v2']) {
+for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'moderation-v2-retirement-v1', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'communication-gateway-v1', 'communication-gateway-v2']) {
   test(`${id} uses a project-bound TLS URL and fails closed before fetch on identity mismatch`,
     () => checkProjectBoundConnection(id));
 }
@@ -6841,5 +6845,326 @@ test('disposable PostgreSQL: backend-trigger-acl-v1 verifies dependencies, revok
     await assert.rejects(brokenDb.exec(sql), /Function is not a trigger or event_trigger function: public\.rls_auto_enable\(\)/);
   } finally {
     await brokenDb.close();
+  }
+});
+
+test('moderation-v2-retirement-v1 reuses verifiedSqlPromotion, requires same-run Test receipt, and recovers Test-success/Prod-failure read-only', async t => {
+  const id = 'moderation-v2-retirement-v1';
+  const {candidate, sha256} = verifyCandidateSha(id);
+  assert.equal(candidate.version, '20261201120000');
+  assert.equal(candidate.filename, '20261201120000_retire_moderation_v2.sql');
+  assert.equal(candidate.autoPromote, true);
+  assert.equal(candidate.verifiedSqlPromotion, 'retire-moderation-v2');
+  const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  const dispatch = {candidate: id, target: 'test', autoPromote: true};
+  const outputs = {sql_promotion_ledger_sha: candidate.statementsSha256};
+  assert.equal(productionJobRuns(yaml, dispatch), false);
+  assert.equal(productionJobRuns(yaml, {...dispatch, outputs}), true);
+  assert.equal(productionJobRuns(yaml, {...dispatch, outputs, verifyTest: 'failure'}), false);
+  assert.equal(productionJobRuns(yaml, {...dispatch, outputs, test: 'failure'}), false);
+  for (const target of ['production', 'adopt']) {
+    assert.equal(productionJobRuns(yaml, {...dispatch, target, test: 'skipped', verifyTest: 'skipped'}), false);
+  }
+  assert.ok(yaml.includes("|| inputs.candidate == 'moderation-v2-retirement-v1' }}"));
+  assert.equal(candidate.statementsSha256, 'eb2c6815a5080e7ff3535043c003229bbb5b733ee3d2f7ac66660a7ff8ee84a2');
+  assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapTest.map(([v]) => v), ['20261019213132', '20261019213204', '20261019213317']);
+  assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapProd.map(([v]) => v), ['20261018172250', '20261018182448', '20261019102255']);
+  assert.equal(sha256, candidate.sha256);
+  assert.equal(planDispatch({candidateId: id, target: 'test'}).target, 'test');
+  for (const target of ['production', 'adopt']) {
+    assert.throws(() => planDispatch({candidateId: id, target}), /SQL_PROMOTION_REQUIRES_TEST_DISPATCH/);
+  }
+  const noTools = () => assert.fail('Must refuse before database access');
+  await assert.rejects(
+    () => releaseReusable({candidateId: id, environment: 'FairSwapProd', context: {TARGET: 'test'}, runner: noTools}),
+    /REUSABLE_RELEASE_SQL_PROMOTION_TEST_EVIDENCE_REQUIRED/
+  );
+  await assert.rejects(
+    () => releaseReusable({candidateId: id, environment: 'FairSwapProd', context: {TARGET: 'test', SQL_PROMOTION_TEST_LEDGER_SHA: 'd'.repeat(64)}, runner: noTools}),
+    /REUSABLE_RELEASE_SQL_PROMOTION_TEST_EVIDENCE_REQUIRED/
+  );
+  const context = {GITHUB_SHA: 'a'.repeat(40), GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1'};
+  const receipt = {
+    candidateId: id, migrationVersion: candidate.version, migrationFile: candidate.filename,
+    migrationSha256: candidate.sha256, environment: 'FairSwapTest', projectRef: REFS.FairSwapTest,
+    reviewedCommit: context.GITHUB_SHA, releaseWorkflowRun: context.GITHUB_RUN_ID,
+    releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT, dryRunPending: [candidate.filename],
+    status: 'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED', postflightVerified: true,
+    postflightScope: candidate.verifiedSqlPromotion, ledgerStatementsSha256: candidate.statementsSha256,
+  };
+  assert.equal(verifySqlPromotionReceipt(receipt, context, candidate), candidate.statementsSha256);
+  assert.throws(() => verifySqlPromotionReceipt({...receipt, ledgerStatementsSha256: 'd'.repeat(64)}, context, candidate), /REUSABLE_RELEASE_SQL_PROMOTION_TEST_RECEIPT_INVALID/);
+  const resumed = {...receipt, status: 'ALREADY_APPLIED_VERIFIED', dryRunPending: []};
+  assert.equal(verifySqlPromotionReceipt(resumed, context, candidate), candidate.statementsSha256);
+
+  // Test-success / Production-failure recovery with environment-specific V2 ledger prerequisites
+  const dir = mkdtempSync(join(tmpdir(), 'fs-mod-v2-retire-recovery-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const appliedEnvs = new Set(['FairSwapTest']);
+  let prodPostflightPasses = false;
+  const calls = [];
+  const runner = (cmd, args) => {
+    if (cmd === 'supabase' && args.includes('--version')) return '2.117.0\n';
+    if (cmd === 'supabase' && args.includes('init')) return '';
+    const url = args[args.indexOf(cmd === 'psql' ? '-d' : '--db-url') + 1];
+    const envName = new URL(url).username.endsWith(REFS.FairSwapTest) ? 'FairSwapTest' : 'FairSwapProd';
+    const envPrereqs = candidate.requiredLedgerVersionsByEnv[envName];
+    const envHistory = [...baseHistory, ...envPrereqs.map(([v]) => v)].sort();
+    const isApplied = appliedEnvs.has(envName);
+    if (cmd === 'psql') {
+      const q = args.at(-1);
+      if (q.includes('current_database()')) return 'postgres|postgres\n';
+      if (q.includes('claim_moderation_v2_input')) {
+        calls.push(`${envName}:postflight`);
+        return envName === 'FairSwapTest' || prodPostflightPasses ? 'true\n' : 'false\n';
+      }
+      if (q.includes('schema_migrations')) {
+        const nameMap = Object.fromEntries(envPrereqs);
+        const rows = envHistory.map(v => ({version: v, name: nameMap[v] ?? 'fixture', hasStatements: true, statementCount: 1, statementsSha256: 'a'.repeat(64)}));
+        if (isApplied) rows.push({version: candidate.version, name: candidate.filename.slice(15, -4), hasStatements: true, statementCount: 9, statementsSha256: candidate.statementsSha256});
+        return JSON.stringify(rows);
+      }
+      assert.fail('Unexpected SQL');
+    }
+    if (args.includes('fetch')) {
+      const ws = args[args.indexOf('--workdir') + 1];
+      mkdirSync(join(ws, 'supabase/migrations'), {recursive: true});
+      envHistory.forEach(v => writeFileSync(join(ws, 'supabase/migrations', `${v}_fixture.sql`), '-- fixture'));
+      return '';
+    }
+    if (args.includes('list')) return ledger(isApplied ? [...envHistory, candidate.version] : envHistory);
+    if (args.includes('--dry-run')) { calls.push(`${envName}:dry-run`); return `Applying migration ${candidate.filename}...`; }
+    if (args.includes('push')) { calls.push(`${envName}:apply`); appliedEnvs.add(envName); return ''; }
+    assert.fail('Unexpected command');
+  };
+  const testRecovery = await releaseReusable({candidateId: id, environment: 'FairSwapTest', context: {...baseEnv, ...context, TARGET: 'test'}, receiptDir: dir, runner});
+  assert.equal(testRecovery.status, 'ALREADY_APPLIED_VERIFIED');
+  const prodCtx = {...baseEnv, ...context, TARGET: 'test', SQL_PROMOTION_TEST_LEDGER_SHA: verifySqlPromotionReceipt(testRecovery, context, candidate)};
+  await assert.rejects(releaseReusable({candidateId: id, environment: 'FairSwapProd', context: prodCtx, receiptDir: dir, runner}), /MODERATION_V2_RETIREMENT_POSTFLIGHT_FAILED/);
+  assert.ok(calls.includes('FairSwapProd:apply'));
+  calls.length = 0;
+  prodPostflightPasses = true;
+  const prodRecovery = await releaseReusable({candidateId: id, environment: 'FairSwapProd', context: prodCtx, receiptDir: dir, runner});
+  assert.equal(prodRecovery.status, 'ALREADY_APPLIED_VERIFIED');
+  assert.equal(prodRecovery.testLedgerStatementsSha256, candidate.statementsSha256);
+  assert.deepEqual(calls, ['FairSwapProd:postflight']);
+  await assert.rejects(() => verifyRemotePostflight('FairSwapTest', id, 'postgres://mock', {}, () => 'false\n'), /MODERATION_V2_RETIREMENT_POSTFLIGHT_FAILED/);
+});
+
+test('disposable PostgreSQL: moderation-v2-retirement-v1 fail-closed checks, V1 return, evidence & IDV preservation, and listing lifecycle regressions',
+  {skip: PGlite ? false : 'Pinned PGlite unavailable in auxiliary CI job', timeout: 120000}, async () => {
+  const {candidate} = verifyCandidateSha('moderation-v2-retirement-v1');
+  const migrationSql = readFileSync(candidate.path, 'utf8');
+  const v2Paths = [
+    'supabase/forward-migrations/moderation-v2/20261018172250_moderation_v2_private_foundation.sql',
+    'supabase/forward-migrations/moderation-v2/20261018182448_moderation_v2_input_validation.sql',
+    'supabase/forward-migrations/moderation-v2/20261019102255_moderation_v2_input_lease.sql',
+  ];
+
+  const setupBaseAndV2 = async (db) => {
+    await db.exec(`
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN; END IF;
+      END $$;
+      CREATE SCHEMA IF NOT EXISTS app_security;
+      CREATE TYPE public.listing_status_enum AS ENUM ('draft','pending_review','active','reserved','sold','rejected','paused','expired','removed');
+      CREATE TYPE public.moderation_request_status AS ENUM ('pending','claimed','retry','completed','failed','superseded');
+      CREATE TABLE public.app_system_settings (
+        setting_key text PRIMARY KEY,
+        setting_value text NOT NULL,
+        description text,
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+      INSERT INTO public.app_system_settings (setting_key, setting_value) VALUES
+        ('moderation_automation_enabled', 'true'),
+        ('identity_verification_required', 'true');
+      CREATE TABLE public.listings (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        seller_id uuid NOT NULL DEFAULT gen_random_uuid(),
+        title text NOT NULL,
+        description text,
+        status public.listing_status_enum NOT NULL DEFAULT 'draft',
+        revision integer NOT NULL DEFAULT 1,
+        published_at timestamptz,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE public.listing_media (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        listing_id uuid NOT NULL REFERENCES public.listings(id) ON DELETE CASCADE,
+        display_order integer NOT NULL DEFAULT 0,
+        processing_status text NOT NULL DEFAULT 'ready',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE public.listing_moderation_requests (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        listing_id uuid NOT NULL REFERENCES public.listings(id) ON DELETE CASCADE,
+        listing_revision integer NOT NULL,
+        generation_id uuid NOT NULL DEFAULT gen_random_uuid(),
+        status public.moderation_request_status NOT NULL DEFAULT 'pending',
+        evaluated_title text NOT NULL,
+        evaluated_description text,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE public.idv_consent_withdrawals (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL);
+      CREATE TABLE public.idv_revocations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL);
+      CREATE OR REPLACE FUNCTION app_security.trg_fn_identity_gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+      CREATE TRIGGER trg_identity_gate BEFORE INSERT OR UPDATE ON public.listings FOR EACH ROW EXECUTE FUNCTION app_security.trg_fn_identity_gate();
+      CREATE TRIGGER trg_identity_gate BEFORE INSERT ON public.listing_media FOR EACH ROW EXECUTE FUNCTION app_security.trg_fn_identity_gate();
+      CREATE OR REPLACE FUNCTION public.handle_listing_moderation_enqueue() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF (TG_OP = 'INSERT' AND NEW.status = 'pending_review')
+           OR (TG_OP = 'UPDATE' AND (
+                (OLD.status IS DISTINCT FROM NEW.status AND NEW.status = 'pending_review')
+                OR (NEW.status = 'pending_review' AND NEW.revision > OLD.revision)
+              )) THEN
+          UPDATE public.listing_moderation_requests SET status = 'superseded', updated_at = now()
+            WHERE listing_id = NEW.id AND status IN ('pending', 'claimed', 'retry');
+          INSERT INTO public.listing_moderation_requests (listing_id, listing_revision, evaluated_title, evaluated_description)
+            VALUES (NEW.id, NEW.revision, NEW.title, NEW.description);
+        END IF;
+        RETURN NEW;
+      END; $$;
+      CREATE TRIGGER trg_listing_moderation_enqueue AFTER INSERT OR UPDATE ON public.listings FOR EACH ROW EXECUTE FUNCTION public.handle_listing_moderation_enqueue();
+      CREATE OR REPLACE FUNCTION app_security.trg_fn_notify_moderation_worker() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+      CREATE TRIGGER trg_moderation_request_immediate_dispatch AFTER INSERT ON public.listing_moderation_requests FOR EACH ROW EXECUTE FUNCTION app_security.trg_fn_notify_moderation_worker();
+    `);
+    for (const p of v2Paths) await db.exec(readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
+  };
+
+  let postflightSql;
+  await verifyRemotePostflight('FairSwapTest', 'moderation-v2-retirement-v1', 'postgres://mock', {}, (_cmd, args) => {
+    postflightSql = args.at(-1);
+    return 'true';
+  });
+
+  // 1. Test-like environment: 5 V2 triggers, 13 protected pending_review listings, 26 seal_bundles, 130 seal_objects
+  const testDb = new PGlite();
+  try {
+    await setupBaseAndV2(testDb);
+    await testDb.exec(`
+      CREATE TABLE app_moderation_v2.seal_bundles (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), listing_id uuid NOT NULL);
+      ALTER TABLE app_moderation_v2.seal_bundles ENABLE ROW LEVEL SECURITY;
+      CREATE TABLE app_moderation_v2.seal_objects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bundle_id uuid NOT NULL REFERENCES app_moderation_v2.seal_bundles(id));
+      ALTER TABLE app_moderation_v2.seal_objects ENABLE ROW LEVEL SECURITY;
+      CREATE FUNCTION app_moderation_v2.p3_capture_actor() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END; END; $$;
+      CREATE FUNCTION app_moderation_v2.p3_row_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+      DECLARE lid uuid;
+      BEGIN
+        IF TG_TABLE_NAME = 'listings' THEN lid := COALESCE(NEW.id, OLD.id); ELSE lid := COALESCE(NEW.listing_id, OLD.listing_id); END IF;
+        IF EXISTS (SELECT 1 FROM app_moderation_v2.seal_bundles WHERE listing_id = lid) THEN
+          RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'Trusted registry transition required';
+        END IF;
+        RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+      END; $$;
+      CREATE FUNCTION app_moderation_v2.p3_exclude_v1() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM app_moderation_v2.seal_bundles WHERE listing_id = NEW.listing_id) THEN RETURN NULL; END IF;
+        RETURN NEW;
+      END; $$;
+      CREATE TRIGGER zzzy_p3_capture_actor BEFORE INSERT OR UPDATE OR DELETE ON public.listings FOR EACH ROW EXECUTE FUNCTION app_moderation_v2.p3_capture_actor();
+      CREATE TRIGGER zzzz_p3_registry_guard BEFORE INSERT OR UPDATE OR DELETE ON public.listings FOR EACH ROW EXECUTE FUNCTION app_moderation_v2.p3_row_guard();
+      CREATE TRIGGER zzzy_p3_capture_actor BEFORE INSERT OR UPDATE OR DELETE ON public.listing_media FOR EACH ROW EXECUTE FUNCTION app_moderation_v2.p3_capture_actor();
+      CREATE TRIGGER zzzz_p3_registry_guard BEFORE INSERT OR UPDATE OR DELETE ON public.listing_media FOR EACH ROW EXECUTE FUNCTION app_moderation_v2.p3_row_guard();
+      CREATE TRIGGER aaa_p3_exclude_v1 BEFORE INSERT ON public.listing_moderation_requests FOR EACH ROW EXECUTE FUNCTION app_moderation_v2.p3_exclude_v1();
+
+      WITH created_listings AS (
+        INSERT INTO public.listings (title, description, status, revision)
+        SELECT 'Protected Listing ' || g, 'Desc ' || g, 'pending_review', 1
+        FROM generate_series(1, 13) g
+        RETURNING id, title, description
+      ),
+      v2_reqs AS (
+        INSERT INTO app_moderation_v2.requests (listing_id, listing_revision, policy_version, request_lane, phase, status, original_title, original_description)
+        SELECT id, 1, 'fairswap_moderation_v2.0.0', 'enforce', 'evaluation', 'prepared', title, description FROM created_listings
+      ),
+      bundles AS (
+        INSERT INTO app_moderation_v2.seal_bundles (listing_id)
+        SELECT id FROM created_listings, generate_series(1, 2)
+        RETURNING id
+      )
+      INSERT INTO app_moderation_v2.seal_objects (bundle_id)
+      SELECT id FROM bundles, generate_series(1, 5);
+    `);
+
+    // Fail-closed checks: active V2 setting, unexpected routine reference
+    await testDb.exec(`BEGIN; UPDATE public.app_system_settings SET setting_value = 'true' WHERE setting_key = 'moderation_v2_enabled';`);
+    await assert.rejects(testDb.exec(migrationSql), /Moderation V2 must be disabled before retirement/);
+    await testDb.exec('ROLLBACK;');
+
+    await testDb.exec(`BEGIN; CREATE FUNCTION public.stale_v2_caller() RETURNS void LANGUAGE sql AS $$ SELECT 1; /* claim_moderation_v2_input */ $$;`);
+    await assert.rejects(testDb.exec(migrationSql), /Routine public\.stale_v2_caller still references Moderation V2/);
+    await testDb.exec('ROLLBACK;');
+
+    // Apply retirement migration
+    await testDb.exec(migrationSql);
+
+    // Postflight passes initially, and remains valid if the V1 worker processes a requeued request before verification
+    const pf = await testDb.exec(postflightSql);
+    assert.deepEqual(pf.flatMap(r => r.rows).map(r => Object.values(r)[0]), ['true']);
+    await testDb.exec(`
+      UPDATE public.listing_moderation_requests
+      SET status = 'completed'
+      WHERE id = (SELECT id FROM public.listing_moderation_requests ORDER BY created_at LIMIT 1);
+    `);
+    const pfAfterWorker = await testDb.exec(postflightSql);
+    assert.deepEqual(pfAfterWorker.flatMap(r => r.rows).map(r => Object.values(r)[0]), ['true']);
+    await testDb.exec(`
+      UPDATE public.listing_moderation_requests
+      SET status = 'pending'
+      WHERE status = 'completed';
+    `);
+
+    // Evidence preserved, 13 listings still pending_review (never auto-approved), 13 V1 pending requests created
+    const counts = (await testDb.query(`
+      SELECT
+        (SELECT count(*) FROM public.listings WHERE status = 'pending_review' AND published_at IS NULL)::int AS pending_listings,
+        (SELECT count(*) FROM public.listing_moderation_requests WHERE status = 'pending')::int AS v1_pending,
+        (SELECT count(*) FROM app_moderation_v2.seal_bundles)::int AS bundles,
+        (SELECT count(*) FROM app_moderation_v2.seal_objects)::int AS objects,
+        (SELECT count(*) FROM app_moderation_v2.requests)::int AS v2_requests,
+        (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_identity_gate' AND tgenabled = 'O')::int AS idv_triggers,
+        (SELECT to_regclass('public.idv_consent_withdrawals') IS NOT NULL AND to_regclass('public.idv_revocations') IS NOT NULL) AS idv_tables
+    `)).rows[0];
+    assert.deepEqual(counts, {pending_listings: 13, v1_pending: 13, bundles: 26, objects: 130, v2_requests: 13, idv_triggers: 2, idv_tables: true});
+
+    // Regression: listing creation, editing, media, and publication all succeed under V1
+    await testDb.exec(`
+      DO $$
+      DECLARE
+        protected_id uuid;
+        new_id uuid;
+        media_id uuid;
+      BEGIN
+        SELECT id INTO protected_id FROM public.listings ORDER BY created_at LIMIT 1;
+        UPDATE public.listings SET title = 'Edited Protected Listing', revision = revision + 1 WHERE id = protected_id;
+        INSERT INTO public.listing_media (listing_id, display_order) VALUES (protected_id, 1) RETURNING id INTO media_id;
+        UPDATE public.listing_media SET display_order = 2 WHERE id = media_id;
+        DELETE FROM public.listing_media WHERE id = media_id;
+        UPDATE public.listings SET status = 'active', published_at = now() WHERE id = protected_id;
+        INSERT INTO public.listings (title, description, status) VALUES ('New Listing', 'Fresh', 'draft') RETURNING id INTO new_id;
+        UPDATE public.listings SET status = 'pending_review' WHERE id = new_id;
+        IF NOT EXISTS (SELECT 1 FROM public.listing_moderation_requests WHERE listing_id = new_id AND status = 'pending') THEN
+          RAISE EXCEPTION 'Expected V1 moderation request for newly submitted listing';
+        END IF;
+        UPDATE public.listings SET status = 'active', published_at = now() WHERE id = new_id;
+      END $$;
+    `);
+  } finally {
+    await testDb.close();
+  }
+
+  // 2. Production-like environment: 0 V2 triggers, 0 V2 requests, 0 seal_bundles
+  const prodDb = new PGlite();
+  try {
+    await setupBaseAndV2(prodDb);
+    await prodDb.exec(migrationSql);
+    const pf = await prodDb.exec(postflightSql);
+    assert.deepEqual(pf.flatMap(r => r.rows).map(r => Object.values(r)[0]), ['true']);
+  } finally {
+    await prodDb.close();
   }
 });

@@ -445,6 +445,63 @@ export async function verifyRemotePostflight(environment, candidateId, psqlUrl, 
     if (verified !== 'true') throw new Error('TRIGGER_ACL_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
+  if (candidate.id === 'moderation-v2-retirement-v1') {
+    const verified = psqlQuery(`BEGIN READ ONLY;
+      SET LOCAL statement_timeout = '15s';
+      SELECT (
+        (SELECT setting_value FROM public.app_system_settings WHERE setting_key = 'moderation_v2_enabled') = 'false'
+        AND (SELECT setting_value FROM public.app_system_settings WHERE setting_key = 'moderation_v2_mode') = 'disabled'
+        AND (SELECT setting_value FROM public.app_system_settings WHERE setting_key = 'moderation_automation_enabled') IN ('true', 'false')
+        AND NOT EXISTS (SELECT 1 FROM app_moderation_v2.policy_registry WHERE is_approved = true)
+        AND NOT EXISTS (
+          SELECT 1
+          FROM pg_catalog.pg_trigger t
+          JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+          JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+          WHERE NOT t.tgisinternal
+            AND t.tgenabled <> 'D'
+            AND c.relnamespace <> n.oid
+            AND n.nspname = 'app_moderation_v2'
+        )
+        AND pg_catalog.to_regprocedure('public.claim_moderation_v2_input(text,text,integer)') IS NULL
+        AND pg_catalog.to_regprocedure('public.heartbeat_moderation_v2_input(text,uuid,uuid,text,integer)') IS NULL
+        AND pg_catalog.to_regprocedure('public.finalize_moderation_v2_input(text,uuid,uuid,text,jsonb)') IS NULL
+        AND EXISTS (
+          SELECT 1 FROM pg_catalog.pg_trigger
+          WHERE tgrelid = 'public.listings'::regclass
+            AND tgname = 'trg_listing_moderation_enqueue'
+            AND NOT tgisinternal AND tgenabled = 'O'
+        )
+        AND EXISTS (
+          SELECT 1 FROM pg_catalog.pg_trigger
+          WHERE tgrelid = 'public.listing_moderation_requests'::regclass
+            AND tgname = 'trg_moderation_request_immediate_dispatch'
+            AND NOT tgisinternal AND tgenabled = 'O'
+        )
+        AND (
+          SELECT count(*) = 3 AND bool_and(rowsecurity)
+          FROM pg_catalog.pg_tables
+          WHERE schemaname = 'app_moderation_v2'
+            AND tablename IN ('requests', 'input_claims', 'input_results')
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM public.listings l
+          WHERE l.status = 'pending_review'::public.listing_status_enum
+            AND EXISTS (SELECT 1 FROM app_moderation_v2.requests v2r WHERE v2r.listing_id = l.id)
+            AND NOT EXISTS (
+              SELECT 1 FROM public.listing_moderation_requests r
+              WHERE r.listing_id = l.id
+                AND r.listing_revision = l.revision
+                AND r.status IN ('pending', 'claimed', 'retry', 'completed', 'failed')
+            )
+        )
+      )::text;
+      COMMIT;`, psqlUrl, env, runner, 'postflight_sql').trim();
+    if (verified !== 'true') throw new Error('MODERATION_V2_RETIREMENT_POSTFLIGHT_FAILED');
+    return {status: 'verified'};
+  }
   if (candidate.accountSecurityEmail) {
     const query = [
       'BEGIN READ ONLY;',
@@ -1883,6 +1940,12 @@ export async function releaseReusable({
           throw new Error(`REUSABLE_RELEASE_${label}_PREREQUISITE_LEDGER_MISMATCH`);
         }
 
+      }
+      for (const [version, expectedName] of candidate.requiredLedgerVersionsByEnv?.[environment] ?? []) {
+        const row = ledgerBefore.find(entry => entry.version === version);
+        if (!row?.hasStatements || row.name !== expectedName) {
+          throw new Error(`REUSABLE_RELEASE_${label}_PREREQUISITE_LEDGER_MISMATCH`);
+        }
       }
       if (wearables && environment === 'FairSwapProd') {
         // Production Accessories predates the pipeline: both installed rows (foundation and activation) must be exactly the
