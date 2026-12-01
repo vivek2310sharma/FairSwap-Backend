@@ -832,7 +832,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -3917,7 +3917,7 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
   for (const target of ['test', 'production', 'adopt']) {
     assert.equal(productionJobRuns(yaml, {candidate: 'post-ad-family-photo-parity', target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
   }
-  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
+  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
     'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
     'taxonomy-v2-foundation', 'v3-provider-neutral-activation']);
 });
@@ -5930,7 +5930,7 @@ test('subprocess diagnostics classify CLI authorization and pgx errors without r
 
 async function checkProjectBoundConnection(id) {
   const candidate = getCandidate(id);
-  const cleanup = id === 'backend-cleanup-v1';
+  const cleanup = id === 'backend-cleanup-v1' || id === 'backend-trigger-acl-v1';
   const photoParity = id === 'post-ad-family-photo-parity';
   const databaseParity = id === 'post-ad-database-parity-v1';
   const gateway = id === 'communication-gateway-v1' || id === 'communication-gateway-v2';
@@ -5980,7 +5980,7 @@ async function checkProjectBoundConnection(id) {
           if (photoParity && query.includes('impl_submit_test_family')) return query.includes('family_photo_parity') ? JSON.stringify({family_photo_parity:true}) : 'true';
           if (databaseParity && query.includes('exact_bodies_and_environment'))
             return JSON.stringify(Object.fromEntries(DATABASE_PARITY_POSTFLIGHT_KEYS.map(key=>[key,true])));
-          if (cleanup && query.includes('idx_support_tickets_user')) return 'true';
+          if (cleanup && (query.includes('idx_support_tickets_user') || query.includes('handle_listing_before_insert'))) return 'true';
           if (gateway && query.includes('gateway_activated_at is null')) return 'true';
           if (query.includes('schema_migrations')) return JSON.stringify(applied ? [...priorRows, {
             version:candidate.version, name:candidate.filename.slice(15,-4), hasStatements:true,
@@ -6064,7 +6064,7 @@ async function checkProjectBoundConnection(id) {
     } finally { rmSync(dir, {recursive:true,force:true}); }
   }
 }
-for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'communication-gateway-v1', 'communication-gateway-v2']) {
+for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'communication-gateway-v1', 'communication-gateway-v2']) {
   test(`${id} uses a project-bound TLS URL and fails closed before fetch on identity mismatch`,
     () => checkProjectBoundConnection(id));
 }
@@ -6558,4 +6558,273 @@ test('communication gateway worker promotes only verified source, prerequisites 
   assert.equal(prodReceipt.bundleSha256, sha256);
   assert.deepEqual(uploads, [REFS.FairSwapTest, REFS.FairSwapProd]);
   assert.deepEqual(cliDownloads, [REFS.FairSwapTest, REFS.FairSwapTest, REFS.FairSwapTest, REFS.FairSwapProd, REFS.FairSwapProd]);
+});
+
+test('backend-trigger-acl-v1 reuses verifiedSqlPromotion, requires same-run Test receipt, and recovers Test-success/Prod-failure read-only', async t => {
+  const id = 'backend-trigger-acl-v1';
+  const {candidate} = verifyCandidateSha(id);
+  assert.equal(candidate.version, '20261130160000');
+  assert.equal(candidate.filename, '20261130160000_backend_trigger_acl_v1.sql');
+  assert.equal(candidate.autoPromote, true);
+  assert.equal(candidate.verifiedSqlPromotion, 'trigger-function-execute-acl-hardening');
+  assert.equal(candidate.statementsSha256, '345f4f2f74a411a4d2aff4a7eb6d1047643a4772a0da3c2e31b1a5a8b823a6d0');
+  for (const target of ['production', 'adopt']) {
+    assert.throws(() => planDispatch({candidateId: id, target}), /SQL_PROMOTION_REQUIRES_TEST_DISPATCH/);
+  }
+  const context = {GITHUB_SHA: 'a'.repeat(40), GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1'};
+  const receipt = {
+    candidateId: id, migrationVersion: candidate.version, migrationFile: candidate.filename,
+    migrationSha256: candidate.sha256, environment: 'FairSwapTest', projectRef: REFS.FairSwapTest,
+    reviewedCommit: context.GITHUB_SHA, releaseWorkflowRun: context.GITHUB_RUN_ID,
+    releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT, dryRunPending: [candidate.filename],
+    status: 'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED', postflightVerified: true,
+    postflightScope: candidate.verifiedSqlPromotion, ledgerStatementsSha256: candidate.statementsSha256,
+  };
+  assert.equal(verifySqlPromotionReceipt(receipt, context, candidate), candidate.statementsSha256);
+  const resumed = {...receipt, status: 'ALREADY_APPLIED_VERIFIED', dryRunPending: []};
+  assert.equal(verifySqlPromotionReceipt(resumed, context, candidate), candidate.statementsSha256);
+
+  const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  const options = {candidate: id, target: 'test', autoPromote: true};
+  const outputs = {sql_promotion_ledger_sha: candidate.statementsSha256};
+  assert.equal(productionJobRuns(yaml, options), false);
+  assert.equal(productionJobRuns(yaml, {...options, outputs}), true);
+  assert.equal(productionJobRuns(yaml, {...options, outputs, verifyTest: 'failure'}), false);
+  assert.equal(productionJobRuns(yaml, {...options, target: 'production', test: 'skipped', verifyTest: 'skipped'}), false);
+
+  // Test-success / Production-failure recovery: Test is already applied and recovers read-only,
+  // Production fails postflight once after apply, then recovers read-only on retry without re-pushing.
+  const dir = mkdtempSync(join(tmpdir(), 'fs-trigger-acl-recovery-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const history = [...baseHistory, ...candidate.requiredLedgerVersions].sort();
+  const appliedEnvs = new Set(['FairSwapTest']);
+  let prodPostflightPasses = false;
+  const calls = [];
+  const runner = (cmd, args) => {
+    if (cmd === 'supabase' && args.includes('--version')) return '2.117.0\n';
+    if (cmd === 'supabase' && args.includes('init')) return '';
+    const url = args[args.indexOf(cmd === 'psql' ? '-d' : '--db-url') + 1];
+    const envName = new URL(url).username.endsWith(REFS.FairSwapTest) ? 'FairSwapTest' : 'FairSwapProd';
+    const isApplied = appliedEnvs.has(envName);
+    if (cmd === 'psql') {
+      const q = args.at(-1);
+      if (q.includes('current_database()')) return 'postgres|postgres\n';
+      if (q.includes('handle_listing_before_insert')) {
+        calls.push(`${envName}:postflight`);
+        return envName === 'FairSwapTest' || prodPostflightPasses ? 'true\n' : 'false\n';
+      }
+      if (q.includes('schema_migrations')) {
+        const rows = history.map(v => ({version: v, name: v === '20261130100000' ? 'backend_cleanup_v1' : 'fixture', hasStatements: true, statementCount: 1, statementsSha256: 'a'.repeat(64)}));
+        if (isApplied) rows.push({version: candidate.version, name: candidate.filename.slice(15, -4), hasStatements: true, statementCount: 5, statementsSha256: candidate.statementsSha256});
+        return JSON.stringify(rows);
+      }
+      assert.fail('Unexpected SQL');
+    }
+    if (args.includes('fetch')) {
+      const ws = args[args.indexOf('--workdir') + 1];
+      mkdirSync(join(ws, 'supabase/migrations'), {recursive: true});
+      history.forEach(v => writeFileSync(join(ws, 'supabase/migrations', `${v}_fixture.sql`), '-- fixture'));
+      return '';
+    }
+    if (args.includes('list')) return ledger(isApplied ? [...history, candidate.version] : history);
+    if (args.includes('--dry-run')) { calls.push(`${envName}:dry-run`); return `Applying migration ${candidate.filename}...`; }
+    if (args.includes('push')) { calls.push(`${envName}:apply`); appliedEnvs.add(envName); return ''; }
+    assert.fail('Unexpected command');
+  };
+
+  const testRecovery = await releaseReusable({candidateId: id, environment: 'FairSwapTest', context: {...baseEnv, ...context, TARGET: 'test'}, receiptDir: dir, runner});
+  assert.equal(testRecovery.status, 'ALREADY_APPLIED_VERIFIED');
+  assert.deepEqual(testRecovery.dryRunPending, []);
+  const prodCtx = {...baseEnv, ...context, TARGET: 'test', SQL_PROMOTION_TEST_LEDGER_SHA: verifySqlPromotionReceipt(testRecovery, context, candidate)};
+  await assert.rejects(releaseReusable({candidateId: id, environment: 'FairSwapProd', context: prodCtx, receiptDir: dir, runner}), /TRIGGER_ACL_POSTFLIGHT_FAILED/);
+  assert.ok(calls.includes('FairSwapProd:apply'));
+  calls.length = 0;
+  prodPostflightPasses = true;
+  const prodRecovery = await releaseReusable({candidateId: id, environment: 'FairSwapProd', context: prodCtx, receiptDir: dir, runner});
+  assert.equal(prodRecovery.status, 'ALREADY_APPLIED_VERIFIED');
+  assert.equal(prodRecovery.testLedgerStatementsSha256, candidate.statementsSha256);
+  assert.deepEqual(calls, ['FairSwapProd:postflight']);
+});
+
+test('disposable PostgreSQL: backend-trigger-acl-v1 verifies dependencies, revokes client EXECUTE, preserves service_role and trigger execution',
+  {skip: PGlite ? false : 'Pinned PGlite unavailable in auxiliary CI job', timeout: 120000}, async () => {
+  const id = 'backend-trigger-acl-v1';
+  const {fullPath} = verifyCandidateSha(id);
+  const sql = readFileSync(fullPath, 'utf8');
+  const sharedTriggerFns = [
+    'handle_listing_before_insert',
+    'handle_listing_before_update',
+    'handle_listing_media_after_insert',
+    'handle_listing_media_after_processing_update',
+    'handle_listing_media_before_delete',
+    'handle_listing_media_before_insert',
+    'handle_listing_media_reorder_statement',
+    'handle_listing_moderation_enqueue',
+    'handle_listing_slug_change',
+    'handle_listing_status_transition',
+    'trg_fn_listing_transition_notification',
+    'validate_listing_cover_photo',
+  ];
+  const testOnlyTriggerFns = [
+    'handle_support_message_before_insert',
+    'handle_support_ticket_before_insert',
+  ];
+
+  const setupFixture = async (db, {includeTestOnly = true} = {}) => {
+    await db.exec(`
+      create role anon nologin;
+      create role authenticated nologin;
+      create role service_role nologin;
+      create table public.listings_acl_probe (id integer generated always as identity primary key, title text not null, slug text);
+      create table public.listing_notifications_probe (listing_id integer not null, event text not null);
+      create table public.event_trigger_probe (fired integer not null default 0);
+      grant select, insert on public.listings_acl_probe to authenticated;
+      grant usage, select on all sequences in schema public to authenticated;
+      create function public.rls_auto_enable() returns event_trigger language plpgsql security definer set search_path = '' as $$
+      begin
+        insert into public.event_trigger_probe (fired) values (1);
+      end $$;
+      create event trigger trg_rls_auto_enable on ddl_command_end execute function public.rls_auto_enable();
+    `);
+    for (const fn of sharedTriggerFns) {
+      if (fn === 'handle_listing_before_insert') {
+        await db.exec(`
+          create function public.handle_listing_before_insert() returns trigger language plpgsql as $$
+          begin
+            new.slug := lower(replace(new.title, ' ', '-'));
+            return new;
+          end $$;
+        `);
+      } else if (fn === 'trg_fn_listing_transition_notification') {
+        await db.exec(`
+          create function public.trg_fn_listing_transition_notification() returns trigger language plpgsql security definer set search_path = '' as $$
+          begin
+            insert into public.listing_notifications_probe (listing_id, event) values (new.id, 'created');
+            return new;
+          end $$;
+        `);
+      } else {
+        await db.exec(`create function public.${fn}() returns trigger language plpgsql as $$ begin return new; end $$;`);
+      }
+    }
+    if (includeTestOnly) {
+      await db.exec(`
+        create table public.support_tickets_probe (id integer generated always as identity primary key, subject text not null, normalized_subject text);
+        grant select, insert on public.support_tickets_probe to authenticated;
+        grant usage, select on all sequences in schema public to authenticated;
+        create function public.handle_support_message_before_insert() returns trigger language plpgsql as $$ begin return new; end $$;
+        create function public.handle_support_ticket_before_insert() returns trigger language plpgsql as $$
+        begin
+          new.normalized_subject := trim(lower(new.subject));
+          return new;
+        end $$;
+        create trigger trg_support_ticket_before_insert before insert on public.support_tickets_probe
+          for each row execute function public.handle_support_ticket_before_insert();
+      `);
+    }
+    await db.exec(`
+      create trigger trg_listing_before_insert before insert on public.listings_acl_probe
+        for each row execute function public.handle_listing_before_insert();
+      create trigger trg_listing_transition_notification after insert on public.listings_acl_probe
+        for each row execute function public.trg_fn_listing_transition_notification();
+    `);
+  };
+
+  // 1. Test environment: all 13 shared + 2 Test-specific functions present; fails closed on unexpected non-trigger dependency,
+  //    then succeeds when clean, revokes PUBLIC/anon/authenticated EXECUTE, preserves service_role and actual trigger execution.
+  const testDb = new PGlite();
+  try {
+    await setupFixture(testDb, {includeTestOnly: true});
+    await testDb.exec(`
+      create view public.unexpected_dep_view as select pg_catalog.pg_get_functiondef('public.handle_listing_before_insert()'::regprocedure);
+    `);
+    await assert.rejects(testDb.exec(sql), /Unexpected non-trigger dependencies/);
+    await testDb.exec('rollback; drop view public.unexpected_dep_view;');
+
+    await testDb.exec(sql);
+
+    // Run automated postflight query against real PGlite catalogs for FairSwapTest
+    let postflightQuerySql;
+    await verifyRemotePostflight('FairSwapTest', id, 'unused', {}, (_cmd, args) => {
+      postflightQuerySql = args.at(-1);
+      return 'true';
+    });
+    const postflightRes = await testDb.exec(postflightQuerySql);
+    assert.deepEqual(postflightRes.flatMap(p => p.rows).map(Object.values), [['true']]);
+
+    // Verify direct calls as authenticated are denied while actual trigger execution succeeds
+    await testDb.exec('set role authenticated;');
+    await assert.rejects(testDb.exec('select public.handle_listing_before_insert();'), /permission denied for function handle_listing_before_insert/);
+    await assert.rejects(testDb.exec('select public.handle_support_ticket_before_insert();'), /permission denied for function handle_support_ticket_before_insert/);
+    const insertedListing = (await testDb.query("insert into public.listings_acl_probe (title) values ('Test Phone') returning slug")).rows;
+    assert.deepEqual(insertedListing, [{slug: 'test-phone'}]);
+    const insertedTicket = (await testDb.query("insert into public.support_tickets_probe (subject) values ('  Help Me  ') returning normalized_subject")).rows;
+    assert.deepEqual(insertedTicket, [{normalized_subject: 'help me'}]);
+    await testDb.exec('reset role;');
+    const notifications = (await testDb.query('select event from public.listing_notifications_probe')).rows;
+    assert.deepEqual(notifications, [{event: 'created'}]);
+
+    // Verify event trigger fires on DDL after PUBLIC/anon/authenticated EXECUTE revocation
+    const beforeEventTrigger = (await testDb.query('select count(*)::integer as c from public.event_trigger_probe')).rows[0].c;
+    await testDb.exec('create table public.ddl_event_trigger_probe (id integer);');
+    const afterEventTrigger = (await testDb.query('select count(*)::integer as c from public.event_trigger_probe')).rows[0].c;
+    assert.equal(afterEventTrigger, beforeEventTrigger + 1);
+  } finally {
+    await testDb.close();
+  }
+
+  // 2. Production environment: 13 shared functions present, 2 Test-specific functions absent.
+  const prodDb = new PGlite();
+  try {
+    await setupFixture(prodDb, {includeTestOnly: false});
+    await prodDb.exec(sql);
+    let prodPostflightSql;
+    await verifyRemotePostflight('FairSwapProd', id, 'unused', {}, (_cmd, args) => {
+      prodPostflightSql = args.at(-1);
+      return 'true';
+    });
+    const prodRes = await prodDb.exec(prodPostflightSql);
+    assert.deepEqual(prodRes.flatMap(p => p.rows).map(Object.values), [['true']]);
+
+    // FairSwapTest postflight must fail closed if Test-only functions are missing
+    await assert.rejects(async () => {
+      let testPostflightSql;
+      await verifyRemotePostflight('FairSwapTest', id, 'unused', {}, (_cmd, args) => {
+        testPostflightSql = args.at(-1);
+        return 'true';
+      });
+      const check = await prodDb.exec(testPostflightSql);
+      if (check.flatMap(p => p.rows).map(Object.values)[0][0] !== 'true') {
+        throw new Error('TRIGGER_ACL_POSTFLIGHT_FAILED');
+      }
+    }, /TRIGGER_ACL_POSTFLIGHT_FAILED/);
+  } finally {
+    await prodDb.close();
+  }
+
+  // 3. Missing service_role, missing required shared function, and non-trigger return type must fail closed.
+  const brokenDb = new PGlite();
+  try {
+    await setupFixture(brokenDb, {includeTestOnly: false});
+    await brokenDb.exec(sql);
+    await brokenDb.exec('revoke execute on function public.handle_listing_before_insert() from service_role;');
+    let missingSrSql;
+    await verifyRemotePostflight('FairSwapProd', id, 'unused', {}, (_cmd, args) => {
+      missingSrSql = args.at(-1);
+      return 'true';
+    });
+    const missingSrPrivRes = await brokenDb.exec(missingSrSql);
+    assert.deepEqual(missingSrPrivRes.flatMap(p => p.rows).map(Object.values), [['false']]);
+
+    await brokenDb.exec('drop owned by service_role; drop role service_role;');
+    const missingSrRoleRes = await brokenDb.exec(missingSrSql);
+    assert.deepEqual(missingSrRoleRes.flatMap(p => p.rows).map(Object.values), [['false']]);
+
+    await brokenDb.exec('drop event trigger if exists trg_rls_auto_enable; drop function public.rls_auto_enable();');
+    await assert.rejects(brokenDb.exec(sql), /Required trigger function missing: public\.rls_auto_enable\(\)/);
+    await brokenDb.exec('rollback; create function public.rls_auto_enable() returns void language sql as $$ select 1; $$;');
+    await assert.rejects(brokenDb.exec(sql), /Function is not a trigger or event_trigger function: public\.rls_auto_enable\(\)/);
+  } finally {
+    await brokenDb.close();
+  }
 });
