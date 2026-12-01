@@ -445,6 +445,32 @@ export async function verifyRemotePostflight(environment, candidateId, psqlUrl, 
     if (verified !== 'true') throw new Error('TRIGGER_ACL_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
+  if (candidate.id === 'idv-revocation-read-cleanup-v1') {
+    const verified = psqlQuery(`BEGIN READ ONLY;
+      SET LOCAL statement_timeout = '15s';
+      WITH claim_proc AS (
+        SELECT pg_catalog.to_regprocedure('public.server_idv_claim_revocation_retries(integer,integer)') AS oid
+      )
+      SELECT (
+        pg_catalog.to_regprocedure('public.server_idv_get_pending_revocation_retries(integer)') IS NULL
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'service_role')
+        AND EXISTS (
+          SELECT 1
+          FROM claim_proc c
+          JOIN pg_catalog.pg_proc p ON p.oid = c.oid
+          WHERE c.oid IS NOT NULL
+            AND p.prosecdef
+            AND 'search_path=""' = ANY(p.proconfig)
+            AND NOT pg_catalog.has_function_privilege('public', c.oid, 'EXECUTE')
+            AND NOT pg_catalog.has_function_privilege('anon', c.oid, 'EXECUTE')
+            AND NOT pg_catalog.has_function_privilege('authenticated', c.oid, 'EXECUTE')
+            AND pg_catalog.has_function_privilege('service_role', c.oid, 'EXECUTE')
+        )
+      )::text;
+      COMMIT;`, psqlUrl, env, runner, 'postflight_sql').trim();
+    if (verified !== 'true') throw new Error('IDV_REVOCATION_READ_CLEANUP_POSTFLIGHT_FAILED');
+    return {status: 'verified'};
+  }
   if (candidate.id === 'moderation-v2-retirement-v1') {
     const verified = psqlQuery(`BEGIN READ ONLY;
       SET LOCAL statement_timeout = '15s';

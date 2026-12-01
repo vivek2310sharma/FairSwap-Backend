@@ -17,6 +17,7 @@ on:
           - v3-goods-batch-activate
           - v3-goods-batch-deactivate
           - moderation-v2-retirement-v1
+          - idv-revocation-read-cleanup-v1
       v3_batch:
         description: 'V3 Goods Batch (max 5 leaves per dispatch): JSON array of [{candidateId, testActivationRunId?, testE2eRunId?, booksAcceptanceRunId?}]'
         required: false
@@ -556,7 +557,7 @@ jobs:
 
       - name: Verify SQL candidate Test postflight receipt
         id: sql_promotion_proof
-        if: ${{ inputs.candidate == 'backend-cleanup-v1' || inputs.candidate == 'post-ad-database-parity-v1' || inputs.candidate == 'communication-gateway-v1' || inputs.candidate == 'communication-gateway-v2' || inputs.candidate == 'backend-trigger-acl-v1' || inputs.candidate == 'moderation-v2-retirement-v1' }}
+        if: ${{ inputs.candidate == 'backend-cleanup-v1' || inputs.candidate == 'post-ad-database-parity-v1' || inputs.candidate == 'communication-gateway-v1' || inputs.candidate == 'communication-gateway-v2' || inputs.candidate == 'backend-trigger-acl-v1' || inputs.candidate == 'moderation-v2-retirement-v1' || inputs.candidate == 'idv-revocation-read-cleanup-v1' }}
         env:
           CANDIDATE: ${{ inputs.candidate }}
         run: |
@@ -704,6 +705,7 @@ jobs:
       (inputs.candidate != 'communication-gateway-v2' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'backend-trigger-acl-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'moderation-v2-retirement-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
+      (inputs.candidate != 'idv-revocation-read-cleanup-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'v3-provider-neutral-activation' || needs.verify_test.outputs.correction_ledger_sha != '') &&
       (inputs.candidate != 'mobile-catalogue-india-v1' || needs.verify_test.outputs.mobile_catalogue_ledger_sha != '') &&
       (inputs.candidate != 'idv-digilocker-v1' || needs.verify_test.outputs.idv_digilocker_ledger_sha != '') &&
@@ -712,7 +714,7 @@ jobs:
       (inputs.candidate != 'listing-validity-365' || needs.verify_test.outputs.listing_validity_ledger_sha != '') &&
       (inputs.candidate != 'taxonomy-v2-foundation' || needs.verify_test.outputs.taxonomy_ledger_sha != '') &&
       (inputs.candidate != 'taxonomy-v2-catalogue' || needs.verify_test.outputs.taxonomy_ledger_sha != '')) ||
-      (inputs.target == 'production' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped' && inputs.candidate != 'v3-provider-neutral-activation' && inputs.candidate != 'mobile-catalogue-india-v1' && inputs.candidate != 'idv-digilocker-v1' && inputs.candidate != 'idv-digilocker-oidc-v2' && inputs.candidate != 'idv-digilocker-prod-parity' && inputs.candidate != 'backend-cleanup-v1' && inputs.candidate != 'backend-trigger-acl-v1' && inputs.candidate != 'moderation-v2-retirement-v1' && inputs.candidate != 'listing-moderation-worker-v1' && inputs.candidate != 'communication-gateway-worker-v1' && inputs.candidate != 'post-ad-database-parity-v1' && inputs.candidate != 'communication-gateway-v1' && inputs.candidate != 'communication-gateway-v2' && inputs.candidate != 'listing-validity-365' && inputs.candidate != 'taxonomy-v2-foundation' && inputs.candidate != 'taxonomy-v2-catalogue') ||
+      (inputs.target == 'production' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped' && inputs.candidate != 'v3-provider-neutral-activation' && inputs.candidate != 'mobile-catalogue-india-v1' && inputs.candidate != 'idv-digilocker-v1' && inputs.candidate != 'idv-digilocker-oidc-v2' && inputs.candidate != 'idv-digilocker-prod-parity' && inputs.candidate != 'backend-cleanup-v1' && inputs.candidate != 'backend-trigger-acl-v1' && inputs.candidate != 'moderation-v2-retirement-v1' && inputs.candidate != 'idv-revocation-read-cleanup-v1' && inputs.candidate != 'listing-moderation-worker-v1' && inputs.candidate != 'communication-gateway-worker-v1' && inputs.candidate != 'post-ad-database-parity-v1' && inputs.candidate != 'communication-gateway-v1' && inputs.candidate != 'communication-gateway-v2' && inputs.candidate != 'listing-validity-365' && inputs.candidate != 'taxonomy-v2-foundation' && inputs.candidate != 'taxonomy-v2-catalogue') ||
       (inputs.target == 'adopt' && inputs.candidate == 'accessories-v1-foundation' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.candidate == 'v3-production-disabled-batch' && 45 || startsWith(inputs.candidate, 'v3-goods-batch-') && 30 || 20 }}
