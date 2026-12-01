@@ -390,6 +390,61 @@ export async function verifyRemotePostflight(environment, candidateId, psqlUrl, 
     if (verified !== 'true') throw new Error('BACKEND_CLEANUP_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
+  if (candidate.id === 'backend-trigger-acl-v1') {
+    const requireTestOnly = environment === 'FairSwapTest';
+    const verified = psqlQuery(`BEGIN READ ONLY;
+      SET LOCAL statement_timeout = '15s';
+      WITH specs(signature, required_in_env) AS (
+        VALUES
+          ('public.handle_listing_before_insert()', true),
+          ('public.handle_listing_before_update()', true),
+          ('public.handle_listing_media_after_insert()', true),
+          ('public.handle_listing_media_after_processing_update()', true),
+          ('public.handle_listing_media_before_delete()', true),
+          ('public.handle_listing_media_before_insert()', true),
+          ('public.handle_listing_media_reorder_statement()', true),
+          ('public.handle_listing_moderation_enqueue()', true),
+          ('public.handle_listing_slug_change()', true),
+          ('public.handle_listing_status_transition()', true),
+          ('public.rls_auto_enable()', true),
+          ('public.trg_fn_listing_transition_notification()', true),
+          ('public.validate_listing_cover_photo()', true),
+          ('public.handle_support_message_before_insert()', ${requireTestOnly}),
+          ('public.handle_support_ticket_before_insert()', ${requireTestOnly})
+      ), resolved AS (
+        SELECT s.signature, s.required_in_env, pg_catalog.to_regprocedure(s.signature) AS oid
+        FROM specs s
+      )
+      SELECT (
+        EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'service_role')
+        AND count(*) = 15
+        AND bool_and(
+          CASE
+            WHEN r.oid IS NULL THEN NOT r.required_in_env
+            ELSE EXISTS (
+              SELECT 1 FROM pg_catalog.pg_proc p
+              WHERE p.oid = r.oid
+                AND p.prorettype = ANY (ARRAY[
+                  'pg_catalog.trigger'::regtype,
+                  'pg_catalog.event_trigger'::regtype
+                ])
+            )
+            AND NOT pg_catalog.has_function_privilege('public', r.oid, 'EXECUTE')
+            AND NOT pg_catalog.has_function_privilege('anon', r.oid, 'EXECUTE')
+            AND NOT pg_catalog.has_function_privilege('authenticated', r.oid, 'EXECUTE')
+            AND CASE
+              WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'service_role')
+                THEN pg_catalog.has_function_privilege('service_role', r.oid, 'EXECUTE')
+              ELSE false
+            END
+          END
+        )
+      )::text
+      FROM resolved r;
+      COMMIT;`, psqlUrl, env, runner, 'postflight_sql').trim();
+    if (verified !== 'true') throw new Error('TRIGGER_ACL_POSTFLIGHT_FAILED');
+    return {status: 'verified'};
+  }
   if (candidate.accountSecurityEmail) {
     const query = [
       'BEGIN READ ONLY;',

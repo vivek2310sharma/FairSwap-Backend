@@ -156,6 +156,16 @@ export const CANDIDATES = Object.freeze({
     autoPromote: true, verifiedSqlPromotion: 'support-index-postal-trigger-and-retry-job',
     requiredLedgerVersions: Object.freeze(['20261129120000']),
   }),
+  'backend-trigger-acl-v1': Object.freeze({
+    id: 'backend-trigger-acl-v1', version: '20261130160000',
+    filename: '20261130160000_backend_trigger_acl_v1.sql',
+    path: 'supabase/forward-migrations/backend-trigger-acl-v1/20261130160000_backend_trigger_acl_v1.sql',
+    sha256: '2f977d0da56a53d1f851fa48d26bd96a47d561412828e801259736499d831e51',
+    statementsSha256: '345f4f2f74a411a4d2aff4a7eb6d1047643a4772a0da3c2e31b1a5a8b823a6d0',
+    description: 'Revoke unnecessary PUBLIC, anon and authenticated EXECUTE grants on trigger functions',
+    autoPromote: true, verifiedSqlPromotion: 'trigger-function-execute-acl-hardening',
+    requiredLedgerVersions: Object.freeze(['20261130100000']),
+  }),
   'post-ad-quality-release': Object.freeze({
     id: 'post-ad-quality-release', version: '20261129120000',
     filename: '20261129120000_post_ad_quality_release.sql',
