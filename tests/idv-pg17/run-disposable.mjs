@@ -63,11 +63,11 @@ SELECT public.idv_assert(EXISTS (
 ), 'Real atomic claim RPC definition and service-only grants preserved');
 BEGIN;
 SET LOCAL ROLE service_role;
-DO $ BEGIN
+DO $$ BEGIN
   IF (public.server_idv_claim_revocation_retries(10,60)->>'success')::boolean IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'Real claim RPC failed after retirement';
   END IF;
-END $;
+END $$;
 ROLLBACK;
 DROP TABLE idv_cleanup_claim_before;
 `;
