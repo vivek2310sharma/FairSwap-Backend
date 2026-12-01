@@ -120,3 +120,27 @@ The cleanup is a forward-only SQL candidate using the same project-bound
 connection as Post Ad and automatic same-run Test receipt verification.
 Promote it after Post Ad quality is recorded in both environments. See
 [Backend cleanup release and rollback](BACKEND_CLEANUP_V1.md).
+
+## Release menu closeout (1 December 2026)
+
+PR #198 retired the eight installed Accessories, Tablets and Wearables choices,
+three Post Ad choices, three Communication Gateway choices, Backend cleanup,
+listing moderation worker and the two completed V3 installation batches.
+The individual migrations were checked in their intended hosted ledgers;
+family photo parity is Test-only. Gateway and moderation worker deployment
+verification succeeded in their existing Test-to-Production runs.
+
+The trigger ACL candidate `20261130160000_backend_trigger_acl_v1` is installed
+in both environments. [Run 46611802949](https://github.com/vivek2310sharma/FairSwap-Backend/actions/runs/46611802949)
+passed verify, Test, Test receipt verification and Production postflight.
+Retire `backend-trigger-acl-v1` from the dispatch menu as well. Its original SQL,
+registry, same-run receipts, recovery implementation and tests remain intact.
+
+The six remaining choices are V3 Books, Tables & Chairs and goods-batch
+activation/deactivation. The default is goods-batch activation, which still
+requires the explicit leaf payload, reviewed SHA, digest and existing evidence.
+The default target remains Test. Do not treat selecting a choice as approval.
+Historical guard inputs and handlers remain for reproducibility; do not replay
+completed releases or delete their migration history. Add future reviewed
+candidates to the existing reusable workflow and retire their menu choices once
+both intended deployments are verified. No new workflow is needed.
