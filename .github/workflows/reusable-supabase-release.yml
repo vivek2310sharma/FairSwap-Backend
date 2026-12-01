@@ -557,7 +557,7 @@ jobs:
 
       - name: Verify SQL candidate Test postflight receipt
         id: sql_promotion_proof
-        if: ${{ inputs.candidate == 'backend-cleanup-v1' || inputs.candidate == 'post-ad-database-parity-v1' || inputs.candidate == 'communication-gateway-v1' || inputs.candidate == 'communication-gateway-v2' || inputs.candidate == 'backend-trigger-acl-v1' || inputs.candidate == 'moderation-v2-retirement-v1' || inputs.candidate == 'idv-revocation-read-cleanup-v1' }}
+        if: ${{ inputs.candidate == 'backend-cleanup-v1' || inputs.candidate == 'post-ad-database-parity-v1' || inputs.candidate == 'communication-gateway-v1' || inputs.candidate == 'communication-gateway-v2' || inputs.candidate == 'backend-trigger-acl-v1' || inputs.candidate == 'idv-revocation-read-cleanup-v1' || inputs.candidate == 'moderation-v2-retirement-v1' }}
         env:
           CANDIDATE: ${{ inputs.candidate }}
         run: |
