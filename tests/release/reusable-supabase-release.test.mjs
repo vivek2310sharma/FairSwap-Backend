@@ -5860,8 +5860,10 @@ test('completed standalone releases are absent from the menu; recovery and activ
     assert(!options.includes(id), id);
     assert.equal(getCandidate(id).id, id);
   }
-  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","backend-trigger-acl-v1"]);
-  assert(menu.includes("default: 'backend-trigger-acl-v1'"));
+  assert(!options.includes("backend-trigger-acl-v1"));
+  assert.equal(getCandidate("backend-trigger-acl-v1").id, "backend-trigger-acl-v1");
+  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate"]);
+  assert(menu.includes("default: 'v3-goods-batch-activate'"));
   assert.equal(new Set(options).size, options.length);
 });
 

@@ -6,7 +6,7 @@ on:
       candidate:
         description: 'Approved pending release or recovery operation'
         required: true
-        default: 'backend-trigger-acl-v1'
+        default: 'v3-goods-batch-activate'
         type: choice
         options:
           # Completed installations remain in the registry and release history, not the dispatch menu.
@@ -16,7 +16,6 @@ on:
           - v3-tables-chairs-deactivate
           - v3-goods-batch-activate
           - v3-goods-batch-deactivate
-          - backend-trigger-acl-v1
       v3_batch:
         description: 'V3 Goods Batch (max 5 leaves per dispatch): JSON array of [{candidateId, testActivationRunId?, testE2eRunId?, booksAcceptanceRunId?}]'
         required: false
