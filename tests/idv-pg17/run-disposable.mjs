@@ -43,7 +43,34 @@ const realAccountStatusSql = [
 
 const sql = sources
   .map((p) => readFileSync(path.join(root, p), 'utf8') + (p === 'tests/idv-pg17/fixture-digilocker.sql' ? '\n' + realAccountStatusSql : ''))
-  .join('\n');
+  .join('\n') + '\n' + `SELECT public.idv_assert(to_regprocedure('public.server_idv_get_pending_revocation_retries(integer)') IS NOT NULL,
+  'Legacy revocation read RPC exists before cleanup');
+CREATE TEMP TABLE idv_cleanup_claim_before AS
+SELECT pg_get_functiondef(p.oid) AS definition, p.proacl, p.proowner
+FROM pg_proc p WHERE p.oid = 'public.server_idv_claim_revocation_retries(integer,integer)'::regprocedure;
+` + readFileSync(path.join(root, 'supabase/forward-migrations/idv/20261201155000_drop_unused_idv_revocation_retries_read.sql'), 'utf8') + '\n' + `SELECT public.idv_assert(to_regprocedure('public.server_idv_get_pending_revocation_retries(integer)') IS NULL,
+  'Legacy revocation read RPC removed');
+SELECT public.idv_assert(EXISTS (
+  SELECT 1 FROM pg_proc p CROSS JOIN idv_cleanup_claim_before b
+  WHERE p.oid = 'public.server_idv_claim_revocation_retries(integer,integer)'::regprocedure
+    AND pg_get_functiondef(p.oid) = b.definition
+    AND p.proacl IS NOT DISTINCT FROM b.proacl AND p.proowner = b.proowner
+    AND p.prosecdef AND 'search_path=""' = ANY(p.proconfig)
+    AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
+    AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
+    AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+    AND has_function_privilege('service_role', p.oid, 'EXECUTE')
+), 'Real atomic claim RPC definition and service-only grants preserved');
+BEGIN;
+SET LOCAL ROLE service_role;
+DO $$ BEGIN
+  IF (public.server_idv_claim_revocation_retries(10,60)->>'success')::boolean IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'Real claim RPC failed after retirement';
+  END IF;
+END $$;
+ROLLBACK;
+DROP TABLE idv_cleanup_claim_before;
+`;
 
 const nativePortArg = process.argv.find((x) => x.startsWith('--native-port='));
 const pgBinArg = process.argv.find((x) => x.startsWith('--pg-bin='));

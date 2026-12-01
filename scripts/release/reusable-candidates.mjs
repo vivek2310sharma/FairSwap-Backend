@@ -166,6 +166,16 @@ export const CANDIDATES = Object.freeze({
     autoPromote: true, verifiedSqlPromotion: 'trigger-function-execute-acl-hardening',
     requiredLedgerVersions: Object.freeze(['20261130100000']),
   }),
+  'idv-revocation-read-cleanup-v1': Object.freeze({
+    id: 'idv-revocation-read-cleanup-v1', version: '20261201155000',
+    filename: '20261201155000_drop_unused_idv_revocation_retries_read.sql',
+    path: 'supabase/forward-migrations/idv/20261201155000_drop_unused_idv_revocation_retries_read.sql',
+    sha256: '64dd9326a795bd44cb631bbbe49aa4894c758771fd70c834cb83640bcb36299d',
+    statementsSha256: 'd902471eff8d9aa279b3fe5844b78a6f66545b4c3389f9b12bbb28dffbbb9b25',
+    description: 'Drop unused IDV pending revocation read RPC; preserve atomic claim RPC and permissions',
+    autoPromote: true, verifiedSqlPromotion: 'idv-revocation-read-cleanup',
+    requiredLedgerVersions: Object.freeze(['20261117090000']),
+  }),
   'moderation-v2-retirement-v1': Object.freeze({
     id: 'moderation-v2-retirement-v1', version: '20261201120000',
     filename: '20261201120000_retire_moderation_v2.sql',

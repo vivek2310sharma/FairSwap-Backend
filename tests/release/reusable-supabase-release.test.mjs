@@ -832,7 +832,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -3925,7 +3925,7 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
     assert.equal(productionJobRuns(yaml, {candidate: 'post-ad-family-photo-parity', target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
   }
   assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
-    'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
+    'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
     'taxonomy-v2-foundation', 'v3-provider-neutral-activation']);
 });
 
@@ -5862,7 +5862,7 @@ test('completed standalone releases are absent from the menu; recovery and activ
   }
   assert(!options.includes("backend-trigger-acl-v1"));
   assert.equal(getCandidate("backend-trigger-acl-v1").id, "backend-trigger-acl-v1");
-  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1"]);
+  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1","idv-revocation-read-cleanup-v1"]);
   assert(menu.includes("default: 'v3-goods-batch-activate'"));
   assert.equal(new Set(options).size, options.length);
 });
@@ -5945,7 +5945,7 @@ test('subprocess diagnostics classify CLI authorization and pgx errors without r
 
 async function checkProjectBoundConnection(id) {
   const candidate = getCandidate(id);
-  const cleanup = id === 'backend-cleanup-v1' || id === 'backend-trigger-acl-v1';
+  const cleanup = id === 'backend-cleanup-v1' || id === 'backend-trigger-acl-v1' || id === 'idv-revocation-read-cleanup-v1';
   const retirement = id === 'moderation-v2-retirement-v1';
   const photoParity = id === 'post-ad-family-photo-parity';
   const databaseParity = id === 'post-ad-database-parity-v1';
@@ -5998,7 +5998,7 @@ async function checkProjectBoundConnection(id) {
           if (photoParity && query.includes('impl_submit_test_family')) return query.includes('family_photo_parity') ? JSON.stringify({family_photo_parity:true}) : 'true';
           if (databaseParity && query.includes('exact_bodies_and_environment'))
             return JSON.stringify(Object.fromEntries(DATABASE_PARITY_POSTFLIGHT_KEYS.map(key=>[key,true])));
-          if (cleanup && (query.includes('idx_support_tickets_user') || query.includes('handle_listing_before_insert'))) return 'true';
+          if (cleanup && (query.includes('idx_support_tickets_user') || query.includes('handle_listing_before_insert') || query.includes('server_idv_get_pending_revocation_retries'))) return 'true';
           if (retirement && query.includes('claim_moderation_v2_input')) return 'true';
           if (gateway && query.includes('gateway_activated_at is null')) return 'true';
           if (query.includes('schema_migrations')) return JSON.stringify(applied ? [...priorRows, {
@@ -6083,7 +6083,7 @@ async function checkProjectBoundConnection(id) {
     } finally { rmSync(dir, {recursive:true,force:true}); }
   }
 }
-for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'moderation-v2-retirement-v1', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'communication-gateway-v1', 'communication-gateway-v2']) {
+for (const id of ['post-ad-quality-release', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'idv-revocation-read-cleanup-v1', 'moderation-v2-retirement-v1', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'communication-gateway-v1', 'communication-gateway-v2']) {
   test(`${id} uses a project-bound TLS URL and fails closed before fetch on identity mismatch`,
     () => checkProjectBoundConnection(id));
 }
@@ -7166,5 +7166,155 @@ test('disposable PostgreSQL: moderation-v2-retirement-v1 fail-closed checks, V1 
     assert.deepEqual(pf.flatMap(r => r.rows).map(r => Object.values(r)[0]), ['true']);
   } finally {
     await prodDb.close();
+  }
+});
+
+test('idv-revocation-read-cleanup-v1 reuses verifiedSqlPromotion, requires same-run Test receipt, and recovers Test-success/Prod-failure read-only', async t => {
+  const id = 'idv-revocation-read-cleanup-v1';
+  const {candidate} = verifyCandidateSha(id);
+  assert.equal(candidate.version, '20261201155000');
+  assert.equal(candidate.filename, '20261201155000_drop_unused_idv_revocation_retries_read.sql');
+  assert.equal(candidate.sha256, '64dd9326a795bd44cb631bbbe49aa4894c758771fd70c834cb83640bcb36299d');
+  assert.equal(candidate.autoPromote, true);
+  assert.equal(candidate.verifiedSqlPromotion, 'idv-revocation-read-cleanup');
+  assert.equal(candidate.statementsSha256, 'd902471eff8d9aa279b3fe5844b78a6f66545b4c3389f9b12bbb28dffbbb9b25');
+  for (const target of ['production', 'adopt']) {
+    assert.throws(() => planDispatch({candidateId: id, target}), /SQL_PROMOTION_REQUIRES_TEST_DISPATCH/);
+  }
+  const context = {GITHUB_SHA: 'a'.repeat(40), GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1'};
+  const receipt = {
+    candidateId: id, migrationVersion: candidate.version, migrationFile: candidate.filename,
+    migrationSha256: candidate.sha256, environment: 'FairSwapTest', projectRef: REFS.FairSwapTest,
+    reviewedCommit: context.GITHUB_SHA, releaseWorkflowRun: context.GITHUB_RUN_ID,
+    releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT, dryRunPending: [candidate.filename],
+    status: 'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED', postflightVerified: true,
+    postflightScope: candidate.verifiedSqlPromotion, ledgerStatementsSha256: candidate.statementsSha256,
+  };
+  assert.equal(verifySqlPromotionReceipt(receipt, context, candidate), candidate.statementsSha256);
+  const resumed = {...receipt, status: 'ALREADY_APPLIED_VERIFIED', dryRunPending: []};
+  assert.equal(verifySqlPromotionReceipt(resumed, context, candidate), candidate.statementsSha256);
+
+  const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  const options = {candidate: id, target: 'test', autoPromote: true};
+  const outputs = {sql_promotion_ledger_sha: candidate.statementsSha256};
+  assert.equal(productionJobRuns(yaml, options), false);
+  assert.equal(productionJobRuns(yaml, {...options, outputs}), true);
+  assert.equal(productionJobRuns(yaml, {...options, outputs, verifyTest: 'failure'}), false);
+  assert.equal(productionJobRuns(yaml, {...options, target: 'production', test: 'skipped', verifyTest: 'skipped'}), false);
+
+  const dir = mkdtempSync(join(tmpdir(), 'fs-idv-revocation-cleanup-recovery-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const history = [...baseHistory, ...candidate.requiredLedgerVersions].sort();
+  const appliedEnvs = new Set(['FairSwapTest']);
+  let prodPostflightPasses = false;
+  const calls = [];
+  const runner = (cmd, args) => {
+    if (cmd === 'supabase' && args.includes('--version')) return '2.117.0\n';
+    if (cmd === 'supabase' && args.includes('init')) return '';
+    const url = args[args.indexOf(cmd === 'psql' ? '-d' : '--db-url') + 1];
+    const envName = new URL(url).username.endsWith(REFS.FairSwapTest) ? 'FairSwapTest' : 'FairSwapProd';
+    const isApplied = appliedEnvs.has(envName);
+    if (cmd === 'psql') {
+      const q = args.at(-1);
+      if (q.includes('current_database()')) return 'postgres|postgres\n';
+      if (q.includes('server_idv_get_pending_revocation_retries')) {
+        calls.push(`${envName}:postflight`);
+        return envName === 'FairSwapTest' || prodPostflightPasses ? 'true\n' : 'false\n';
+      }
+      if (q.includes('schema_migrations')) {
+        const rows = history.map(v => ({version: v, name: v === '20261117090000' ? 'idv_digilocker_direct_v1' : 'fixture', hasStatements: true, statementCount: 1, statementsSha256: 'a'.repeat(64)}));
+        if (isApplied) rows.push({version: candidate.version, name: candidate.filename.slice(15, -4), hasStatements: true, statementCount: 5, statementsSha256: candidate.statementsSha256});
+        return JSON.stringify(rows);
+      }
+      assert.fail('Unexpected SQL');
+    }
+    if (args.includes('fetch')) {
+      const ws = args[args.indexOf('--workdir') + 1];
+      mkdirSync(join(ws, 'supabase/migrations'), {recursive: true});
+      history.forEach(v => writeFileSync(join(ws, 'supabase/migrations', `${v}_fixture.sql`), '-- fixture'));
+      return '';
+    }
+    if (args.includes('list')) return ledger(isApplied ? [...history, candidate.version] : history);
+    if (args.includes('--dry-run')) { calls.push(`${envName}:dry-run`); return `Applying migration ${candidate.filename}...`; }
+    if (args.includes('push')) { calls.push(`${envName}:apply`); appliedEnvs.add(envName); return ''; }
+    assert.fail('Unexpected command');
+  };
+
+  const testRecovery = await releaseReusable({candidateId: id, environment: 'FairSwapTest', context: {...baseEnv, ...context, TARGET: 'test'}, receiptDir: dir, runner});
+  assert.equal(testRecovery.status, 'ALREADY_APPLIED_VERIFIED');
+  assert.deepEqual(testRecovery.dryRunPending, []);
+  const prodCtx = {...baseEnv, ...context, TARGET: 'test', SQL_PROMOTION_TEST_LEDGER_SHA: verifySqlPromotionReceipt(testRecovery, context, candidate)};
+  await assert.rejects(releaseReusable({candidateId: id, environment: 'FairSwapProd', context: prodCtx, receiptDir: dir, runner}), /IDV_REVOCATION_READ_CLEANUP_POSTFLIGHT_FAILED/);
+  assert.ok(calls.includes('FairSwapProd:apply'));
+  calls.length = 0;
+  prodPostflightPasses = true;
+  const prodRecovery = await releaseReusable({candidateId: id, environment: 'FairSwapProd', context: prodCtx, receiptDir: dir, runner});
+  assert.equal(prodRecovery.status, 'ALREADY_APPLIED_VERIFIED');
+  assert.equal(prodRecovery.testLedgerStatementsSha256, candidate.statementsSha256);
+  assert.deepEqual(calls, ['FairSwapProd:postflight']);
+});
+
+test('disposable PostgreSQL: idv-revocation-read-cleanup-v1 drops unused read RPC while keeping atomic claim RPC and permissions intact',
+  {skip: PGlite ? false : 'Pinned PGlite unavailable in auxiliary CI job', timeout: 120000}, async () => {
+  const id = 'idv-revocation-read-cleanup-v1';
+  const {fullPath} = verifyCandidateSha(id);
+  const sql = readFileSync(fullPath, 'utf8');
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      create role anon nologin;
+      create role authenticated nologin;
+      create role service_role nologin;
+      create schema if not exists app_security;
+      create table app_security.idv_verification_attempts (
+        id uuid primary key default gen_random_uuid(),
+        provider_request_id text,
+        revocation_pending boolean not null default false,
+        token_revoked_at timestamptz,
+        token_revocation_retry_count integer not null default 0,
+        token_revocation_error text,
+        next_retry_at timestamptz,
+        lease_token uuid,
+        lease_expires_at timestamptz,
+        created_at timestamptz not null default pg_catalog.clock_timestamp(),
+        updated_at timestamptz not null default pg_catalog.clock_timestamp()
+      );
+      create or replace function public.server_idv_get_pending_revocation_retries(p_limit integer default 10)
+      returns jsonb language sql stable security definer set search_path = '' as $$
+        select jsonb_build_object('success', true, 'pending_retries', '[]'::jsonb);
+      $$;
+      revoke all on function public.server_idv_get_pending_revocation_retries(integer) from public, anon, authenticated;
+      grant execute on function public.server_idv_get_pending_revocation_retries(integer) to service_role;
+      create or replace function public.server_idv_claim_revocation_retries(p_limit integer default 10, p_lease_seconds integer default 60)
+      returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+      declare
+        v_lease_token uuid := gen_random_uuid();
+      begin
+        return jsonb_build_object('success', true, 'lease_token', v_lease_token, 'claimed_retries', '[]'::jsonb);
+      end;
+      $$;
+      revoke all on function public.server_idv_claim_revocation_retries(integer, integer) from public, anon, authenticated;
+      grant execute on function public.server_idv_claim_revocation_retries(integer, integer) to service_role;
+    `);
+    await db.exec(sql);
+    let postflightSql;
+    await verifyRemotePostflight('FairSwapTest', id, 'unused', {}, (_cmd, args) => {
+      postflightSql = args.at(-1);
+      return 'true';
+    });
+    const res = await db.exec(postflightSql);
+    assert.deepEqual(res.flatMap(p => p.rows).map(Object.values), [['true']]);
+
+    // Verify replacement claim RPC still executes and returns expected shape
+    const claimRes = await db.query(`select public.server_idv_claim_revocation_retries(10, 60) as res`);
+    assert.equal(claimRes.rows[0].res.success, true);
+    assert.deepEqual(claimRes.rows[0].res.claimed_retries, []);
+
+    // Verify postflight fails closed if service_role loses EXECUTE
+    await db.exec('revoke execute on function public.server_idv_claim_revocation_retries(integer, integer) from service_role;');
+    const failRes = await db.exec(postflightSql);
+    assert.deepEqual(failRes.flatMap(p => p.rows).map(Object.values), [['false']]);
+  } finally {
+    await db.close();
   }
 });
