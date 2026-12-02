@@ -115,6 +115,15 @@ const V3_BATCHES = Object.freeze(Object.fromEntries(['activate','deactivate'].ma
 })));
 
 export const CANDIDATES = Object.freeze({
+  'specialist-photo-first': Object.freeze({
+    id: 'specialist-photo-first', version: '20261202120000',
+    filename: '20261202120000_specialist_photo_first.sql',
+    path: 'supabase/forward-migrations/specialist-photo-first/supabase/migrations/20261202120000_specialist_photo_first.sql',
+    sha256: 'eb7b17b6e701cdaac460c6f636dbbc9aa8e369f131b6c2c86cbfc5301d5e59a7',
+    description: 'Specialist photo-first posting with existing Test and Production submission lifecycles',
+    postAdQualityRelease: true, stage: 'catalogue', autoPromote: false,
+    requiredLedgerVersions: Object.freeze(['20261123123000']),
+  }),
   'canonical-family-chooser-v1': Object.freeze({
     id: 'canonical-family-chooser-v1', version: '20261123123000',
     filename: '20261123123000_canonical_family_chooser_v1.sql',

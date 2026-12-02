@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { setupOrdinaryGoodsFixture } from "./fixture.mjs";
+import { verifyExistingTestLifecycle } from "../canonical-family-chooser/test-lifecycle.mjs";
 const require = createRequire(resolve(process.argv[2] ?? "tests/ratings", "package.json"));
 const { PGlite } = require("@electric-sql/pglite");
 const db = new PGlite();
@@ -627,3 +628,8 @@ try {
   console.error(error.stack || error.message);
   process.exitCode=1;
 } finally { await db.close(); }
+
+// The existing CI job also exercises the specialist migration on a fresh Test-family baseline.
+if (!process.exitCode) {
+  await verifyExistingTestLifecycle(PGlite, base + "unified-publishing-v3/supabase/migrations/20261123123000_canonical_family_chooser_v1.sql");
+}

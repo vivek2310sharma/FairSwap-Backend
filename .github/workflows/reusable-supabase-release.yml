@@ -18,6 +18,7 @@ on:
           - v3-goods-batch-deactivate
           - moderation-v2-retirement-v1
           - idv-revocation-read-cleanup-v1
+          - specialist-photo-first
       v3_batch:
         description: 'V3 Goods Batch (max 5 leaves per dispatch): JSON array of [{candidateId, testActivationRunId?, testE2eRunId?, booksAcceptanceRunId?}]'
         required: false
@@ -189,7 +190,7 @@ jobs:
           NODE
 
       - name: Exercise Post Ad migration on isolated PostgreSQL fixtures
-        if: ${{ inputs.candidate == 'post-ad-quality-release' }}
+        if: ${{ inputs.candidate == 'post-ad-quality-release' || inputs.candidate == 'specialist-photo-first' }}
         run: node tests/ordinary-goods/run.mjs
 
       - name: Require successful push CI on exact commit
