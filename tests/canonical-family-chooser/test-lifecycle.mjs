@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {setupOrdinaryGoodsFixture} from '../ordinary-goods/fixture.mjs';
+import {verifySpecialistPhotoFirst} from './specialist-photo-first.mjs';
 import {verifyRemotePostflight} from '../../scripts/release/reusable-supabase-release.mjs';
 export async function verifyExistingTestLifecycle(PGlite,migration){
  const db=new PGlite();
@@ -78,6 +79,7 @@ export async function verifyExistingTestLifecycle(PGlite,migration){
    await assert.rejects(()=>db.query("select app_security.canonical_family_chooser_v1('v2-cars')"));
    await db.exec('reset role');
   }
+  await verifySpecialistPhotoFirst(db);
   console.log('PASS: existing Test lifecycle only; 5 positive mappings, positive postflight, readiness/security negatives, 43 Goods and authorization unchanged.');
  }finally{await db.close();}
 }

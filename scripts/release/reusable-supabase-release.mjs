@@ -357,6 +357,13 @@ function verifyDisabledV3(count, exec, production = false) {
 
 export async function verifyRemotePostflight(environment, candidateId, psqlUrl, env, runner, catalogueBefore) {
   const candidate = getCandidate(candidateId);
+  if (candidate.id === 'specialist-photo-first') {
+    const sql = readFileSync(new URL('../../supabase/forward-migrations/specialist-photo-first/postflight.readonly.sql', import.meta.url), 'utf8');
+    const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
+    if (!checks || Object.keys(checks).length !== 5 || !Object.values(checks).every(value => value === true))
+      throw new Error('REUSABLE_RELEASE_SPECIALIST_PHOTO_FIRST_POSTFLIGHT_FAILED');
+    return checks;
+  }
   if (candidate.id === 'backend-cleanup-v1') {
     const verified = psqlQuery(`BEGIN READ ONLY;
       SET LOCAL statement_timeout = '15s';
