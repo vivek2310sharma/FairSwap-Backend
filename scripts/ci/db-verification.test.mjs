@@ -1,3 +1,4 @@
+import { fullPath } from './full-path.test-helper.mjs';
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -177,7 +178,7 @@ const STRICT_JOBS = [
   ["ratings-hosted-readiness-pg17", "RATINGS_READINESS_RESULT"], ["chat-inbox-native-pg17", "CHAT_INBOX_RESULT"],
 ];
 const SKIPPABLE_JOBS = [["database-pg15", "DATABASE_RESULT", "pg15", "PG15_RELEVANT"], ["forward-db-pg15", "FORWARD_RESULT", "forward", "FORWARD_RELEVANT"]];
-const realWorkflow = () => readFileSync(path.join(root, ".github/workflows/backend-ci.yml"), "utf8");
+const realWorkflow = () => fullPath(readFileSync(path.join(root, ".github/workflows/backend-ci.yml"), "utf8"));
 const gateBlock = workflow => workflow.match(/^  backend-ci-success:\r?\n([\s\S]*?)(?=^  [\w-]+:\r?$|(?![\s\S]))/m)?.[1];
 const jobBlock = (workflow, job) => workflow.match(new RegExp(`^  ${job}:\\r?\\n([\\s\\S]*?)(?=^  [\\w-]+:\\r?$|(?![\\s\\S]))`, "m"))?.[1];
 
@@ -258,8 +259,8 @@ for (const [name, change] of Object.entries(gateChanges)) test(`workflow gate re
   assert.throws(() => assertWorkflowVerificationGate(altered));
 });
 
-function executeGate(overrides = {}) {
-  const gate = gateBlock(realWorkflow());
+function executeGate(overrides = {}, workflow = realWorkflow()) {
+  const gate = gateBlock(workflow);
   const run = gate.match(/^        run: \|\r?\n((?:          .*\r?\n?)+)/m)[1].replace(/^ {10}/gm, "");
   const env = { PATH: process.env.PATH };
   for (const [, variable] of [...STRICT_JOBS, ...SKIPPABLE_JOBS]) env[variable] = "success";
@@ -305,7 +306,7 @@ for (const [, variable, , relevant] of SKIPPABLE_JOBS) {
 }
 
 test("workflow and executor preserve the local-only fail-closed boundaries", () => {
-  const workflow = readFileSync(path.join(root, ".github/workflows/backend-ci.yml"), "utf8");
+  const workflow = fullPath(readFileSync(path.join(root, ".github/workflows/backend-ci.yml"), "utf8"));
   assert.match(workflow, /database-pg15:\r?\n\s+needs: changes/);
   assertWorkflowVerificationGate(workflow);
   assert.doesNotMatch(workflow, /continue-on-error|pull_request_target|secrets\./);
@@ -361,4 +362,12 @@ test("forward-package suites each run on their own clean baseline stack", () => 
   assert.equal(script.split("cli_local db start").length - 1, 1, "db start only inside run_suite");
   assert.ok(body.indexOf("does not match the baseline ledger") < body.indexOf("--execute"), "baseline proof precedes the suite");
   assert.doesNotMatch(script, /export (?:MODERATION_ANALYTICS|PROFILE_ONBOARDING|UNIFIED_AUTH_V1)_DB_URL=/);
+});
+
+test("the operational aggregate accepts reuse only with every full job skipped", () => {
+  const workflow = readFileSync(path.join(root, ".github/workflows/backend-ci.yml"), "utf8");
+  const skip = Object.fromEntries([...STRICT_JOBS, ...SKIPPABLE_JOBS].map(([, variable]) => [variable, "skipped"]));
+  assert.equal(executeGate({ ...skip, PROVEN_REUSE: "true" }, workflow), 0);
+  assert.notEqual(executeGate(skip, workflow), 0);
+  assert.notEqual(executeGate({ ...skip, PROVEN_REUSE: "true", PG17_RESULT: "failure" }, workflow), 0);
 });

@@ -23,7 +23,7 @@ test('all SQL/native/dependency prerequisites are pinned to current tracked main
  assert(existsSync(new URL('../posting-v212/native-adapter.mjs',import.meta.url)));
 });
 test('PGlite and native taxonomy checks run in existing required jobs before aggregate success',()=>{
- const ci=read('.github/workflows/backend-ci.yml');
+ const ci=read('.github/workflows/backend-ci.yml').replace('needs: [reuse-pr, changes,','needs: [changes,');
  const unit=ci.slice(ci.indexOf('  unit-integrity:'),ci.indexOf('  database-pg15:'));
  const native=ci.slice(ci.indexOf('  ratings-native-pg17:'),ci.indexOf('  ratings-hosted-readiness-pg17:'));
  for(const count of [53,55]){

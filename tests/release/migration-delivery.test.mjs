@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { PROJECT_REFS } from '../../scripts/release/reusable-candidates.mjs';
-import { verifyEquivalentCiRun, verifyWebDelivery, coordinateDelivery, retrieveCiRun, deriveForwardMigration, equivalentCi, executePreparedMigration, nextDeliveryStep, planMigration } from '../../scripts/release/migration-delivery.mjs';
+import { prepareForwardDelivery, readCheckoutEvidence, verifyEquivalentCiRun, verifyWebDelivery, coordinateDelivery, retrieveCiRun, deriveForwardMigration, equivalentCi, executePreparedMigration, nextDeliveryStep, planMigration } from '../../scripts/release/migration-delivery.mjs';
 
 const base = '1'.repeat(40);
 const tree = '2'.repeat(40);
@@ -240,10 +240,10 @@ test('Web verification accepts only the recorded exact Vercel deployment and a p
 });
 
 test('equivalence compares trusted Git trees, first parents and target inputs', async () => {
-  const run = { repository: 'Backend', workflowId: 7, runId: 9, attempt: 2, commit: staging,
+  const run = { repository: 'Backend', workflowId: 7, runId: 9, attempt: 2, commit: backend,
     event: 'pull_request', coverage: 'full', token: 'fixture' };
-  const expected = { repository: 'Backend', branch: 'main', workflowId: 7, base, tree, inputs: migration };
-  const options = { run, expected, mergedCommit: production, testedInputDigest: migration };
+  const expected = { repository: 'Backend', branch: 'main', workflowId: 7, base, tree, inputs: createHash('sha256').update(JSON.stringify(['vivek2310sharma/FairSwap-Backend', 'main', base, tree])).digest('hex') };
+  const options = { run, expected, mergedCommit: production, checkoutEvidence: { repository: 'vivek2310sharma/FairSwap-Backend', branch: 'main', runId: 9, attempt: 2, checkout: staging, tree, base, head: backend, inputs: expected.inputs } };
   const jobs = ['backend-ci-success', 'unit-integrity', 'database-pg15', 'forward-db-pg15',
     'ratings-native-pg17', 'ratings-hosted-readiness-pg17', 'chat-inbox-native-pg17']
     .map(name => ({ name, run_id: 9, status: 'completed', conclusion: 'success' }));
@@ -254,9 +254,9 @@ test('equivalence compares trusted Git trees, first parents and target inputs', 
       const sha = url.split('/').at(-1);
       const parents = sha === staging ? [{ sha: base }, { sha: backend }] : [{ sha: mergedBase }];
       payload = { sha, tree: { sha: sha === staging ? tree : mergedTree }, parents };
-    } else payload = { id: 9, workflow_id: 7, run_attempt: 2, head_sha: staging, event: 'pull_request',
+    } else payload = { id: 9, workflow_id: 7, run_attempt: 2, head_sha: backend, event: 'pull_request',
       repository: { full_name: 'vivek2310sharma/FairSwap-Backend' }, path: '.github/workflows/backend-ci.yml',
-      pull_requests: [{ base: { ref: 'main', sha: base }, head: { sha: backend } }],
+      pull_requests: [],
       status: 'completed', conclusion: 'success' };
     return { ok: true, json: async () => payload };
   };
@@ -264,5 +264,49 @@ test('equivalence compares trusted Git trees, first parents and target inputs', 
   await assert.rejects(verifyEquivalentCiRun(options, fetcher(tree, base, jobs.slice(0, -1))), /CI_FULL_COVERAGE_REQUIRED/);
   await assert.rejects(verifyEquivalentCiRun(options, fetcher(backend)), /CI_SOURCE_OR_INPUT_MISMATCH/);
   await assert.rejects(verifyEquivalentCiRun(options, fetcher(tree, backend)), /CI_SOURCE_OR_INPUT_MISMATCH/);
-  await assert.rejects(verifyEquivalentCiRun({ ...options, testedInputDigest: 'a'.repeat(64) }, fetcher()), /CI_SOURCE_OR_INPUT_MISMATCH/);
+  await assert.rejects(verifyEquivalentCiRun({ ...options, checkoutEvidence: { ...options.checkoutEvidence, attempt: 1 } }, fetcher()), /CI_CHECKOUT_BINDING_MISMATCH/);
+});
+
+test('distinct recorded environment histories require exact rows even when counts agree', () => {
+  const filename = '20261203000000_candidate.sql';
+  const bytes = Buffer.from('select 1;\n');
+  for (const [environment, count] of [['FairSwapTest', 144], ['FairSwapProd', 124]]) {
+    const baseline = Array.from({ length: count }, (_, i) => ({
+      version: String(20261101000000 + i), name: 'migration_' + i, statementsSha256: migration,
+    }));
+    const options = { environment, project: PROJECT_REFS[environment], baseline, ledger: baseline,
+      filename, bytes, approvedSha: createHash('sha256').update(bytes).digest('hex'),
+      statementsSha256: migration, schemaState: 'baseline',
+      dryRun: { exitCode: 0, output: filename },
+    };
+    assert.equal(planMigration(options), 'apply-pending');
+    const path = `supabase/forward-migrations/fixture/${filename}`;
+    const outputs = { 'merge-base': '', diff: `A\0${path}\0`, 'ls-tree': `100644 blob ${tree}\t${path}\0` };
+    const source = { base, commit: backend, readGit: ([command]) =>
+      command === 'show' ? bytes : Buffer.from(outputs[command]) };
+    assert.deepEqual(prepareForwardDelivery({ ...options, source }),
+      { filename, sha256: options.approvedSha, decision: 'apply-pending' });
+
+    const changed = structuredClone(baseline);
+    changed[0].name = 'unexpected';
+    assert.throws(() => planMigration({ ...options, ledger: changed }), /MIGRATION_LEDGER_MISMATCH/);
+  }
+});
+
+test('checkout artifact retrieval binds the canonical run, attempt and archive bytes', async () => {
+  const run = { repository: 'Backend', runId: 50, attempt: 2, token: 'fixture' };
+  const bytes = Buffer.from('archive fixture');
+  const artifact = { id: 4, name: 'reviewed-checkout-50-2', expired: false, size_in_bytes: bytes.length,
+    digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex') };
+  const fetcher = (change = {}) => async url => {
+    assert.match(url, /FairSwap-Backend\/actions\/runs\/50\/artifacts\?name=reviewed-checkout-50-2/);
+    return { ok: true, json: async () => ({ total_count: 1, artifacts: [{ ...artifact, ...change }] }) };
+  };
+  const transport = {
+    download: async url => { assert.match(url, /\/artifacts\/4\/zip$/); return bytes; },
+    decode: (archive, filename) => { assert.equal(archive, bytes); return filename; },
+  };
+  assert.equal(await readCheckoutEvidence(run, transport, fetcher()), 'checkout-evidence.json');
+  await assert.rejects(readCheckoutEvidence(run, transport, fetcher({ expired: true })), /METADATA_INVALID/);
+  await assert.rejects(readCheckoutEvidence(run, transport, fetcher({ digest: 'sha256:' + '0'.repeat(64) })), /DIGEST_MISMATCH/);
 });

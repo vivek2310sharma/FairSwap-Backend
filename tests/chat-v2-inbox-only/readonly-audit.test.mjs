@@ -1,3 +1,4 @@
+import { fullPath } from '../../scripts/ci/full-path.test-helper.mjs';
 import './offline-guard.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -139,7 +140,7 @@ test('audit workflow has separately protected sequential jobs and cannot reach t
 });
 
 test('the required native PG17 PR job runs the read-only audit suite without filters or conditional skips',()=>{
- const workflow=readFileSync(new URL('../../.github/workflows/backend-ci.yml',import.meta.url),'utf8');
+ const workflow=fullPath(readFileSync(new URL('../../.github/workflows/backend-ci.yml',import.meta.url),'utf8'));
  assert(/^  pull_request:\s*$/m.test(workflow));assert(/^  chat-inbox-native-pg17:\s*$/m.test(workflow));
  const [beforeNative,afterNative]=workflow.split('\n  ratings-native-pg17:\n');
  const [native,rest]=afterNative.split('\n  ratings-hosted-readiness-pg17:\n');
