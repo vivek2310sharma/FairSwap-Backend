@@ -226,11 +226,17 @@ export const CANDIDATES = Object.freeze({
     sha256: '3b36d7148c88e84c7a91ea47a560c6e8e975297b2382eeaba8e02a04bb96fc71',
     description: 'Google/Apple OAuth bootstrap with pending consent and self-scoped policy status',
     unifiedAuthV1: true,
-    allowedProjectRef: 'wpppxlnbzqynvhpeuavd', testOnly: true, autoPromote: false,
+    // Installed Test ledger digest independently verified; re-attest before Production.
+    statementsSha256: '223de8971c5cbaa126b364b0d470df1ba014e082766bfa96c7f82061db2f1784',
+    verifiedSqlPromotion: 'unified-auth-v1', autoPromote: true,
     requiredLedgerVersionsByEnv: Object.freeze({FairSwapTest: Object.freeze([
       ['20261025132538', 'profile_onboarding_20261025100001_user_private_details'],
       ['20261025132555', 'profile_onboarding_20261025100002_profile_text_validation'],
       ['20261025132608', 'profile_onboarding_20261025100004_handle_new_user_hardening']
+    ].map(Object.freeze)), FairSwapProd: Object.freeze([
+      ['20261025134027', 'profile_onboarding_20261025100001_user_private_details'],
+      ['20261025134033', 'profile_onboarding_20261025100002_profile_text_validation'],
+      ['20261025134047', 'profile_onboarding_20261025100004_handle_new_user_hardening']
     ].map(Object.freeze))}),
   }),
   'post-ad-family-photo-parity': Object.freeze({

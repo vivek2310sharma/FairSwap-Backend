@@ -358,7 +358,7 @@ function verifyDisabledV3(count, exec, production = false) {
 export async function verifyRemotePostflight(environment, candidateId, psqlUrl, env, runner, catalogueBefore) {
   const candidate = getCandidate(candidateId);
   if (candidate.unifiedAuthV1) {
-    if (environment !== 'FairSwapTest') throw new Error('UNIFIED_AUTH_TEST_ONLY');
+    if (!['FairSwapTest', 'FairSwapProd'].includes(environment)) throw new Error('UNIFIED_AUTH_INVALID_ENVIRONMENT');
     const verified = psqlQuery(`BEGIN READ ONLY;
       SET LOCAL statement_timeout = '15s';
       SELECT (
@@ -1244,7 +1244,7 @@ export function assertFamilyChooserLedger(environment, candidate, ledger) {
 
 // The original, tested auth migration predates the already-installed specialist-photo-first row.
 export function assertUnifiedAuthLedger(environment, candidate, ledger) {
-  if (environment !== 'FairSwapTest') throw new Error('UNIFIED_AUTH_TEST_ONLY');
+  if (!['FairSwapTest', 'FairSwapProd'].includes(environment)) throw new Error('UNIFIED_AUTH_INVALID_ENVIRONMENT');
   const ahead = ledger.filter(row => row.version >= candidate.version);
   if (ahead.length === 0) return {includeAll: false, ahead: []};
   const [row] = ahead;
@@ -1716,7 +1716,7 @@ export async function releaseReusable({
     throw new Error('REUSABLE_RELEASE_POST_AD_FAMILY_PHOTO_PARITY_TEST_ONLY');
   }
   const unifiedAuth = candidate.unifiedAuthV1 === true;
-  if (unifiedAuth && (environment !== 'FairSwapTest' || context.TARGET !== 'test')) throw new Error('UNIFIED_AUTH_TEST_ONLY');
+  if (unifiedAuth && context.TARGET !== 'test') throw new Error('UNIFIED_AUTH_REQUIRES_TEST_DISPATCH');
   const databaseParity = candidate.postAdDatabaseParity === true;
   const gateway = candidate.communicationGateway === true || candidate.communicationGatewayV2 === true;
   if (gateway && (context.TARGET !== 'test' ||
