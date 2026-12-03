@@ -5867,7 +5867,7 @@ test('completed standalone releases are absent from the menu; recovery and activ
   }
   assert(!options.includes("backend-trigger-acl-v1"));
   assert.equal(getCandidate("backend-trigger-acl-v1").id, "backend-trigger-acl-v1");
-  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1","idv-revocation-read-cleanup-v1","specialist-photo-first"]);
+  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1","idv-revocation-read-cleanup-v1","specialist-photo-first","unified-auth-v1"]);
   assert(menu.includes("default: 'v3-goods-batch-activate'"));
   assert.equal(new Set(options).size, options.length);
 });
