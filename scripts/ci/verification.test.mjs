@@ -6,29 +6,31 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { verifyBaseline } from "./verify-baseline.mjs";
-import { approvedFiles, approvedNetworkSetup, verifyConfiguredFiles, verifyUnitIsolation, verifyUnitResults } from "./verify-unit-results.mjs";
+import { discoverUnitFiles, approvedNetworkSetup, verifyConfiguredFiles, verifyUnitIsolation, verifyUnitResults } from "./verify-unit-results.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const config = readFileSync(path.join(root, "vitest.config.ts"), "utf8");
 
+const files = discoverUnitFiles(root);
+
 function passingReport() {
   return {
     success: true,
-    numTotalTests: 111,
-    numPassedTests: 111,
+    numTotalTests: files.length * 2,
+    numPassedTests: files.length * 2,
     numFailedTests: 0,
     numPendingTests: 0,
     numTodoTests: 0,
-    numTotalTestSuites: 28,
-    numPassedTestSuites: 28,
+    numTotalTestSuites: files.length,
+    numPassedTestSuites: files.length,
     numFailedTestSuites: 0,
     numPendingTestSuites: 0,
     snapshot: { failure: false },
-    testResults: Object.entries(approvedFiles).map(([file, count]) => ({
+    testResults: files.map(file => ({
       name: path.join(root, file).replaceAll("\\", "/"),
       status: "passed",
       message: "",
-      assertionResults: Array.from({ length: count }, (_, index) => ({
+      assertionResults: Array.from({ length: 2 }, (_, index) => ({
         fullName: `Synthetic validator fixture ${index}`,
         status: "passed",
         failureMessages: [],
@@ -51,18 +53,19 @@ function withTemporaryDirectory(callback) {
   }
 }
 
-test("accepts the existing explicit configuration and a complete report", () => {
+test("accepts the existing discovery configuration and a complete report", () => {
   verifyConfiguredFiles(config);
   const summary = verifyUnitResults(passingReport());
-  assert.equal(summary.totalFiles, 6);
-  assert.equal(summary.totalPassed, 111);
-  assert.deepEqual(summary.files.map(f => f.passed), [39, 7, 10, 3, 34, 18]);
+  assert.equal(summary.totalFiles, files.length);
+  assert.equal(summary.totalPassed, files.length * 2);
+  assert.deepEqual(summary.files.map(f => f.file), [...files].sort((a, b) => a.localeCompare(b)));
+  assert.ok(summary.files.every(f => f.passed === 2));
   assert.ok(!JSON.stringify(summary).includes(root));
 });
 
 test("accepts exact relative and Windows-style absolute filenames", () => {
   const relative = passingReport();
-  relative.testResults.forEach((result, index) => { result.name = Object.keys(approvedFiles)[index]; });
+  relative.testResults.forEach((result, index) => { result.name = files[index]; });
   verifyUnitResults(relative);
   const windows = passingReport();
   windows.testResults.forEach(result => { result.name = result.name.replaceAll("/", "\\"); });
@@ -72,14 +75,14 @@ test("accepts exact relative and Windows-style absolute filenames", () => {
 const negativeReports = {
   "unsuccessful run": r => { r.success = false; },
   "missing totals": r => { delete r.numPassedTests; },
-  "wrong totals": r => { r.numTotalTests = 110; },
+  "wrong totals": r => { r.numTotalTests--; },
   "failed tests": r => { r.numFailedTests = 1; },
   "pending tests": r => { r.numPendingTests = 1; },
   "todo tests": r => { r.numTodoTests = 1; },
   "skipped tests": r => { r.numSkippedTests = 1; },
   "failed suite": r => { r.numFailedTestSuites = 1; },
   "pending suite": r => { r.numPendingTestSuites = 1; },
-  "mismatched passed suites": r => { r.numPassedTestSuites = 25; },
+  "mismatched passed suites": r => { r.numPassedTestSuites--; },
   "runtime error": r => { r.numRuntimeErrorTestSuites = 1; },
   "unhandled errors": r => { r.unhandledErrors = ["private fixture value"]; },
   "snapshot failure": r => { r.snapshot.failure = true; },
@@ -87,8 +90,8 @@ const negativeReports = {
   "additional file": r => { r.testResults.push(structuredClone(r.testResults[0])); },
   "duplicate filename": r => { r.testResults[1].name = r.testResults[0].name; },
   "unknown filename": r => { r.testResults[0].name = "src/__tests__/unapproved.test.ts"; },
-  "same suffix outside repository": r => { r.testResults[0].name = `/other/${Object.keys(approvedFiles)[0]}`; },
-  "wrong per-file distribution": r => { r.testResults[1].assertionResults.push(r.testResults[0].assertionResults.pop()); },
+  "same suffix outside repository": r => { r.testResults[0].name = `/other/${files[0]}`; },
+  "empty test file": r => { r.testResults[0].assertionResults = []; },
   "failed file": r => { r.testResults[0].status = "failed"; },
   "file error message": r => { r.testResults[0].message = "private fixture value"; },
   "file execution error": r => { r.testResults[0].testExecError = {}; },
@@ -116,9 +119,9 @@ test("rejects non-object JSON and missing assertion arrays", () => {
 });
 
 test("rejects discovery changes, duplicates and dynamic or malformed configuration", () => {
-  const file = Object.keys(approvedFiles)[0];
+  const file = "src/__tests__/**/*.test.ts";
   assert.throws(() => verifyConfiguredFiles(config.replace(file, "unapproved.test.ts")));
-  assert.throws(() => verifyConfiguredFiles(config.replace(Object.keys(approvedFiles)[1], file)));
+  assert.throws(() => verifyConfiguredFiles(config.replace("tests/unit/**/*.test.ts", file)));
   assert.throws(() => verifyConfiguredFiles(config.replace(`"${file}"`, "...otherFiles")));
   assert.throws(() => verifyConfiguredFiles("export default defineConfig({ test: { include: ["));
 });
@@ -187,7 +190,7 @@ test("isolation pins the existing raw setup bytes and rejects weakened, missing 
 
 test("workflow checks isolation immediately before unit execution with failure propagation", () => {
   const workflow = readFileSync(path.join(root, ".github/workflows/backend-ci.yml"), "utf8");
-  const unitStep = workflow.slice(workflow.indexOf("      - name: Run the six unit files"),
+  const unitStep = workflow.slice(workflow.indexOf("      - name: Run discovered unit tests"),
     workflow.indexOf("      - name: Verify exact results"));
   assert.match(unitStep, /run: \|\r?\n\s+node scripts\/ci\/verify-unit-results\.mjs --check-isolation\r?\n\s+env -i/);
   assert.match(unitStep, /corepack pnpm test:unit/);
@@ -216,7 +219,7 @@ test("CLI fails closed for missing/malformed reports and writes only sanitized s
     writeFileSync(reportPath, JSON.stringify(passingReport()));
     const run = spawnSync(process.execPath, [script, reportPath, "--summary", summaryPath], { encoding: "utf8" });
     assert.equal(run.status, 0);
-    assert.equal(JSON.parse(readFileSync(summaryPath, "utf8")).totalPassed, 111);
+    assert.equal(JSON.parse(readFileSync(summaryPath, "utf8")).totalPassed, files.length * 2);
     const before = readFileSync(reportPath);
     const overwrite = spawnSync(process.execPath, [script, reportPath, "--summary", reportPath]);
     assert.equal(overwrite.status, 1);
@@ -247,5 +250,13 @@ test("baseline accepts canonical bytes and rejects changed manifest, altered/mis
     copyFileSync(path.join(root, files[0]), first);
     writeFileSync(path.join(temporary, "supabase/migrations/20990101000000_extra.sql"), "-- fixture only\n");
     assert.throws(() => verifyBaseline(temporary), /missing or additional migration/);
+  });
+});
+
+test("missing required security files cannot disappear from discovery", () => {
+  withTemporaryDirectory(temporary => {
+    mkdirSync(path.join(temporary, "tests/unit"), { recursive: true });
+    writeFileSync(path.join(temporary, "tests/unit/new.test.ts"), "");
+    assert.throws(() => discoverUnitFiles(temporary), /required security or worker test file is missing/);
   });
 });

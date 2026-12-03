@@ -133,7 +133,7 @@ jobs:
         env:
           REQUIRE_REAL_PG: '1'
           FSW_PGLITE_MODULE: tests/ratings/node_modules/@electric-sql/pglite/dist/index.js
-        run: node --test tests/release/reusable-supabase-release.test.mjs
+        run: node --test tests/release/reusable-supabase-release.test.mjs tests/release/migration-delivery.test.mjs
 
       - name: Verify Taxonomy V2 SQL, pins and release contracts
         if: ${{ inputs.candidate == 'taxonomy-v2-foundation' || inputs.candidate == 'taxonomy-v2-catalogue' }}

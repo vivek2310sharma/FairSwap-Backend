@@ -2,21 +2,22 @@
 
 FairSwap is an India-first peer-to-peer classifieds marketplace. This repository is the **canonical source** for its shared Supabase backend: 58 historical SQL migrations, 10 pgTAP files, `supabase/config.toml`, three Auth email templates, two Edge Functions (`process-email-outbox`, `process-listing-moderation`), their shared worker cores, and the moderation evaluator in `src/lib/moderation`. Supabase is the runtime; there is no API server. Do not scaffold standalone services.
 
-Last reviewed: 20 October 2026, from the repository and docs dated up to 18 October 2026. Documentation does not prove live hosted state; report hosted facts as documented, owner-confirmed, or NOT RUN.
-
-This file replaces the earlier Stage 0–2A instructions. Those stages (bootstrap, "Stage 2A only", "no further commit, PR or remote write", "moderation must remain disabled", "the only authorized tests are the five copied unit tests") are **historical and no longer apply**. Older text in `README.md`, `docs/extraction/*` and `DEPLOYMENT_OWNERSHIP.md` that says otherwise is superseded by `docs/operations/POINT1_SOURCE_BOUNDARY_AND_OWNER_ACTION.md` and `docs/operations/BACKEND_ONLY_RELEASE_CUTOVER.md`.
+Historical stage assignments and one-off approvals do not grant current authority. Use the FairSwap Deployment Policy and active operations runbooks. Report hosted facts according to their actual evidence.
 
 ## Authority
 
+- Verify official origin, exact task-provided base SHA and a clean isolated checkout before editing. Stop on mismatch and preserve existing local work.
+- Coding agents write and verify locally. ChatGPT owns GitHub branches, commits, pushes, PRs, merges and Actions. Only authorized workflows or operators can perform hosted release operations.
+
 - Follow the latest explicit human instruction. Plans, repository files and passing checks never authorize the next step; approval for a scoped task covers only that scope.
 - Read before work: `docs/operations/POINT1_SOURCE_BOUNDARY_AND_OWNER_ACTION.md`, `docs/operations/BACKEND_ONLY_RELEASE_CUTOVER.md`, `docs/operations/DEPLOYMENT_OWNERSHIP.md`, and `docs/extraction/POINT1_BASELINE.md`. For release credentials and visibility-independent releases, follow `docs/operations/GITHUB_FREE_PRIVATE_RELEASE.md`.
-- Branches: `main` is the only long-lived branch here (there is no `staging`; that exists only in Web). Work on a topic branch and open a PR to `main`. Do not merge, force-push, or push to `main` unless the owner tells you to for that change. The intended required check is `backend-ci-success`; branch protection is not configured in the repo, so do not assume it is enforced.
+- Backend `main` is the integration branch. Keep `backend-ci-success` as the aggregate and verify actual branch enforcement before relying on it.
 - Merging does not deploy anything.
 
 ## Ownership and deployment authority
 
 - Backend owns the shared SQL, config, templates, Edge worker source and moderation modules. Web owns Next.js, Vercel, Server Actions, Auth session integration, media HTTP routes and the generated `src/types/database.ts`; Web runtime Supabase keys stay in Web. Admin, iOS and Android are separate repos that consume this backend.
-- Web keeps temporary byte-pinned mirrors of the worker cores, entrypoints, `deno.json` files, Auth templates, four moderation modules and `config.toml`; Web CI materializes Backend source at a pinned commit (`2f26f839c3fa0ae690cf5c3795a983d62e1b6c47`). Do not restore duplicate SQL to Web and do not blindly delete Web's `supabase/`. `process-email-outbox-s1-capture` is Test-only, excluded from Backend, and must not reach Production.
+- Web keeps temporary byte-pinned mirrors of the worker cores, entrypoints, `deno.json` files, Auth templates, four moderation modules and `config.toml`; Web CI materializes Backend source at the reviewed pin in Web’s materializer. Do not restore duplicate SQL to Web and do not blindly delete Web's `supabase/`. `process-email-outbox-s1-capture` is Test-only, excluded from Backend, and must not reach Production.
 - The owner reviews the exact `main` commit and dispatches the approved release. On GitHub Free (public or private), use the named repository credentials and preserve exact-commit CI and automated Test evidence before Production. Keep repository and workflow write access owner-only. The release runbook supersedes historical GitHub Environment approval instructions. Inventory any remaining external privileged writers before claiming exclusive hosted authority.
 - Do not request or disclose old token values. Do not revoke Web runtime keys. Two repo-level Actions secrets hold project-scoped PATs; `backend-scoped-token-check.yml` is a manual, read-only check restricted to the owner on `main`. Never run or modify it without the owner. It proves read isolation only, not release authority.
 
@@ -60,14 +61,14 @@ Node `>=24.15.0 <25` (CI uses 24.15.0), pnpm 10.12.1 via corepack, exact depende
 ```bash
 corepack pnpm install --frozen-lockfile --ignore-scripts --engine-strict
 corepack pnpm verify:migrations   # 58 files match the manifest exactly
-corepack pnpm typecheck           # tsc --noEmit over the explicit tsconfig include list only
-corepack pnpm test:unit           # vitest run: 5 files, 93 tests, network blocked
+corepack pnpm typecheck           # tsc --noEmit over configured sources and test directories
+corepack pnpm test:unit           # discover unit tests with network blocked
 ```
 
-There is no lint or build script. Three workflows are active: `backend-ci.yml`, the reusable `reusable-supabase-release.yml` and the manual read-only `backend-scoped-token-check.yml`; retired workflows are archived under `docs/operations/archived-workflows/` (see `docs/operations/CI_CONSOLIDATION.md`). `backend-ci.yml` runs `changes` (fail-open relevant-change filter), `unit-integrity` (toolchain pins, baseline and Production-category verifiers, typecheck, unit tests under `env -i`, PGlite suites, HDR-03 package), `database-pg15` and `forward-db-pg15` (disposable PG 15.8 Docker stacks; skipped only when the filter proves them irrelevant), `ratings-native-pg17` (one checksum-pinned native PG 17.6 install shared by Ratings, Posting, Tablets, Wearables, Taxonomy, public search, IDV, HDR-03 and Chat inbox), the `ratings-hosted-readiness-pg17` and `chat-inbox-native-pg17` gate jobs, and the aggregate required check `backend-ci-success`. Never add a workflow without retiring one: at most five are active. CI has no secrets and no deploy step. Hosted CI verification of the full 270-assertion contract was last recorded as UNVERIFIED.
+The stable aggregate is `backend-ci-success`. Quality and unit verification, the native PG17 suites and applicable Docker PG15 jobs execute independently. The `changes` classifier permits PG15 skips only for proven allowlisted prose edits. Existing compatibility contexts continue to be required by the aggregate.
 
-- **Adding or changing a test is a multi-file change.** `vitest.config.ts` uses an explicit `include` list, so a new `*.test.ts` is silently not run. Update together: `vitest.config.ts` `include`, `tsconfig.json` `include`, `approvedFiles` and the 93 total in `scripts/ci/verify-unit-results.mjs`, and the fixture counts (`[39,7,10,3,34]`, 26 suites) in `scripts/ci/verification.test.mjs`. Changing counts inside an existing file needs the same updates. Never use `it.skip`, `it.todo` or `.only`.
-- `tests/setup/no-network.ts` is pinned by SHA-256 in `toolchain.json` and `verify-unit-results.mjs`; editing it breaks CI. Unit tests use mocked clients and an injected `fetch`, no env loading, and a pure-Node environment. The five copied unit tests keep their bytes and expectations; fix harness issues, not production logic, unless asked.
+- Vitest discovers `src/__tests__/**/*.test.ts` and `tests/unit/**/*.test.ts`. Strict typechecking includes both directories. The report verifier checks every discovered file, assertion totals, and zero failures or skips. The network-blocking setup remains byte-pinned by the toolchain and verifier. Tests use mocked clients with no hosted environment variables.
+- Keep exact push CI and the existing owner-authorized workflow during #203 validation. The offline delivery checks exercise equivalent-CI eligibility, exact receipts, environment-specific ledgers, ordering and retries. They grant no hosted authority.
 - Adding a pgTAP file or changing a plan count requires updating `requiredSuites` in `scripts/ci/verify-db-results.mjs` (9 suites, 270 assertions). `schema_email_outbox.test.sql` is deliberately excluded (its standalone run FAILED: 34 planned, 32 authored, 31 emitted); do not call it passing.
 - `scripts/ci/run-local-db.sh` needs native Linux amd64, Docker 28+, and `sudo iptables`/`nsenter`. Run it only on a disposable machine, never on Windows, Docker Desktop or a laptop. It never uses `--linked`, `--db-url` or `--project-ref`.
 - The CTO or integration owner exclusively edits `package.json`, `pnpm-lock.yaml`, `vitest.config.*`, `tsconfig.json`, `supabase/config.toml` and CI workflows unless you are explicitly told otherwise.

@@ -14,6 +14,12 @@ work independently of visibility; do not rely on GitHub Environment protections
 that may be unavailable on a GitHub Free private repository.
 [GitHub Environment availability](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 
+## #203 delivery validation
+
+`scripts/release/migration-delivery.mjs` exercises the replacement decision logic with offline fixtures. It checks full CI and matching source/input evidence, validates ordered Test and Production receipts, and selects apply or postflight-only when the target ledger and reviewed bytes match.
+
+The current exact-commit check and owner dispatch remain the authorized path. A replacement needs trusted run/artifact retrieval, verified environment-specific baseline reconciliation, one database writer across routine and recovery paths, and an authorized Test pilot. Before enabling automatic Production, verify branch enforcement, Vercel deployment checks, scoped cross-repo authority and release mappings. Recovery uses the previous compatible Web build or a separately reviewed forward migration. Do not repair the ledger or automatically reverse applied SQL.
+
 ## Credential and configuration migration
 
 All repository entries below go in **FairSwap-Backend Actions** irrespective of
