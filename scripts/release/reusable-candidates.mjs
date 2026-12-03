@@ -120,6 +120,8 @@ export const CANDIDATES = Object.freeze({
     filename: '20261202120000_specialist_photo_first.sql',
     path: 'supabase/forward-migrations/specialist-photo-first/supabase/migrations/20261202120000_specialist_photo_first.sql',
     sha256: 'eb7b17b6e701cdaac460c6f636dbbc9aa8e369f131b6c2c86cbfc5301d5e59a7',
+    // Pinned from the verified Test release 46984700706, attempt 2, and independently matched against its installed ledger.
+    statementsSha256: '011aa950d5e7b3a3fcb8ca01fa84429553d357ed4546aa016edd8c96f7722577',
     description: 'Specialist photo-first posting with existing Test and Production submission lifecycles',
     postAdQualityRelease: true, stage: 'catalogue', autoPromote: false,
     requiredLedgerVersions: Object.freeze(['20261123123000']),
