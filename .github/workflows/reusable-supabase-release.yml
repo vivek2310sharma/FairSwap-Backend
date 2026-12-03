@@ -452,6 +452,7 @@ jobs:
   verify_test:
     needs: [verify, test]
     outputs:
+      authenticated_artifact_id: ${{ steps.authenticated_artifact.outputs.id }}
       moderation_bundle_sha: ${{ steps.moderation_proof.outputs.bundle_sha }}
       email_worker_bundle_sha: ${{ steps.email_worker_proof.outputs.bundle_sha }}
       sql_promotion_ledger_sha: ${{ steps.sql_promotion_proof.outputs.ledger_sha }}
@@ -473,9 +474,27 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Authenticate Test receipt artifact for this exact run attempt
+        id: authenticated_artifact
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.test.outputs.artifact_id }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { authenticateProtectedTestArtifact } from './scripts/release/migration-delivery.mjs';
+          const e = process.env;
+          const id = await authenticateProtectedTestArtifact({
+            repository: e.GITHUB_REPOSITORY, commit: e.GITHUB_SHA, runId: e.GITHUB_RUN_ID,
+            attempt: e.GITHUB_RUN_ATTEMPT, artifactId: e.ARTIFACT_ID, candidate: e.CANDIDATE, token: e.GITHUB_TOKEN,
+          });
+          appendFileSync(e.GITHUB_OUTPUT, `id=${id}\n`);
+          NODE
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: ${{ needs.test.outputs.artifact_id }}
+          artifact-ids: ${{ steps.authenticated_artifact.outputs.id }}
           path: test-evidence
           merge-multiple: true
 
@@ -706,6 +725,7 @@ jobs:
       ${{ always() && needs.verify.result == 'success' && github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' &&
       inputs.candidate != 'v3-test-remaining-batch' && inputs.candidate != 'idv-digilocker-required-gate' && inputs.candidate != 'idv-digilocker-aadhaar-acr' && inputs.candidate != 'idv-digilocker-acr-request-only' && inputs.candidate != 'post-ad-family-photo-parity' &&
       ((inputs.target == 'test' && needs.verify.outputs.auto_promote == 'true' && needs.test.result == 'success' && needs.verify_test.result == 'success' &&
+      needs.verify_test.outputs.authenticated_artifact_id != '' &&
       (inputs.candidate != 'listing-moderation-worker-v1' || needs.verify_test.outputs.moderation_bundle_sha != '') &&
       (inputs.candidate != 'communication-gateway-worker-v1' || needs.verify_test.outputs.email_worker_bundle_sha != '') &&
       (inputs.candidate != 'backend-cleanup-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { authenticateProtectedTestArtifact } from '../../scripts/release/migration-delivery.mjs';
 import { PROJECT_REFS } from '../../scripts/release/reusable-candidates.mjs';
 import { prepareForwardDelivery, readCheckoutEvidence, verifyEquivalentCiRun, verifyWebDelivery, coordinateDelivery, retrieveCiRun, deriveForwardMigration, equivalentCi, executePreparedMigration, nextDeliveryStep, planMigration } from '../../scripts/release/migration-delivery.mjs';
 
@@ -327,4 +329,34 @@ test('resume authenticates saved receipts and Production requires separate autho
   await assert.rejects(coordinateDelivery(approved, adapter), /DELIVERY_PRODUCTION_UNAUTHORIZED/);
   assert.deepEqual(receipts.map(r => r.environment).filter(Boolean), ['FairSwapTest', 'FairSwapTest']);
   await assert.rejects(coordinateDelivery(approved, adapter), /DELIVERY_UNAUTHENTICATED_RECEIPT/);
+});
+
+test('protected delivery authenticates the Test artifact for the exact run, attempt and revision', async () => {
+  const request = { repository: 'vivek2310sharma/FairSwap-Backend', commit: backend,
+    runId: '44', attempt: '2', artifactId: '55', candidate: 'fixture-migration', token: 'fixture' };
+  const artifact = { id: 55, name: 'reusable-test-fixture-migration-44-2',
+    expired: false, digest: 'sha256:' + migration, workflow_run: { id: 44, head_sha: backend } };
+  const fetcher = (change = {}) => async (url, options) => {
+    assert.equal(url, 'https://api.github.com/repos/vivek2310sharma/FairSwap-Backend/actions/runs/44/artifacts?name=reusable-test-fixture-migration-44-2&per_page=100');
+    assert.equal(options.headers.authorization, 'Bearer fixture');
+    assert.equal(options.redirect, 'error');
+    return Response.json({ total_count: 1, artifacts: [{ ...artifact, ...change }] });
+  };
+  assert.equal(await authenticateProtectedTestArtifact(request, fetcher()), '55');
+  for (const change of [{ id: 56 }, { name: 'reusable-test-fixture-migration-44-1' },
+    { expired: true }, { digest: undefined }, { workflow_run: { id: 45, head_sha: backend } },
+    { workflow_run: { id: 44, head_sha: staging } }]) {
+    await assert.rejects(authenticateProtectedTestArtifact(request, fetcher(change)), /TEST_ARTIFACT_IDENTITY_MISMATCH/);
+  }
+});
+
+test('protected Production follows Test artifact authentication and existing postflight', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/reusable-supabase-release.yml', import.meta.url), 'utf8');
+  const verify = workflow.split('\n  verify_test:\n')[1].split('\n  production:\n')[0];
+  const production = workflow.split('\n  production:\n')[1].split('\n  routine-test:\n')[0];
+  assert.ok(verify.indexOf('Authenticate Test receipt artifact') < verify.indexOf('actions/download-artifact'));
+  assert.ok(verify.includes('artifact-ids: ${{ steps.authenticated_artifact.outputs.id }}'));
+  assert.ok(verify.includes('Verify Test receipt integrity'));
+  assert.match(production, /needs: \[verify, test, verify_test\]/);
+  assert.ok(production.includes("needs.test.result == 'success' && needs.verify_test.result == 'success' &&\n      needs.verify_test.outputs.authenticated_artifact_id != '' &&"));
 });
