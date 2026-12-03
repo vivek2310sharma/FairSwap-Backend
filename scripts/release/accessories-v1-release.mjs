@@ -375,6 +375,8 @@ const RECEIPT_CHAIN = {
   'canonical-family-chooser-v1|test': [],
   'remaining-categories-launch-v1|test': [],
   'post-ad-quality-release|test': [],
+  'specialist-photo-first|test': [],
+  'specialist-photo-first|prod': ['test_catalogue_run_id'],
   'post-ad-family-photo-parity|test': [],
   'accessories-v1-foundation|test': [],
   'accessories-v1-activation|test': ['test_foundation_run_id'],
@@ -394,7 +396,7 @@ const RECEIPT_CHAIN = {
   'wearables-v1-activation|prod': []
 };
 // Candidates whose receipts must carry the installed-statements ledger hash (Test→Production byte identity).
-export const usesLedgerHash = candidate => Boolean(candidate.verifiedSqlPromotion) || ['canonical-family-chooser-v1', 'remaining-categories-launch-v1', 'post-ad-quality-release', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'tablets-v2-catalogue', 'wearables-v11-catalogue', 'taxonomy-v2-foundation', 'taxonomy-v2-catalogue'].includes(candidate.id) || /^(tablets|wearables)-v1-/.test(candidate.id);
+export const usesLedgerHash = candidate => Boolean(candidate.verifiedSqlPromotion) || ['canonical-family-chooser-v1', 'remaining-categories-launch-v1', 'post-ad-quality-release', 'specialist-photo-first', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'tablets-v2-catalogue', 'wearables-v11-catalogue', 'taxonomy-v2-foundation', 'taxonomy-v2-catalogue'].includes(candidate.id) || /^(tablets|wearables)-v1-/.test(candidate.id);
 
 // Minimal bounded ZIP reader for the single GitHub artifact archive (stored or deflate entries only).
 export function readZipEntries(buf) {
@@ -457,7 +459,8 @@ export function validateReceipt(p, c, files, {originalChain = false} = {}) {
     candidate: r.candidateId === candidate.id,
     version: r.migrationVersion === candidate.version && r.migrationFile === candidate.filename,
     hash: r.migrationSha256 === candidate.sha256 &&
-      (!usesLedgerHash(candidate) || /^[a-f0-9]{64}$/.test(r.ledgerStatementsSha256 ?? '')),
+      (!usesLedgerHash(candidate) || /^[a-f0-9]{64}$/.test(r.ledgerStatementsSha256 ?? '')) &&
+      (candidate.id !== 'specialist-photo-first' || r.ledgerStatementsSha256 === candidate.statementsSha256),
     environment: r.environment === env && r.projectRef === PROJECT_REFS[env],
     commit: r.reviewedCommit === c.GITHUB_SHA,
     run: String(r.releaseWorkflowRun) === p.runId,
