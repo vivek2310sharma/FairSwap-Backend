@@ -17,7 +17,7 @@ for v in SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_SERVICE_ROLE_KEY SU
          DATABASE_URL POSTGRES_URL PGHOST PGHOSTADDR PGPASSWORD PGSERVICEFILE PGSERVICE; do
   [[ -z ${!v:-} ]] || { echo "FAIL: $v must not be set" >&2; exit 1; }
 done
-unset MODERATION_ANALYTICS_DB_URL PROFILE_ONBOARDING_DB_URL PROFILE_ONBOARDING_APPLY
+unset MODERATION_ANALYTICS_DB_URL PROFILE_ONBOARDING_DB_URL PROFILE_ONBOARDING_APPLY UNIFIED_AUTH_V1_DB_URL
 
 task=$(mktemp -d "${RUNNER_TEMP:-/tmp}/fairswap-forward-db.XXXXXXXX")
 mkdir -p "$task/bin"
@@ -112,3 +112,4 @@ CONFIG
 
 run_suite moderation-analytics MODERATION_ANALYTICS_DB_URL run-moderation-analytics-tests.mjs
 run_suite profile-onboarding PROFILE_ONBOARDING_DB_URL run-profile-onboarding-tests.mjs
+run_suite unified-auth-v1 UNIFIED_AUTH_V1_DB_URL run-unified-auth-v1-tests.mjs
