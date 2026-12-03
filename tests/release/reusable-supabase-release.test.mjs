@@ -5699,6 +5699,7 @@ for (const id of ['remaining-categories-launch-v1', 'specialist-photo-first']) t
       }
       if (cmd === 'psql') {
         const query = args[args.indexOf('-c') + 1] || '';
+        if (specialist && query.includes('current_database(), current_user')) return 'postgres|postgres\n';
         if (query.includes(specialist ? 'specialist_photo_session' : 'get_category_catalogue_v2')) return postflightJson;
         if (query.includes('schema_migrations')) {
           const rows = historyVersions.map(v => {
@@ -5715,7 +5716,7 @@ for (const id of ['remaining-categories-launch-v1', 'specialist-photo-first']) t
             rows.push({
               version: candidate.version,
               name: candidate.filename.slice(15, -4),
-              statementCount: 17,
+              statementCount: specialist ? 22 : 17,
               statementsSha256: installedDigest,
               hasStatements: true
             });
