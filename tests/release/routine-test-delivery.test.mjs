@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { executeRoutineTest, selectRoutineTest } from '../../scripts/release/routine-test-delivery.mjs';
+import { routineDefaultAclSql, routineDefaultGrantsSql, routineProbeSql, verifyRoutineRehearsal, executeRoutineTest, selectRoutineTest } from '../../scripts/release/routine-test-delivery.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 const commit = 'a'.repeat(40);
@@ -35,6 +35,11 @@ test('routine Test derives exact SQL and requires immutable scoped intent', () =
   const plan = selectRoutineTest(sample);
   assert.equal(plan.approvedSha, hash(bytes));
   assert.equal(plan.filename, path.split('/').at(-1));
+  const hashless = source({ authorization: { scope: 'staging-only', testLedger: baseline, newRelation: 'public.fixture' } });
+  const selected = selectRoutineTest({ ...hashless, readGit: args =>
+    args[0] === 'ls-tree' ? sample.readGit(args) : hashless.readGit(args) });
+  assert.equal(selected.approvedSha, hash(bytes));
+  assert.equal(selected.statementsSha256, undefined);
   assert.equal(selectRoutineTest(source({ diff: 'M\0README.md\0' })), null);
   const unauthorized = source({ authorization: { ...authorization, scope: 'production' } });
   assert.throws(() => selectRoutineTest({
@@ -107,4 +112,61 @@ test('disposable PostgreSQL verifies schema and ledger across apply and retry', 
     assert.equal(await executeRoutineTest(plan, adapter), 'verify-installed');
     assert.equal(calls, 1);
   } finally { await db.close(); }
+});
+
+test('the routine SQL probe rejects missing RLS and direct column grants', {
+  skip: !process.env.FSW_PGLITE_MODULE && !existsSync('tests/ratings/node_modules/@electric-sql/pglite/dist/index.js'),
+}, async () => {
+  const { PGlite } = await import(pathToFileURL(resolve(process.env.FSW_PGLITE_MODULE ??
+    'tests/ratings/node_modules/@electric-sql/pglite/dist/index.js')).href);
+  const db = new PGlite();
+  try {
+    await db.exec('create role anon; create role authenticated;');
+    const status = async () => Object.values((await db.query(routineProbeSql('public.fixture'))).rows[0])[0];
+    assert.equal(await status(), 'absent');
+    await db.exec('create table public.fixture(id int);');
+    assert.equal(await status(), 'unsafe');
+    await db.exec('alter table public.fixture enable row level security;');
+    assert.equal(await status(), 'secure');
+    await db.exec('grant select(id) on public.fixture to authenticated;');
+    assert.equal(await status(), 'unsafe');
+  } finally { await db.close(); }
+});
+
+test('target default grants require an explicit client revocation before hosted apply', {
+  skip: !process.env.FSW_PGLITE_MODULE && !existsSync('tests/ratings/node_modules/@electric-sql/pglite/dist/index.js'),
+}, async () => {
+  const { PGlite } = await import(pathToFileURL(resolve(process.env.FSW_PGLITE_MODULE ??
+    'tests/ratings/node_modules/@electric-sql/pglite/dist/index.js')).href);
+  const target = new PGlite();
+  const local = new PGlite();
+  const relation = 'public.fixture';
+  const roles = 'CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;';
+  const candidate = 'CREATE TABLE public.fixture(id int); ALTER TABLE public.fixture ENABLE ROW LEVEL SECURITY;';
+  const plan = { filename: path.split('/').at(-1) };
+  const rows = [{ version: plan.filename.slice(0, 14), statementsSha256: authorization.statementsSha256 }];
+  let hostedWrites = 0;
+  try {
+    await target.exec(roles + `
+      ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT SELECT ON TABLES TO anon;
+      ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+        GRANT INSERT ON TABLES TO authenticated, service_role;
+    `);
+    const value = async (db, sql) => Object.values((await db.query(sql)).rows[0])[0];
+    const defaults = await value(target, routineDefaultAclSql(relation));
+    await local.exec(roles + routineDefaultGrantsSql(relation, defaults));
+    assert.deepEqual(await value(local, routineDefaultAclSql(relation)), defaults);
+    const applyAfterRehearsal = async sql => {
+      await local.exec(sql);
+      verifyRoutineRehearsal(plan, rows, await value(local, routineProbeSql(relation)));
+      hostedWrites++;
+    };
+    await assert.rejects(applyAfterRehearsal(candidate), /ROUTINE_REHEARSAL_FAILED/);
+    assert.equal(hostedWrites, 0);
+    await applyAfterRehearsal('REVOKE ALL ON public.fixture FROM anon, authenticated;');
+    assert.equal(hostedWrites, 1);
+    assert.equal(await value(local, "SELECT has_table_privilege('service_role', 'public.fixture', 'INSERT')"), true);
+  } finally {
+    await Promise.all([target.close(), local.close()]);
+  }
 });

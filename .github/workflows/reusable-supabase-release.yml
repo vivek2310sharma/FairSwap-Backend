@@ -906,7 +906,7 @@ jobs:
       github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read
@@ -927,16 +927,20 @@ jobs:
         run: bash scripts/release/install-inbox-cli.sh
       - if: steps.intent.outputs.present == 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+      - name: Install checksum-pinned PostgreSQL for local rehearsal
+        if: steps.intent.outputs.present == 'true'
+        run: bash scripts/ci/install-prebuilt-pg17.sh "$RUNNER_TEMP/routine-pg17"
       - name: Apply exact reviewed forward SQL to Test and verify
         if: steps.intent.outputs.present == 'true'
         env:
+          ROUTINE_PG_BIN: ${{ runner.temp }}/routine-pg17/install/bin
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_TEST_SUPABASE_ACCESS_TOKEN }}
           CHAT_DATABASE_PASSWORD: ${{ secrets.FAIRSWAP_TEST_DB_PASSWORD }}
           CHAT_DB_SSL_ROOT_CERT_PEM: ${{ secrets.FAIRSWAP_TEST_DB_SSL_ROOT_CERT_PEM }}
           CHAT_DB_POOLER_HOST: ${{ vars.FAIRSWAP_TEST_DB_POOLER_HOST }}
-        run: node scripts/release/routine-test-delivery.mjs
+        run: ROUTINE_SUPABASE_CLI="$(command -v supabase)" node scripts/release/routine-test-delivery.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: steps.intent.outputs.present == 'true'
         with:

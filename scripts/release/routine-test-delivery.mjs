@@ -1,12 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PROJECT_REFS } from './reusable-candidates.mjs';
 import { validateRootCertificate } from './fsw-sec-003-prelaunch.mjs';
-import { executePreparedMigration, retrieveCiRun } from './migration-delivery.mjs';
+import { exactLedger, executePreparedMigration, retrieveCiRun } from './migration-delivery.mjs';
 
 const intent = 'releases/routine-test.json';
 const sha = value => /^[a-f0-9]{40}$/.test(value ?? '');
@@ -30,8 +31,9 @@ export function selectRoutineTest({ commit, readGit }) {
     requireProof(/^100644 blob [a-f0-9]{40}\t/.test(entry) && entry.split('\t')[1] === path + '\0', 'ROUTINE_BAD_SOURCE');
   }
   const authorization = JSON.parse(readGit(['show', commit + ':' + intent]).toString());
-  requireProof(authorization.scope === 'staging-only' && authorization.migration === migration &&
-    digest(authorization.baselineSha256) && digest(authorization.statementsSha256) &&
+  requireProof(authorization.scope === 'staging-only' && (authorization.migration === undefined || authorization.migration === migration) &&
+    (Array.isArray(authorization.testLedger) || digest(authorization.baselineSha256)) &&
+    (authorization.statementsSha256 === undefined || digest(authorization.statementsSha256)) &&
     /^(?:public|app_security)\.[a-z_][a-z0-9_]{0,62}$/.test(authorization.newRelation ?? ''),
   'ROUTINE_BAD_AUTHORIZATION');
   const bytes = readGit(['show', commit + ':' + migration]);
@@ -45,7 +47,10 @@ export async function executeRoutineTest(plan, adapter) {
     const ledger = await adapter.readLedger();
     const version = plan.filename.slice(0, 14);
     const baseline = ledger.filter(row => row.version !== version);
-    requireProof(hash(JSON.stringify(baseline)) === plan.baselineSha256, 'ROUTINE_BASELINE_MISMATCH');
+    const approvedBaseline = plan.testLedger ?? baseline;
+    requireProof(Array.isArray(approvedBaseline) && exactLedger(approvedBaseline, baseline) &&
+      (plan.testLedger !== undefined || hash(JSON.stringify(baseline)) === plan.baselineSha256),
+    'ROUTINE_BASELINE_MISMATCH');
     return executePreparedMigration({
       environment, project, baseline, filename: plan.filename, bytes: plan.bytes,
       approvedSha: plan.approvedSha, statementsSha256: plan.statementsSha256,
@@ -63,6 +68,104 @@ export async function executeRoutineTest(plan, adapter) {
       postflight: () => adapter.probe(plan.newRelation),
     });
   });
+}
+
+const ledgerSql = `
+  SELECT jsonb_agg(jsonb_build_object('version',version,'name',name,'statementsSha256',
+    encode(sha256(convert_to(coalesce(to_jsonb(statements)::text,'null'),'UTF8')),'hex'))
+    ORDER BY version) FROM supabase_migrations.schema_migrations;`;
+
+export function routineProbeSql(relation) {
+  requireProof(/^(?:public|app_security)\.[a-z_][a-z0-9_]{0,62}$/.test(relation), 'ROUTINE_INVALID_RELATION');
+  return `SELECT coalesce((SELECT CASE WHEN c.relkind = 'r' AND c.relrowsecurity
+    AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY['anon','authenticated']) AS r(role)
+      WHERE has_table_privilege(r.role,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+        OR has_any_column_privilege(r.role,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+    THEN 'secure' ELSE 'unsafe' END
+    FROM pg_catalog.pg_class c WHERE c.oid = to_regclass('${relation}')), 'absent');`;
+}
+
+export function routineDefaultAclSql(relation) {
+  routineProbeSql(relation); // Validate the schema before interpolating it.
+  const schema = relation.split('.')[0];
+  return `SELECT coalesce(jsonb_agg(jsonb_build_object(
+      'scope', defaults.scope, 'role', CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee) END,
+      'grantor', pg_get_userbyid(acl.grantor), 'privilege', acl.privilege_type, 'grantable', acl.is_grantable
+    ) ORDER BY defaults.scope, acl.grantee, acl.privilege_type, acl.grantor), '[]'::jsonb)
+    FROM (SELECT 'global' AS scope, coalesce(
+      (SELECT d.defaclacl FROM pg_catalog.pg_default_acl d
+       WHERE d.defaclrole = 'postgres'::regrole AND d.defaclnamespace = 0 AND d.defaclobjtype = 'r'),
+      acldefault('r', 'postgres'::regrole)) AS acl
+      UNION ALL
+      SELECT '${schema}', d.defaclacl FROM pg_catalog.pg_default_acl d
+      WHERE d.defaclrole = 'postgres'::regrole AND d.defaclnamespace = '${schema}'::regnamespace
+        AND d.defaclobjtype = 'r') defaults
+    CROSS JOIN LATERAL aclexplode(defaults.acl) acl;`;
+}
+
+export function routineDefaultGrantsSql(relation, defaults) {
+  routineProbeSql(relation);
+  const schema = relation.split('.')[0];
+  const privileges = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'];
+  const roles = ['postgres', 'PUBLIC', 'anon', 'authenticated', 'service_role'];
+  requireProof(Array.isArray(defaults) && defaults.every(row =>
+    row && ['global', schema].includes(row.scope) && roles.includes(row.role) &&
+    row.grantor === 'postgres' && privileges.includes(row.privilege) &&
+    typeof row.grantable === 'boolean' && !(row.role === 'PUBLIC' && row.grantable)),
+  'ROUTINE_UNSUPPORTED_DEFAULT_PRIVILEGES');
+  return ['ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE ALL ON TABLES FROM postgres;',
+    ...defaults.map(({ scope, role, privilege, grantable }) =>
+      `ALTER DEFAULT PRIVILEGES FOR ROLE postgres${scope === 'global' ? '' : ` IN SCHEMA ${schema}`}` +
+      ` GRANT ${privilege} ON TABLES TO ${role}${grantable ? ' WITH GRANT OPTION' : ''};`),
+  ].join('\n');
+}
+
+export function verifyRoutineRehearsal(plan, rows, relationStatus) {
+  requireProof(rows?.length === 1 && rows[0].version === plan.filename.slice(0, 14) &&
+    digest(rows[0].statementsSha256) && relationStatus === 'secure', 'ROUTINE_REHEARSAL_FAILED');
+  return rows[0].statementsSha256;
+}
+
+async function rehearse(plan, env, defaults) {
+  const temp = mkdtempSync('/tmp/fairswap-pg-');
+  const data = join(temp, 'db');
+  const pg = env.ROUTINE_PG_BIN;
+  const cli = env.ROUTINE_SUPABASE_CLI;
+  requireProof(pg?.startsWith('/') && cli?.startsWith('/'), 'ROUTINE_PINNED_TOOLS_REQUIRED');
+  const run = (binary, args, input) => execFileSync(binary, args, {
+    env: { PATH: env.PATH, HOME: temp, NO_COLOR: '1' }, input,
+    encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 90000,
+  }).trim();
+  const postgres = (tool, args, input) => run(join(pg, tool), args, input);
+  let started = false;
+  try {
+    requireProof(postgres('postgres', ['--version']).includes('17.6') &&
+      run(cli, ['--version']) === '2.117.0', 'ROUTINE_PINNED_TOOL_VERSION_MISMATCH');
+    const port = await new Promise((resolve, reject) => {
+      const probe = createServer();
+      probe.once('error', reject).listen(0, '127.0.0.1', () => {
+        const selected = probe.address().port;
+        probe.close(() => resolve(selected));
+      });
+    });
+    postgres('initdb', ['-D', data, '-U', 'postgres', '--auth=trust']);
+    postgres('pg_ctl', ['-D', data, '-l', join(temp, 'pg.log'), '-o',
+      `-k ${temp} -p ${port} -c listen_addresses=127.0.0.1`, '-w', 'start']);
+    started = true;
+    const url = `postgresql://postgres@127.0.0.1:${port}/postgres?sslmode=disable`;
+    const query = sql => postgres('psql', ['-XAtq', '-v', 'ON_ERROR_STOP=1', url], sql);
+    query('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role; CREATE SCHEMA app_security;');
+    query(routineDefaultGrantsSql(plan.newRelation, defaults));
+    run(cli, ['init', '--workdir', temp]);
+    const migrations = join(temp, 'supabase/migrations');
+    mkdirSync(migrations, { recursive: true });
+    writeFileSync(join(migrations, plan.filename), plan.bytes, { flag: 'wx' });
+    run(cli, ['migration', 'up', '--db-url', url, '--workdir', temp]);
+    return verifyRoutineRehearsal(plan, JSON.parse(query(ledgerSql)), query(routineProbeSql(plan.newRelation)));
+  } finally {
+    try { if (started) postgres('pg_ctl', ['-D', data, '-m', 'immediate', '-w', 'stop']); }
+    finally { rmSync(temp, { recursive: true, force: true }); }
+  }
 }
 
 async function main(env) {
@@ -118,21 +221,23 @@ async function main(env) {
       'BEGIN READ ONLY; SET LOCAL statement_timeout = \'10s\';\n' + sql + '\nROLLBACK;');
     requireProof(run('supabase', ['--version']) === '2.117.0' &&
       psql('SELECT current_database() || chr(124) || current_user;') === 'postgres|postgres', 'ROUTINE_TARGET_INVALID');
+    const defaultAclSql = routineDefaultAclSql(plan.newRelation);
+    const defaults = psql(defaultAclSql);
+    const statementsSha256 = await rehearse(plan, env, JSON.parse(defaults));
+    requireProof(plan.statementsSha256 === undefined || plan.statementsSha256 === statementsSha256,
+      'ROUTINE_REHEARSAL_STATEMENTS_MISMATCH');
     const args = ['--db-url', url, '--workdir', temp];
     const migrations = join(temp, 'supabase/migrations');
     run('supabase', ['init', '--workdir', temp]);
     mkdirSync(migrations, { recursive: true });
-    const result = await executeRoutineTest(plan, {
+    const result = await executeRoutineTest({ ...plan, statementsSha256 }, {
       withWriter: (_project, task) => task(),
-      readLedger: () => JSON.parse(psql(`
-        SELECT jsonb_agg(jsonb_build_object('version',version,'name',name,'statementsSha256',
-          encode(sha256(convert_to(coalesce(to_jsonb(statements)::text,'null'),'UTF8')),'hex'))
-          ORDER BY version) FROM supabase_migrations.schema_migrations;`))
+      readLedger: () => JSON.parse(psql(ledgerSql))
         .map(row => ({ version: row.version, name: row.name, statementsSha256: row.statementsSha256 })),
       probe: relation => {
-        const answer = psql(`SELECT to_regclass('${relation}') IS NOT NULL;`);
-        requireProof(['t', 'f'].includes(answer), 'ROUTINE_PROBE_INVALID');
-        return answer === 't';
+        const answer = psql(routineProbeSql(relation));
+        requireProof(['secure', 'absent'].includes(answer), 'ROUTINE_RELATION_SECURITY_MISMATCH');
+        return answer === 'secure';
       },
       dryRun: candidate => {
         run('supabase', ['migration', 'fetch', ...args]);
@@ -145,13 +250,14 @@ async function main(env) {
       },
       push: async () => {
         await requireCurrentMain();
+        requireProof(psql(defaultAclSql) === defaults, 'ROUTINE_DEFAULT_PRIVILEGES_CHANGED');
         run('supabase', ['db', 'push', ...args]);
         return 0;
       },
     });
     writeFileSync('routine-test-receipt.json', JSON.stringify({
       environment: 'FairSwapTest', project: target, commit: env.GITHUB_SHA, cliDecision: result,
-      candidateSha256: plan.approvedSha, ciRun: event.id, ciAttempt: event.run_attempt,
+      candidateSha256: plan.approvedSha, statementsSha256, ciRun: event.id, ciAttempt: event.run_attempt,
     }));
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }
