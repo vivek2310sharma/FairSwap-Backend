@@ -69,9 +69,9 @@ SELECT ok(
 );
 
 SELECT is(
-  (SELECT onboarding_completed FROM public.user_private_details WHERE user_id = (SELECT google_id FROM ua_ids)),
-  false,
-  'Google OAuth signup initializes user_private_details with onboarding_completed = false'
+  (SELECT onboarding_completed_at IS NULL FROM public.user_private_details WHERE user_id = (SELECT google_id FROM ua_ids)),
+  true,
+  'Google OAuth signup initializes user_private_details with onboarding_completed_at IS NULL'
 );
 
 SELECT is(
