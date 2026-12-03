@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { proveReuse } from './reuse-pr.mjs';
@@ -64,4 +65,14 @@ test('failed, incomplete, stale or mismatched evidence cannot reuse CI', async (
     await assert.rejects(proveReuse(env, push, fixture(change)), /PR_EVIDENCE_UNPROVEN/);
   }
   await assert.rejects(proveReuse({ ...env, GITHUB_TRIGGERING_ACTOR: 'other' }, push, fixture()), /PR_EVIDENCE_UNPROVEN/);
+});
+
+const workflowYaml = readFileSync(new URL('../../.github/workflows/backend-ci.yml', import.meta.url), 'utf8');
+
+test('checkout evidence requires a successful aggregate on a non-cancelled target PR', () => {
+  const job = workflowYaml.split('\n  reviewed-checkout-evidence:\n')[1];
+  assert.deepEqual(job.split('\n').slice(0, 2), [
+    '    needs: backend-ci-success',
+    "    if: ${{ !cancelled() && needs.backend-ci-success.result == 'success' && github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'staging') }}",
+  ]);
 });

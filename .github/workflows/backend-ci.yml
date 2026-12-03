@@ -560,7 +560,7 @@ jobs:
 
   reviewed-checkout-evidence:
     needs: backend-ci-success
-    if: github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'staging')
+    if: ${{ !cancelled() && needs.backend-ci-success.result == 'success' && github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'staging') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
