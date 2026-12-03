@@ -3920,13 +3920,13 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
   assert.match(yaml, /\n  test:\n    needs: verify\n    if: \$\{\{ needs\.verify\.result == 'success' && inputs\.target == 'test'/);
   assert.ok(yaml.includes("if: ${{ inputs.candidate == 'idv-digilocker-v1' || inputs.candidate == 'idv-digilocker-oidc-v2' }}"));
   // Photo parity is strictly Test-only, like the existing DigiLocker Test experiments.
-  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.testOnly && !c.unifiedPublishingV3).map(c => c.id).sort(), ['idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-required-gate', 'post-ad-family-photo-parity', 'unified-auth-v1']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.testOnly && !c.unifiedPublishingV3).map(c => c.id).sort(), ['idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-required-gate', 'post-ad-family-photo-parity']);
   for (const target of ['test', 'production', 'adopt']) {
     assert.equal(productionJobRuns(yaml, {candidate: 'post-ad-family-photo-parity', target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
   }
   assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
     'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
-    'taxonomy-v2-foundation', 'v3-provider-neutral-activation']);
+    'taxonomy-v2-foundation', 'unified-auth-v1', 'v3-provider-neutral-activation']);
 });
 
 test('IDV DigiLocker fails closed before any apply on unsupported state, extra pending migrations and preflight drift, and withholds receipts on postflight drift', async () => {
@@ -6870,7 +6870,7 @@ test('moderation-v2-retirement-v1 reuses verifiedSqlPromotion, requires same-run
   for (const target of ['production', 'adopt']) {
     assert.equal(productionJobRuns(yaml, {...dispatch, target, test: 'skipped', verifyTest: 'skipped'}), false);
   }
-  assert.ok(yaml.includes("|| inputs.candidate == 'moderation-v2-retirement-v1' }}"));
+  assert.match(yaml, /\|\| inputs\.candidate == 'moderation-v2-retirement-v1'(?: \|\| inputs\.candidate == '[a-z0-9-]+')* \}\}/);
   assert.equal(candidate.statementsSha256, 'eb2c6815a5080e7ff3535043c003229bbb5b733ee3d2f7ac66660a7ff8ee84a2');
   assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapTest.map(([v]) => v), ['20261019213132', '20261019213204', '20261019213317']);
   assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapProd.map(([v]) => v), ['20261018172250', '20261018182448', '20261019102255']);
@@ -7324,22 +7324,32 @@ test('disposable PostgreSQL: idv-revocation-read-cleanup-v1 drops unused read RP
   }
 });
 
-test('unified auth is Test-only, source-pinned and allows only the reviewed newer ledger row', async () => {
+test('unified auth requires same-run verified Test evidence, source pin and reviewed ledger tail', async () => {
   const id = 'unified-auth-v1';
   const candidate = getCandidate(id);
   const {sha256} = verifyCandidateSha(id);
   assert.equal(sha256, '3b36d7148c88e84c7a91ea47a560c6e8e975297b2382eeaba8e02a04bb96fc71');
-  assert.equal(planDispatch({candidateId:id, target:'test'}).candidate.autoPromote, false);
-  assert.equal(candidate.allowedProjectRef, REFS.FairSwapTest);
+  assert.equal(planDispatch({candidateId:id, target:'test'}).candidate.autoPromote, true);
+  assert.equal(candidate.verifiedSqlPromotion, id);
+  assert.equal(candidate.statementsSha256, '223de8971c5cbaa126b364b0d470df1ba014e082766bfa96c7f82061db2f1784');
   const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
   assert.match(yaml, /^ {10}- unified-auth-v1$/m);
-  for (const target of ['production', 'adopt']) assert.throws(() => planDispatch({candidateId:id, target}), /TEST_ONLY_CANDIDATE/);
+  for (const target of ['production', 'adopt']) assert.throws(() => planDispatch({candidateId:id, target}), /SQL_PROMOTION_REQUIRES_TEST_DISPATCH/);
   for (const target of ['test', 'production', 'adopt']) {
     assert.equal(productionJobRuns(yaml, {candidate:id, target, autoPromote:true, test:target === 'test' ? 'success' : 'skipped', verifyTest:target === 'test' ? 'success' : 'skipped'}), false);
   }
-  await assert.rejects(releaseReusable({candidateId:id, environment:'FairSwapProd', context:{TARGET:'production'}}), /TEST_ONLY_CANDIDATE/);
+  const outputs = {sql_promotion_ledger_sha:candidate.statementsSha256};
+  assert.equal(productionJobRuns(yaml, {candidate:id, target:'test', autoPromote:true, outputs}), true);
+  assert.equal(productionJobRuns(yaml, {candidate:id, target:'test', autoPromote:true, outputs, verifyTest:'failure'}), false);
+  await assert.rejects(releaseReusable({candidateId:id, environment:'FairSwapProd', context:{TARGET:'production'}}), /UNIFIED_AUTH_REQUIRES_TEST_DISPATCH/);
+  await assert.rejects(releaseReusable({candidateId:id, environment:'FairSwapProd', context:{TARGET:'test'}}), /SQL_PROMOTION_TEST_EVIDENCE_REQUIRED/);
+  const ctx = {GITHUB_SHA:'a'.repeat(40), GITHUB_RUN_ID:'123', GITHUB_RUN_ATTEMPT:'1'};
+  const proof = {environment:'FairSwapTest', projectRef:REFS.FairSwapTest, candidateId:id, migrationVersion:candidate.version, migrationFile:candidate.filename, migrationSha256:candidate.sha256, reviewedCommit:ctx.GITHUB_SHA, releaseWorkflowRun:ctx.GITHUB_RUN_ID, releaseWorkflowAttempt:ctx.GITHUB_RUN_ATTEMPT, status:'ALREADY_APPLIED_VERIFIED', dryRunPending:[], postflightVerified:true, postflightScope:id, ledgerStatementsSha256:candidate.statementsSha256};
+  assert.equal(verifySqlPromotionReceipt(proof,ctx,candidate),candidate.statementsSha256);
+  assert.throws(()=>verifySqlPromotionReceipt({...proof,ledgerStatementsSha256:'0'.repeat(64)},ctx,candidate),/TEST_RECEIPT_INVALID/);
   const tail = {version:'20261202120000', name:'specialist_photo_first', hasStatements:true, statementCount:22, statementsSha256:'011aa950d5e7b3a3fcb8ca01fa84429553d357ed4546aa016edd8c96f7722577'};
   assert.deepEqual(assertUnifiedAuthLedger('FairSwapTest', candidate, [tail]), {includeAll:true, ahead:[tail.version]});
+  assert.deepEqual(assertUnifiedAuthLedger('FairSwapProd', candidate, [tail]), {includeAll:true, ahead:[tail.version]});
   assert.deepEqual(assertUnifiedAuthLedger('FairSwapTest', candidate, []), {includeAll:false, ahead:[]});
   assert.throws(() => assertUnifiedAuthLedger('FairSwapTest', candidate, [{...tail,statementsSha256:'0'.repeat(64)}]), /UNEXPECTED_LEDGER_TAIL/);
   assert.throws(() => assertUnifiedAuthLedger('FairSwapTest', candidate, [tail,{...tail,version:'20261203000000'}]), /UNEXPECTED_LEDGER_TAIL/);
@@ -7351,5 +7361,6 @@ test('unified auth is Test-only, source-pinned and allows only the reviewed newe
     return 'true\n';
   });
   assert.equal(result.status, 'verified');
+  assert.equal((await verifyRemotePostflight('FairSwapProd',id,'fixture',{},() => 'true')).status,'verified');
   await assert.rejects(verifyRemotePostflight('FairSwapTest',id,'fixture',{},() => 'false'), /UNIFIED_AUTH_POSTFLIGHT_FAILED/);
 });
