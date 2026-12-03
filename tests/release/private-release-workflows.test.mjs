@@ -26,14 +26,39 @@ test('the visibility-independent reusable release gates credentials by reviewed 
   assert.match(yaml, /github\.triggering_actor == 'vivek2310sharma'/);
   assert.match(yaml, /inputs\.approved_sha == github\.sha/);
   assert.doesNotMatch(yaml, /^ {4}environment:|secrets\.CHAT_RELEASE_AUDIT_TOKEN|SERVICE_ROLE_KEY/m);
-  const testJob = yaml.split('\n  test:\n')[1].split('\n  verify_test:\n')[0];
-  const productionJob = yaml.split('\n  production:\n')[1];
-  for (const [job, target, other] of [[testJob, 'TEST', 'PROD'], [productionJob, 'PROD', 'TEST']]) {
+  const jobs = yaml.split('\njobs:\n')[1].split(/\n(?=  [\w-]+:\n)/);
+  const getJob = id => {
+    const block = jobs.find(block => block.startsWith(`  ${id}:\n`));
+    assert.ok(block, `missing job: ${id}`);
+    return block;
+  };
+  const routineTest = getJob('routine-test');
+  for (const [job, target, other] of [[getJob('test'), 'TEST', 'PROD'], [getJob('production'), 'PROD', 'TEST'],
+    [routineTest, 'TEST', 'PROD']]) {
     for (const [context, suffix] of [['secrets', 'DB_PASSWORD'], ['secrets', 'DB_SSL_ROOT_CERT_PEM'], ['secrets', 'SUPABASE_ACCESS_TOKEN'], ['vars', 'DB_POOLER_HOST']]) {
       assert.ok(job.includes(`${context}.FAIRSWAP_${target}_${suffix}`));
       assert.ok(!job.includes(`${context}.FAIRSWAP_${other}_${suffix}`));
     }
   }
+  const routineSecrets = [...new Set([...routineTest.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(match => match[1]))].sort();
+  assert.deepEqual(routineSecrets, [
+    'FAIRSWAP_TEST_DB_PASSWORD', 'FAIRSWAP_TEST_DB_SSL_ROOT_CERT_PEM', 'FAIRSWAP_TEST_SUPABASE_ACCESS_TOKEN',
+  ]);
+  const routineCondition = routineTest.match(/^    if: >-\n([\s\S]*?)^    runs-on:/m)?.[1];
+  assert.ok(routineCondition);
+  assert.deepEqual(routineCondition.trim().split(/\s+&&\s+/), [
+    "github.event_name == 'workflow_run'",
+    "github.repository == 'vivek2310sharma/FairSwap-Backend'",
+    "github.actor == 'vivek2310sharma'",
+    "github.triggering_actor == 'vivek2310sharma'",
+    "github.event.workflow_run.event == 'push'",
+    "github.event.workflow_run.conclusion == 'success'",
+    "contains(github.event.workflow_run.head_commit.message || '', 'FairSwap-Routine-Test: yes')",
+    "github.event.workflow_run.head_branch == 'main'",
+    "github.event.workflow_run.head_sha == github.sha",
+    "github.event.workflow_run.head_repository.full_name == github.repository",
+  ]);
+  assert.match(routineTest, /- name: Apply exact reviewed forward SQL to Test and verify\n        if: steps\.intent\.outputs\.present == 'true'\n        env:/);
 });
 
 test('retired Chat and FSW workflows have only disabled roots and success-gated descendants', () => {
