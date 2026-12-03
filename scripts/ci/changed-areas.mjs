@@ -5,20 +5,16 @@
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-// Default-run rule: a path is database-relevant unless it is explicitly known not to be. Only these are known
-// irrelevant: application source (unit-tested elsewhere), documentation and root Markdown. Anything under a
-// database-dependency root is relevant regardless of extension, including every forward migration, the
-// migration checksum manifest, release scripts/candidates, CI scripts, tests, workflows and toolchain pins.
-const DATABASE_ROOTS = /^(?:supabase|scripts|releases|tests|\.github|docs\/extraction)\//;
-const KNOWN_IRRELEVANT = /^(?:docs\/|src\/)|^[^/]+\.md$/;
-const isRelevant = (file) => DATABASE_ROOTS.test(file) || !KNOWN_IRRELEVANT.test(file);
+// Allow only prose outside the pinned extraction inputs. Runtime source, workflow,
+// migration, test and unknown changes all run both Docker database checks.
+const PROSE = /^(?:README|AGENTS|CLAUDE|CONTRIBUTING)\.md$|^docs\/(?!extraction\/)(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.md$/;
 
 export function classify(files) {
   // Unverified, empty or malformed lists always run the database jobs.
   if (!Array.isArray(files) || files.length === 0 || files.some((f) => typeof f !== 'string' || f === '')) {
     return { pg15: 'true', forward: 'true' };
   }
-  const relevant = files.some(isRelevant) ? 'true' : 'false';
+  const relevant = files.some(file => !PROSE.test(file)) ? 'true' : 'false';
   // Both Docker jobs depend on the same migrations, manifest and scripts, so they share one rule.
   return { pg15: relevant, forward: relevant };
 }
@@ -41,15 +37,8 @@ export async function changedFiles(env, fetcher = fetch) {
   const files = [];
   for (const entry of result.files) {
     if (typeof entry?.filename !== 'string' || !entry.filename ||
-        !['added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged'].includes(entry.status)) return null;
+        !['added', 'modified'].includes(entry.status) || entry.previous_filename !== undefined) return null;
     files.push(entry.filename);
-    if (entry.status === 'renamed' || entry.status === 'copied') {
-      if (typeof entry.previous_filename !== 'string' || !entry.previous_filename) return null;
-    }
-    if (entry.previous_filename !== undefined) {
-      if (typeof entry.previous_filename !== 'string' || !entry.previous_filename) return null;
-      files.push(entry.previous_filename);
-    }
   }
   return files;
 }

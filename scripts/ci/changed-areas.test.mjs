@@ -9,8 +9,8 @@ test('missing, empty or malformed file lists fail open to every job', () => {
   for (const input of [null, undefined, [], [''], [1], 'x', [null]]) assert.deepEqual(classify(input), all);
 });
 
-test('only documentation, root Markdown and application source skip the database jobs', () => {
-  assert.deepEqual(classify(['README.md', 'docs/operations/X.md', 'src/lib/a.ts', 'docs/contracts/a.md']), none);
+test('only allowlisted documentation skip the database jobs', () => {
+  assert.deepEqual(classify(['README.md', 'docs/operations/X.md', 'docs/contracts/a.md']), none);
 });
 
 test('every database dependency root is relevant, whatever the extension', () => {
@@ -25,8 +25,8 @@ test('every database dependency root is relevant, whatever the extension', () =>
 });
 
 test('unknown paths run the database jobs', () => {
-  for (const path of ['package.json', 'pnpm-lock.yaml', 'vitest.config.ts', 'tsconfig.json', 'infra/x.bicep', 'newdir/file', 'LICENSE', 'a/b.md']) {
-    assert.deepEqual(classify(['src/a.ts', path]), all, path);
+  for (const path of ['src/lib/a.ts', 'docs/a.sql', 'package.json', 'pnpm-lock.yaml', 'vitest.config.ts', 'tsconfig.json', 'infra/x.bicep', 'newdir/file', 'LICENSE', 'a/b.md']) {
+    assert.deepEqual(classify(['README.md', path]), all, path);
   }
 });
 
@@ -55,7 +55,8 @@ test('renaming a database path into documentation still requires both jobs', asy
 test('capped, incomplete, divergent or malformed compare results require both jobs', async () => {
   for (const value of [
     result(Array.from({length: 300}, (_, i) => ({filename: `docs/${i}.md`, status: 'added'}))),
-    result([{filename: 'docs/a.md', status: 'renamed'}]), result([{filename: 'docs/a.md'}]),
+    result([{filename: 'docs/a.md', status: 'removed'}]),
+    result([{filename: 'docs/a.md', previous_filename: 'docs/old.md', status: 'renamed'}]), result([{filename: 'docs/a.md'}]),
     {...result([]), merge_base_commit: {sha: merge}}, {...result([]), base_commit: {sha: merge}},
     {...result([]), status: 'diverged'}, {...result([]), files: null}, null
   ]) assert.deepEqual(classify(await changedFiles(env, fetchResult(value))), all);

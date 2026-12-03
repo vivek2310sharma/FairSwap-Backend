@@ -161,7 +161,6 @@ jobs:
 
       - name: Verify moderation providers and Backend cleanup migration
         run: |
-          corepack pnpm exec vitest run --config vitest.moderation-azure.config.ts
           node --test tests/release/backend-cleanup-v1.test.mjs
 
       - name: Require all 115 public search regression checks (pinned PGlite)
@@ -204,9 +203,9 @@ jobs:
 
       - name: Run validator regression checks
         timeout-minutes: 1
-        run: node --test scripts/ci/verification.test.mjs scripts/ci/changed-areas.test.mjs
+        run: node --test scripts/ci/verification.test.mjs scripts/ci/changed-areas.test.mjs tests/release/migration-delivery.test.mjs
 
-      - name: Run the six unit files with network-blocking setup
+      - name: Run discovered unit tests with network-blocking setup
         id: unit
         timeout-minutes: 3
         run: |
@@ -235,7 +234,7 @@ jobs:
           include-hidden-files: false
 
   database-pg15:
-    needs: [unit-integrity, changes]
+    needs: changes
     if: ${{ needs.changes.outputs.pg15 == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -289,7 +288,7 @@ jobs:
           include-hidden-files: false
 
   forward-db-pg15:
-    needs: [unit-integrity, changes]
+    needs: changes
     if: ${{ needs.changes.outputs.forward == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -337,7 +336,6 @@ jobs:
             timeout --signal=TERM --kill-after=30s 25m bash scripts/ci/run-forward-packages-db.sh
 
   ratings-native-pg17:
-    needs: unit-integrity
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:

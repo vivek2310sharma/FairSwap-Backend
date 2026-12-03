@@ -195,9 +195,9 @@ function assertWorkflowVerificationGate(workflow) {
   for (const [job, , output, variable] of SKIPPABLE_JOBS) {
     assert.match(gate, new RegExp(`^          ${variable}: \\$\\{\\{ needs\\.changes\\.outputs\\.${output} \\}\\}\\r?$`, "m"));
     const block = jobBlock(workflow, job);
-    assert.match(block, new RegExp(`^    needs: \\[unit-integrity, changes\\]\\r?\\n    if: \\$\\{\\{ needs\\.changes\\.outputs\\.${output} == 'true' \\}\\}\\r?$`, "m"), `${job} skip must come only from the fail-open filter`);
+    assert.match(block, new RegExp(`^    needs: changes\\r?\\n    if: \\$\\{\\{ needs\\.changes\\.outputs\\.${output} == 'true' \\}\\}\\r?$`, "m"), `${job} skip must come only from the fail-open filter`);
   }
-  assert.match(workflow, /^  ratings-native-pg17:\r?\n    needs: unit-integrity\r?$/m);
+  assert.doesNotMatch(jobBlock(workflow, "ratings-native-pg17"), /^    needs:/m);
   assert.match(workflow, /^  ratings-hosted-readiness-pg17:\r?\n    needs: ratings-native-pg17\r?\n    if: \$\{\{ always\(\) \}\}\r?$/m);
   assert.match(workflow, /^  chat-inbox-native-pg17:\r?\n    needs: ratings-native-pg17\r?\n    if: \$\{\{ always\(\) \}\}\r?$/m);
   assert.doesNotMatch(jobBlock(workflow, "unit-integrity"), /continue-on-error|^    if:/m, "unit-integrity cannot bypass verification");
@@ -222,7 +222,7 @@ test("real aggregate gate depends on every verification job and has no bypass", 
 
 const gateChanges = {
   "missing PG17 dependency": w => w.replace(", ratings-native-pg17", ""),
-  "missing PG17 job": w => w.replace("  ratings-native-pg17:\n    needs: unit-integrity\n", ""),
+  "missing PG17 job": w => w.replace("  ratings-native-pg17:\n", ""),
   "missing PG17 success condition": w => w.replace(' && "$PG17_RESULT" == success', ""),
   "incorrect PG17 result binding": w => w.replace("PG17_RESULT: ${{ needs.ratings-native-pg17.result }}", "PG17_RESULT: ${{ needs.unit-integrity.result }}"),
   "missing unit success condition": w => w.replace('"$UNIT_RESULT" == success && ', ""),
@@ -306,7 +306,7 @@ for (const [, variable, , relevant] of SKIPPABLE_JOBS) {
 
 test("workflow and executor preserve the local-only fail-closed boundaries", () => {
   const workflow = readFileSync(path.join(root, ".github/workflows/backend-ci.yml"), "utf8");
-  assert.match(workflow, /database-pg15:\r?\n\s+needs: \[unit-integrity, changes\]/);
+  assert.match(workflow, /database-pg15:\r?\n\s+needs: changes/);
   assertWorkflowVerificationGate(workflow);
   assert.doesNotMatch(workflow, /continue-on-error|pull_request_target|secrets\./);
   assert.match(workflow, /branches: \[main\]/);
@@ -357,8 +357,8 @@ test("forward-package suites each run on their own clean baseline stack", () => 
   // The stack, ports, project id and baseline migration are created inside run_suite, once per package.
   const body = script.slice(script.indexOf("run_suite() {"), script.indexOf("\nrun_suite moderation-analytics"));
   for (const needle of ["db start", "migration up --local", "project_id=", "stop_stack", "unset \"$url_var\"",
-    "supabase_migrations.schema_migrations", "is not the clean baseline"]) assert.ok(body.includes(needle), needle);
+    "supabase_migrations.schema_migrations", "does not match the baseline ledger"]) assert.ok(body.includes(needle), needle);
   assert.equal(script.split("cli_local db start").length - 1, 1, "db start only inside run_suite");
-  assert.ok(body.indexOf("is not the clean baseline") < body.indexOf("--execute"), "baseline proof precedes the suite");
+  assert.ok(body.indexOf("does not match the baseline ledger") < body.indexOf("--execute"), "baseline proof precedes the suite");
   assert.doesNotMatch(script, /export (?:MODERATION_ANALYTICS|PROFILE_ONBOARDING|UNIFIED_AUTH_V1)_DB_URL=/);
 });

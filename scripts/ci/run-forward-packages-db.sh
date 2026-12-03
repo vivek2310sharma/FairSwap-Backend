@@ -22,15 +22,6 @@ unset MODERATION_ANALYTICS_DB_URL PROFILE_ONBOARDING_DB_URL PROFILE_ONBOARDING_A
 task=$(mktemp -d "${RUNNER_TEMP:-/tmp}/fairswap-forward-db.XXXXXXXX")
 mkdir -p "$task/bin"
 
-cli_version=$(node -p "require('$root/scripts/ci/toolchain.json').database.cliVersion")
-cli_url=$(node -p "require('$root/scripts/ci/toolchain.json').database.cliArchive")
-cli_sha=$(node -p "require('$root/scripts/ci/toolchain.json').database.cliArchiveSha256")
-curl -fsSL --proto '=https' --tlsv1.2 -o "$task/cli.tgz" "$cli_url"
-[[ $(sha256sum "$task/cli.tgz" | cut -d' ' -f1) == "$cli_sha" ]] || { echo 'FAIL: CLI checksum mismatch' >&2; exit 1; }
-tar -xzf "$task/cli.tgz" -C "$task/bin" supabase
-cli="$task/bin/supabase"
-[[ $("$cli" --version) == "$cli_version" ]] || { echo 'FAIL: CLI version mismatch' >&2; exit 1; }
-
 project=""
 project_id=""
 stop_stack() {
@@ -41,9 +32,20 @@ stop_stack() {
 cleanup() { stop_stack; rm -rf -- "$task"; }
 trap cleanup EXIT
 
+cli_version=$(node -p "require('$root/scripts/ci/toolchain.json').database.cliVersion")
+cli_url=$(node -p "require('$root/scripts/ci/toolchain.json').database.cliArchive")
+cli_sha=$(node -p "require('$root/scripts/ci/toolchain.json').database.cliArchiveSha256")
+curl -fsSL --proto '=https' --tlsv1.2 -o "$task/cli.tgz" "$cli_url"
+[[ $(sha256sum "$task/cli.tgz" | cut -d' ' -f1) == "$cli_sha" ]] || { echo 'FAIL: CLI checksum mismatch' >&2; exit 1; }
+tar -xzf "$task/cli.tgz" -C "$task/bin" supabase
+cli="$task/bin/supabase"
+[[ $("$cli" --version) == "$cli_version" ]] || { echo 'FAIL: CLI version mismatch' >&2; exit 1; }
+
+
 export SUPABASE_SKIP_UPDATE_CHECK=true
-baseline_count=$(ls -1 "$root"/supabase/migrations/*.sql | wc -l | tr -d ' ')
-baseline_last=$(basename "$(ls -1 "$root"/supabase/migrations/*.sql | sort | tail -n1)" | cut -d_ -f1)
+baseline_versions=$(sed -En 's/^.{64}  supabase\/migrations\/([0-9]{14})_.*/\1/p' \
+  "$root/docs/extraction/MIGRATION_MANIFEST.sha256" | LC_ALL=C sort)
+[[ -n $baseline_versions ]] || { echo 'FAIL: empty baseline migration manifest' >&2; exit 1; }
 
 # run_suite <name> <db-url-variable> <runner.mjs>: fresh stack, exact clean baseline, then the suite.
 run_suite() {
@@ -96,11 +98,11 @@ CONFIG
 
   # The DB URL is derived only from the local stack: loopback + reserved port.
   local db_url="postgresql://postgres:postgres@127.0.0.1:${db_port}/postgres"
-  # Clean-baseline proof: the ledger holds exactly the repo baseline, nothing from any forward package.
+  # Check every baseline version before any forward package executes.
   local ledger
   ledger=$(env -i PATH="$PATH" HOME="$HOME" PGCONNECT_TIMEOUT=15 psql "$db_url" -X -Atq -v ON_ERROR_STOP=1 \
-    -c 'select count(*) || chr(32) || coalesce(max(version), chr(48)) from supabase_migrations.schema_migrations')
-  [[ $ledger == "$baseline_count $baseline_last" ]] || { echo "FAIL: $name stack is not the clean baseline ($ledger)" >&2; exit 1; }
+    -c 'select version from supabase_migrations.schema_migrations order by version')
+  [[ $ledger == "$baseline_versions" ]] || { echo "FAIL: $name stack does not match the baseline ledger" >&2; exit 1; }
 
   export "$url_var=$db_url"
   node "$root/scripts/ci/$runner" --self-test

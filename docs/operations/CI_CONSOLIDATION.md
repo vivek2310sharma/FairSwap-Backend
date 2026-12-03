@@ -32,14 +32,14 @@ their verification code are unmodified. Re-enabling either workflow would requir
 
 | Job | Notes |
 | --- | --- |
-| `changes` | Fail-open filter (`scripts/ci/changed-areas.mjs`): unknown paths and unverified file lists run the database jobs; only docs, root Markdown and `src/` can skip, and only the literal `false` from an uncapped GitHub compare of the event base SHA to the exact tested merge SHA excuses a skip (non-ancestor, malformed or 300-file-capped results run both jobs). Everything under `supabase/` (every forward migration), `docs/extraction/` (migration manifest), `scripts/`, `releases/`, `tests/` and `.github/` is always relevant. |
-| `unit-integrity` | Unchanged checks plus HDR-03 package verification; pnpm cache. |
-| `database-pg15`, `forward-db-pg15` | Docker Supabase PG 15.8. Skipped only when `changes` proves them irrelevant. `forward-db-pg15` runs Moderation Analytics and profile-onboarding pgTAP, each on its own fresh stack after a ledger check proves the clean baseline; one CLI download is shared. |
+| `changes` | Fail-open filter (`scripts/ci/changed-areas.mjs`): source, unknown paths and unverified file lists run the database jobs; only allowlisted prose additions or modifications can skip, and only the literal `false` from an uncapped GitHub compare of the event base SHA to the exact tested merge SHA excuses a skip (non-ancestor, malformed or 300-file-capped results run both jobs). Everything under `supabase/` (every forward migration), `docs/extraction/` (migration manifest), `scripts/`, `releases/`, `tests/` and `.github/` is always relevant. |
+| `unit-integrity` | Quality and integrity checks, network-blocked Vitest discovery, disposable SQL fixtures and offline delivery-contract tests. Reuses the pnpm cache. |
+| `database-pg15`, `forward-db-pg15` | Docker Supabase PG 15.8. Skipped only when `changes` proves them irrelevant. `forward-db-pg15` runs Moderation Analytics, profile onboarding and Unified Auth with a fresh stack per package, exact baseline version comparison and a shared CLI download. |
 | `ratings-native-pg17` | One checksum-pinned PG 17.6 install and one Supabase CLI install shared by Ratings, Posting, Tablets, Wearables, Taxonomy, public search, IDV, HDR-03 and Chat inbox. No step is conditional. |
 | `ratings-hosted-readiness-pg17`, `chat-inbox-native-pg17` | Gate jobs; `chat-inbox-native-pg17` keeps the existing required-check name. |
 | `backend-ci-success` | Required aggregate. Every job must be `success`; `database-pg15` / `forward-db-pg15` may be `skipped` only if `changes` succeeded and its output is exactly `false`. A skipped security job otherwise fails the gate. |
 
-PR runs cancel when superseded; `main` runs never cancel. Routine artifacts keep 7 days.
+The PG15 and native PG17 jobs run independently of unit-integrity. PR runs cancel when superseded; `main` runs never cancel. Routine artifacts keep 7 days.
 
 ## Known limits
 
@@ -58,5 +58,5 @@ The reusable release suite runs once in the required native PostgreSQL job.
 The unit job additionally runs the moderation provider suite and the
 disposable Backend cleanup SQL and receipt checks. The standalone Chat
 inbox runner uses the same checksum-pinned PostgreSQL 17.6 installer on
-Ubuntu 24.04 amd64. Other Linux platforms retain the pinned source fallback.
+Ubuntu 24.04 amd64. Other supported runners must supply the pinned binaries with `--pg-bin`.
 The CI job passes its already installed binary directory.

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { globSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -9,14 +9,31 @@ export const approvedNetworkSetup = Object.freeze({
   file: "tests/setup/no-network.ts",
   sha256: "c4a49badd88b567fa99b198f263f37308a16796bd026020522d29b0e2e95ce5f",
 });
-export const approvedFiles = Object.freeze({
-  "src/__tests__/moderation-text-checker.test.ts": 39,
-  "src/__tests__/moderation-target-guard.test.ts": 7,
-  "src/__tests__/moderation-worker.test.ts": 10,
-  "src/__tests__/moderation-worker-vault-auth.test.ts": 3,
-  "tests/unit/email-outbox-worker.test.ts": 34,
-  "tests/unit/email-gateway.test.ts": 18,
-});
+const testPatterns = ["src/__tests__/**/*.test.ts", "tests/unit/**/*.test.ts"];
+
+// Historical required security and worker suites. Discovery also includes new files.
+const requiredSecurityFiles = [
+  "src/__tests__/azure-ghcr-contract.test.ts",
+  "src/__tests__/azure-moderation-orchestrator.test.ts",
+  "src/__tests__/azure-worker-security.test.ts",
+  "src/__tests__/google-cloud-moderation.test.ts",
+  "src/__tests__/moderation-india-rules.test.ts",
+  "src/__tests__/moderation-mode-selector.test.ts",
+  "src/__tests__/moderation-target-guard.test.ts",
+  "src/__tests__/moderation-text-checker.test.ts",
+  "src/__tests__/moderation-worker-vault-auth.test.ts",
+  "src/__tests__/moderation-worker.test.ts",
+  "tests/unit/email-gateway.test.ts",
+  "tests/unit/email-outbox-worker.test.ts",
+];
+
+export function discoverUnitFiles(root = repositoryRoot) {
+  const files = globSync(testPatterns, { cwd: root }).map(file => file.split(path.sep).join("/")).sort();
+  requireCondition(files.length > 0 && files.every(file => lstatSync(path.join(root, file)).isFile()),
+    "Expected regular unit test files");
+  requireCondition(requiredSecurityFiles.every(file => files.includes(file)), "A required security or worker test file is missing");
+  return files;
+}
 
 function requireCondition(condition, message) {
   if (!condition) throw new Error(message);
@@ -74,9 +91,8 @@ export function verifyConfiguredFiles(source) {
   requireCondition(ts.isArrayLiteralExpression(include) && include.elements.every(ts.isStringLiteral),
     "Expected explicit literal test filenames");
   const actual = include.elements.map(e => e.text);
-  const expected = Object.keys(approvedFiles);
-  requireCondition(actual.length === expected.length && new Set(actual).size === expected.length
-    && expected.every(file => actual.includes(file)), "Vitest discovery differs from the six approved files");
+  requireCondition(actual.length === testPatterns.length
+    && testPatterns.every(pattern => actual.includes(pattern)), "Unexpected Vitest discovery patterns");
 }
 
 export function verifyUnitIsolation(root = repositoryRoot) {
@@ -92,14 +108,12 @@ export function verifyUnitIsolation(root = repositoryRoot) {
 export function verifyUnitResults(report, root = repositoryRoot) {
   requireCondition(report !== null && typeof report === "object" && !Array.isArray(report), "Expected JSON report object");
   requireCondition(report.success === true, "Vitest success must be true");
-  for (const key of ["numTotalTests", "numPassedTests"]) {
-    requireCondition(report[key] === 111, `Expected 111 in ${key}`);
-  }
   for (const key of ["numFailedTests", "numPendingTests", "numTodoTests", "numFailedTestSuites", "numPendingTestSuites"]) {
     requireCondition(report[key] === 0, `Expected zero in ${key}`);
   }
+  const expected = new Set(discoverUnitFiles(root));
   // Vitest 3 counts nested describe groups here; testResults is the file inventory.
-  requireCondition(Number.isSafeInteger(report.numTotalTestSuites) && report.numTotalTestSuites >= 6
+  requireCondition(Number.isSafeInteger(report.numTotalTestSuites) && report.numTotalTestSuites >= expected.size
     && report.numPassedTestSuites === report.numTotalTestSuites, "Suite totals must all pass");
   for (const key of ["numSkippedTests", "numSkippedTestSuites", "numRuntimeErrorTestSuites", "unhandledErrorCount"]) {
     requireCondition(report[key] === undefined || report[key] === 0, `Unexpected ${key}`);
@@ -109,19 +123,20 @@ export function verifyUnitResults(report, root = repositoryRoot) {
       "Unexpected report errors");
   }
   requireCondition(report.snapshot?.failure === false, "Snapshot failure state must be false");
-  requireCondition(Array.isArray(report.testResults) && report.testResults.length === 6, "Expected exactly six test files");
+  requireCondition(Array.isArray(report.testResults) && report.testResults.length === expected.size, "Report must include every discovered test file");
   const normalizedRoot = path.resolve(root).replaceAll("\\", "/").replace(/\/$/, "");
+  const files = [];
   const seen = new Set();
   for (const result of report.testResults) {
     requireCondition(result !== null && typeof result === "object" && typeof result.name === "string", "Missing test filename");
     const name = result.name.replaceAll("\\", "/");
-    const file = Object.keys(approvedFiles).find(candidate => name === candidate || name === `${normalizedRoot}/${candidate}`);
-    requireCondition(file !== undefined && !seen.has(file), "Unexpected or duplicate test filename");
+    const file = name.startsWith(`${normalizedRoot}/`) ? name.slice(normalizedRoot.length + 1) : name;
+    requireCondition(expected.has(file) && !seen.has(file), "Unexpected or duplicate test filename");
     seen.add(file);
     requireCondition(result.status === "passed" && result.message === "", "Test file did not pass cleanly");
     requireCondition(result.testExecError == null, "Unexpected test execution error");
-    requireCondition(Array.isArray(result.assertionResults) && result.assertionResults.length === approvedFiles[file],
-      "Per-file test count mismatch");
+    requireCondition(Array.isArray(result.assertionResults) && result.assertionResults.length > 0,
+      "Every discovered file must execute assertions");
     const names = new Set();
     for (const assertion of result.assertionResults) {
       requireCondition(assertion !== null && typeof assertion === "object" && assertion.status === "passed",
@@ -132,13 +147,17 @@ export function verifyUnitResults(report, root = repositoryRoot) {
       requireCondition(Array.isArray(assertion.failureMessages) && assertion.failureMessages.length === 0,
         "Unexpected assertion failure messages");
     }
+    files.push({ file, passed: names.size });
   }
+  const totalPassed = files.reduce((total, file) => total + file.passed, 0);
+  requireCondition(report.numTotalTests === totalPassed && report.numPassedTests === totalPassed,
+    "Aggregate test counts do not match passed assertions");
   return {
     schemaVersion: 1,
     success: true,
-    files: Object.entries(approvedFiles).map(([file, passed]) => ({ file, passed })),
-    totalFiles: 6,
-    totalPassed: 111,
+    files: files.sort((a, b) => a.file.localeCompare(b.file)),
+    totalFiles: files.length,
+    totalPassed,
     failed: 0,
     skippedOrPending: 0,
   };
@@ -159,7 +178,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       requireCondition(!summaryPath || path.resolve(summaryPath) !== path.resolve(args[0]), "Summary must not overwrite raw report");
       verifyUnitIsolation();
       summary = verifyUnitResults(JSON.parse(readFileSync(args[0], "utf8")));
-      console.log("PASS: exactly six approved files and 111 passed tests (39/7/10/3/34/18)");
+      console.log(`PASS: ${summary.totalFiles} discovered files and ${summary.totalPassed} passed tests`);
     }
   } catch {
     // Never echo raw JSON, assertion messages, report filenames or local absolute paths.
