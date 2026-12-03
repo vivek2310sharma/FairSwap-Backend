@@ -1678,6 +1678,7 @@ export async function releaseReusable({
   }
   const idvRequired = candidateId === IDV_DIGILOCKER_REQUIRED_CANDIDATE;
   const accountSecurityEmail = candidate.accountSecurityEmail === true;
+  const specialistPhotoFirst = candidate.id === 'specialist-photo-first';
   // Production only runs as automatic promotion of a successful Test dispatch.
   if (accountSecurityEmail && environment === 'FairSwapProd' && context.TARGET !== 'test')
     throw new Error('ACCOUNT_SECURITY_EMAIL_PRODUCTION_REQUIRES_TEST_DISPATCH');
@@ -1912,7 +1913,7 @@ export async function releaseReusable({
       idvInstalledAttestation = true;
     } else if (pinned) {
       // Receipt recovery requires independently pinned CLI statements.
-      if (isAlreadyApplied && !sqlPromotion && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch)
+      if (isAlreadyApplied && !sqlPromotion && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !specialistPhotoFirst)
         throw new Error(`REUSABLE_RELEASE_${label}_ALREADY_RECORDED`);
       ledgerBefore = readLedger();
       if (isAlreadyApplied) {
@@ -1923,11 +1924,11 @@ export async function releaseReusable({
             installed.statementsSha256 !== candidate.statementsSha256 || ledgerBefore.length !== beforeRemote.size ||
             ledgerBefore.some(row => !beforeRemote.has(row.version)))
           throw new Error(sqlPromotion ? 'REUSABLE_RELEASE_SQL_PROMOTION_RECORDED_LEDGER_MISMATCH' :
-            candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_RECORDED_LEDGER_MISMATCH' : 'FAMILY_CHOOSER_RECORDED_LEDGER_MISMATCH');
+            specialistPhotoFirst ? 'SPECIALIST_PHOTO_FIRST_RECORDED_LEDGER_MISMATCH' : candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_RECORDED_LEDGER_MISMATCH' : 'FAMILY_CHOOSER_RECORDED_LEDGER_MISMATCH');
         ledgerStatementsSha256 = installed.statementsSha256;
         if (environment === 'FairSwapProd' && ledgerStatementsSha256 !== (sqlPromotion ? sqlTestLedger : familyTestLedger))
           throw new Error(sqlPromotion ? 'REUSABLE_RELEASE_SQL_PROMOTION_TEST_LEDGER_MISMATCH' :
-            candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH' : 'FAMILY_CHOOSER_TEST_LEDGER_MISMATCH');
+            specialistPhotoFirst ? 'SPECIALIST_PHOTO_FIRST_TEST_LEDGER_MISMATCH' : candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH' : 'FAMILY_CHOOSER_TEST_LEDGER_MISMATCH');
       } else {
       if (wearables || mobileCatalogue) assertMobilePhonesProvenance(environment, ledgerBefore);
       if (wearables) {
@@ -2034,7 +2035,7 @@ export async function releaseReusable({
     if (idvInstalledAttestation) {
       status = 'ALREADY_INSTALLED_VERIFIED';
       dryRunPending = [];
-    } else if ((environment === 'FairSwapTest' || sqlPromotion || candidate.strict || accountSecurityEmail || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch) && isAlreadyApplied) {
+    } else if ((environment === 'FairSwapTest' || sqlPromotion || candidate.strict || accountSecurityEmail || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || specialistPhotoFirst) && isAlreadyApplied) {
       // Support resumption for FairSwapTest if already applied: verify ledger, exact SQL hash, and postflight
       phase = 'postflight';
       const postflightResult = await verifyRemotePostflight(environment, candidateId, psqlUrl, env, runner, catalogueBefore);
@@ -2136,6 +2137,8 @@ export async function releaseReusable({
         ledgerStatementsSha256 = verifyTabletsLedger(ledgerBefore, readLedger(), candidate);
         if (sqlPromotion && ledgerStatementsSha256 !== candidate.statementsSha256)
           throw new Error('REUSABLE_RELEASE_SQL_PROMOTION_SOURCE_LEDGER_MISMATCH');
+        if (specialistPhotoFirst && ledgerStatementsSha256 !== candidate.statementsSha256)
+          throw new Error('SPECIALIST_PHOTO_FIRST_SOURCE_LEDGER_MISMATCH');
         if (candidate.canonicalFamilyChooser && ledgerStatementsSha256 !== candidate.statementsSha256)
           throw new Error('FAMILY_CHOOSER_SOURCE_LEDGER_MISMATCH');
         if (candidate.remainingCategoriesLaunch && candidate.statementsSha256 && ledgerStatementsSha256 !== candidate.statementsSha256)

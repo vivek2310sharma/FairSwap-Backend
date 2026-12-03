@@ -5656,10 +5656,14 @@ test('remaining categories receipt recovery guards pinned Test and Production hi
   assert.match(source, /assertRemainingCategoriesLedger/);
 });
 
-test('remaining categories releaseReusable tests actual Test apply and Production ledger-pinned release path', async () => {
+for (const id of ['remaining-categories-launch-v1', 'specialist-photo-first']) test(`${id} releaseReusable tests actual Test apply and Production ledger-pinned release path`, async () => {
   const receiptsDir = mkdtempSync(join(tmpdir(), 'fs-test-receipts-'));
-  const candidate = getCandidate('remaining-categories-launch-v1');
-  const postflightJson = JSON.stringify({catalogue_leaf_count: 63, dogs_rehoming: true, other_pets_rehoming: true, staff_intake_guard: true});
+  const candidate = getCandidate(id);
+  const specialist = id === 'specialist-photo-first';
+  const postflightJson = JSON.stringify(specialist ? {
+    authenticated_rpc_only: true, private_tables: true, binding_trigger: true,
+    exact_active_paths: true, canonical_ids_are_non_writable: true
+  } : {catalogue_leaf_count: 63, dogs_rehoming: true, other_pets_rehoming: true, staff_intake_guard: true});
 
   const historyVersions = [...baseHistory, ...candidate.requiredLedgerVersions];
 
@@ -5695,7 +5699,8 @@ test('remaining categories releaseReusable tests actual Test apply and Productio
       }
       if (cmd === 'psql') {
         const query = args[args.indexOf('-c') + 1] || '';
-        if (query.includes('get_category_catalogue_v2')) return postflightJson;
+        if (specialist && query.includes('current_database(), current_user')) return 'postgres|postgres\n';
+        if (query.includes(specialist ? 'specialist_photo_session' : 'get_category_catalogue_v2')) return postflightJson;
         if (query.includes('schema_migrations')) {
           const rows = historyVersions.map(v => {
             const prereq = Object.values(CANDIDATES).find(e => e.version === v);
@@ -5711,7 +5716,7 @@ test('remaining categories releaseReusable tests actual Test apply and Productio
             rows.push({
               version: candidate.version,
               name: candidate.filename.slice(15, -4),
-              statementCount: 17,
+              statementCount: specialist ? 22 : 17,
               statementsSha256: installedDigest,
               hasStatements: true
             });
@@ -5752,7 +5757,7 @@ test('remaining categories releaseReusable tests actual Test apply and Productio
   assert.equal(recovered.ledgerStatementsSha256, candidate.statementsSha256);
   await assert.rejects(releaseReusable({receiptDir: receiptsDir, candidateId: candidate.id, environment: 'FairSwapTest',
     context: testContext, runner: makeTestRunner({alreadyApplied: true, installedDigest: '0'.repeat(64)})}),
-    /REMAINING_CATEGORIES_RECORDED_LEDGER_MISMATCH/);
+    specialist ? /SPECIALIST_PHOTO_FIRST_RECORDED_LEDGER_MISMATCH/ : /REMAINING_CATEGORIES_RECORDED_LEDGER_MISMATCH/);
 
   // 2. FairSwapProd requires Test evidence
   await assert.rejects(
@@ -5762,7 +5767,7 @@ test('remaining categories releaseReusable tests actual Test apply and Productio
       context: {...baseEnv, TARGET: 'production', GITHUB_SHA: 'a'.repeat(40), GITHUB_RUN_ID: '1002'},
       runner: makeTestRunner()
     }),
-    /REMAINING_CATEGORIES_TEST_EVIDENCE_REQUIRED/
+    specialist ? /POST_AD_QUALITY_TEST_EVIDENCE_REQUIRED/ : /REMAINING_CATEGORIES_TEST_EVIDENCE_REQUIRED/
   );
 
   // 3. FairSwapProd rejects mismatched Test evidence receipt
@@ -5830,7 +5835,7 @@ test('remaining categories releaseReusable tests actual Test apply and Productio
       runner: makeTestRunner(),
       fetcher: makeEvidenceFetcher({ledgerStatementsSha256: '0'.repeat(64)})
     }),
-    /REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH/
+    specialist ? /RECEIPT_CONTENT_INVALID/ : /REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH/
   );
 
   // 4. FairSwapProd with matching Test receipt succeeds
