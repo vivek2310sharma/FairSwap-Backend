@@ -6870,7 +6870,7 @@ test('moderation-v2-retirement-v1 reuses verifiedSqlPromotion, requires same-run
   for (const target of ['production', 'adopt']) {
     assert.equal(productionJobRuns(yaml, {...dispatch, target, test: 'skipped', verifyTest: 'skipped'}), false);
   }
-  assert.ok(yaml.includes("|| inputs.candidate == 'moderation-v2-retirement-v1' }}"));
+  assert.match(yaml, /\|\| inputs\.candidate == 'moderation-v2-retirement-v1'(?: \|\| inputs\.candidate == '[a-z0-9-]+')* \}\}/);
   assert.equal(candidate.statementsSha256, 'eb2c6815a5080e7ff3535043c003229bbb5b733ee3d2f7ac66660a7ff8ee84a2');
   assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapTest.map(([v]) => v), ['20261019213132', '20261019213204', '20261019213317']);
   assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapProd.map(([v]) => v), ['20261018172250', '20261018182448', '20261019102255']);
