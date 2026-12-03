@@ -206,6 +206,8 @@ test('serialized delivery persists successes once and stops on a failed Test dep
       return current;
     },
     readReceipts: () => saved,
+    verifyReceipt: async (_, receipt) => saved.includes(receipt),
+    authorizeProduction: async () => true,
     recordReceipt: (_, receipt) => saved.push(receipt),
     async execute(stage) {
       events.push(stage);
@@ -309,4 +311,20 @@ test('checkout artifact retrieval binds the canonical run, attempt and archive b
   assert.equal(await readCheckoutEvidence(run, transport, fetcher()), 'checkout-evidence.json');
   await assert.rejects(readCheckoutEvidence(run, transport, fetcher({ expired: true })), /METADATA_INVALID/);
   await assert.rejects(readCheckoutEvidence(run, transport, fetcher({ digest: 'sha256:' + '0'.repeat(64) })), /DIGEST_MISMATCH/);
+});
+
+test('resume authenticates saved receipts and Production requires separate authorization', async () => {
+  const approved = { runId: '51', scope: 'production', backend, migration };
+  const receipts = [];
+  const adapter = {
+    withReleaseLock: (_, task) => task(),
+    readReceipts: () => receipts,
+    verifyReceipt: async () => false,
+    authorizeProduction: async () => false,
+    execute: async stage => ({ ...stage, status: 'success' }),
+    recordReceipt: (_, receipt) => receipts.push(receipt),
+  };
+  await assert.rejects(coordinateDelivery(approved, adapter), /DELIVERY_PRODUCTION_UNAUTHORIZED/);
+  assert.deepEqual(receipts.map(r => r.environment).filter(Boolean), ['FairSwapTest', 'FairSwapTest']);
+  await assert.rejects(coordinateDelivery(approved, adapter), /DELIVERY_UNAUTHENTICATED_RECEIPT/);
 });

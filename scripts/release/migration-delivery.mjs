@@ -70,7 +70,7 @@ export function nextDeliveryStep(approval, receipts) {
   return stages[receipts.length] ?? null;
 }
 
-function exactLedger(expected, observed) {
+export function exactLedger(expected, observed) {
   return Array.isArray(observed) && expected.length === observed.length &&
     expected.every((row, i) => row.version === observed[i]?.version &&
       row.name === observed[i]?.name && row.statementsSha256 === observed[i]?.statementsSha256);
@@ -206,8 +206,15 @@ export async function retrieveCiRun({ repository, workflowId, runId, attempt, co
 export async function coordinateDelivery(approval, adapter) {
   return adapter.withReleaseLock(approval, async () => {
     const receipts = [...await adapter.readReceipts(approval)];
+    nextDeliveryStep(approval, receipts);
+    for (const receipt of receipts) {
+      requireProof(await adapter.verifyReceipt(approval, receipt) === true, 'DELIVERY_UNAUTHENTICATED_RECEIPT');
+    }
     let stage;
     while ((stage = nextDeliveryStep(approval, receipts))) {
+      if (stage.environment === 'FairSwapProd') {
+        requireProof(await adapter.authorizeProduction(approval, receipts) === true, 'DELIVERY_PRODUCTION_UNAUTHORIZED');
+      }
       const result = await adapter.execute(stage, approval, receipts.at(-1));
       const receipt = { ...result, runId: approval.runId };
       nextDeliveryStep(approval, [...receipts, receipt]);
