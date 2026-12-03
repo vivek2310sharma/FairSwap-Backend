@@ -1,6 +1,10 @@
 name: Reusable Supabase CLI release
 
 on:
+  workflow_run:
+    workflows: [Backend independent CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       candidate:
@@ -83,7 +87,8 @@ permissions:
   actions: read
 
 concurrency:
-  group: backend-reusable-supabase-release
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' || contains(github.event.workflow_run.head_commit.message || '', 'FairSwap-Routine-Test: yes')) && 'backend-reusable-supabase-release' || format('backend-release-inactive-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -95,6 +100,7 @@ jobs:
       foundation_ledger_sha: ${{ steps.plan.outputs.foundation_ledger_sha }}
       candidate_ledger_sha: ${{ steps.plan.outputs.candidate_ledger_sha }}
     if: >-
+      github.event_name == 'workflow_dispatch' &&
       github.repository == 'vivek2310sharma/FairSwap-Backend' &&
       github.ref == 'refs/heads/main' &&
       github.actor == 'vivek2310sharma' &&
@@ -194,6 +200,7 @@ jobs:
         if: ${{ inputs.candidate == 'post-ad-quality-release' || inputs.candidate == 'specialist-photo-first' }}
         run: node tests/ordinary-goods/run.mjs
 
+      # Retain exact push CI while checkout evidence and migration compatibility are validated.
       - name: Require successful push CI on exact commit
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -888,3 +895,51 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: false
+
+
+  routine-test:
+    if: >-
+      github.event_name == 'workflow_run' && github.repository == 'vivek2310sharma/FairSwap-Backend' &&
+      github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
+      contains(github.event.workflow_run.head_commit.message || '', 'FairSwap-Routine-Test: yes') &&
+      github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Find reviewed Test-only release intent
+        id: intent
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- releases/routine-test.json; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.intent.outputs.present == 'true'
+        run: bash scripts/release/install-inbox-cli.sh
+      - if: steps.intent.outputs.present == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+      - name: Apply exact reviewed forward SQL to Test and verify
+        if: steps.intent.outputs.present == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_TEST_SUPABASE_ACCESS_TOKEN }}
+          CHAT_DATABASE_PASSWORD: ${{ secrets.FAIRSWAP_TEST_DB_PASSWORD }}
+          CHAT_DB_SSL_ROOT_CERT_PEM: ${{ secrets.FAIRSWAP_TEST_DB_SSL_ROOT_CERT_PEM }}
+          CHAT_DB_POOLER_HOST: ${{ vars.FAIRSWAP_TEST_DB_POOLER_HOST }}
+        run: node scripts/release/routine-test-delivery.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.intent.outputs.present == 'true'
+        with:
+          name: routine-test-${{ github.run_id }}-${{ github.run_attempt }}
+          path: routine-test-receipt.json
+          if-no-files-found: error

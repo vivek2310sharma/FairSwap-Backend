@@ -15,9 +15,31 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  reuse-pr:
+    if: github.event_name == 'push' && github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.proof.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: proof
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: node scripts/ci/reuse-pr.mjs
+
   # Relevant-change filter for the two Docker PG15 jobs. Fails open: only the literal output "false"
   # (computed from the immutable base-to-tested-merge comparison) lets backend-ci-success accept a skipped job.
   changes:
+    needs: reuse-pr
+    if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
@@ -41,6 +63,8 @@ jobs:
         run: node scripts/ci/changed-areas.mjs
 
   unit-integrity:
+    needs: reuse-pr
+    if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -203,7 +227,7 @@ jobs:
 
       - name: Run validator regression checks
         timeout-minutes: 1
-        run: node --test scripts/ci/verification.test.mjs scripts/ci/changed-areas.test.mjs tests/release/migration-delivery.test.mjs
+        run: node --test scripts/ci/verification.test.mjs scripts/ci/changed-areas.test.mjs tests/release/migration-delivery.test.mjs scripts/ci/reuse-pr.test.mjs tests/release/routine-test-delivery.test.mjs
 
       - name: Run discovered unit tests with network-blocking setup
         id: unit
@@ -234,8 +258,8 @@ jobs:
           include-hidden-files: false
 
   database-pg15:
-    needs: changes
-    if: ${{ needs.changes.outputs.pg15 == 'true' }}
+    needs: [reuse-pr, changes]
+    if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') && (needs.changes.outputs.pg15 == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -288,8 +312,8 @@ jobs:
           include-hidden-files: false
 
   forward-db-pg15:
-    needs: changes
-    if: ${{ needs.changes.outputs.forward == 'true' }}
+    needs: [reuse-pr, changes]
+    if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') && (needs.changes.outputs.forward == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -336,6 +360,8 @@ jobs:
             timeout --signal=TERM --kill-after=30s 25m bash scripts/ci/run-forward-packages-db.sh
 
   ratings-native-pg17:
+    needs: reuse-pr
+    if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
@@ -471,8 +497,8 @@ jobs:
         run: bash scripts/ci/run-chat-inbox-pg17.sh --pg-bin "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
 
   ratings-hosted-readiness-pg17:
-    needs: ratings-native-pg17
-    if: ${{ always() }}
+    needs: [reuse-pr, ratings-native-pg17]
+    if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') && (always()) }}
     runs-on: ubuntu-24.04
     permissions: {}
     timeout-minutes: 2
@@ -486,8 +512,8 @@ jobs:
 
   # Keeps the existing required status-check context name for the Chat inbox gate.
   chat-inbox-native-pg17:
-    needs: ratings-native-pg17
-    if: ${{ always() }}
+    needs: [reuse-pr, ratings-native-pg17]
+    if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') && (always()) }}
     runs-on: ubuntu-24.04
     permissions: {}
     timeout-minutes: 2
@@ -500,7 +526,7 @@ jobs:
         run: '[[ "$NATIVE_RESULT" == success && "$INBOX_OUTCOME" == success ]]'
 
   backend-ci-success:
-    needs: [changes, unit-integrity, database-pg15, forward-db-pg15, ratings-native-pg17, chat-inbox-native-pg17, ratings-hosted-readiness-pg17]
+    needs: [reuse-pr, changes, unit-integrity, database-pg15, forward-db-pg15, ratings-native-pg17, chat-inbox-native-pg17, ratings-hosted-readiness-pg17]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     permissions: {}
@@ -509,6 +535,7 @@ jobs:
       - name: Require every verification job to succeed; a skip passes only when proven irrelevant
         timeout-minutes: 1
         env:
+          PROVEN_REUSE: ${{ github.event_name == 'push' && needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true' }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           PG15_RELEVANT: ${{ needs.changes.outputs.pg15 }}
           FORWARD_RELEVANT: ${{ needs.changes.outputs.forward }}
@@ -520,8 +547,58 @@ jobs:
           CHAT_INBOX_RESULT: ${{ needs.chat-inbox-native-pg17.result }}
         shell: bash --noprofile --norc -euo pipefail {0}
         run: |
+          if [[ "${PROVEN_REUSE:-false}" == true ]]; then
+            [[ "$CHANGES_RESULT/$UNIT_RESULT/$DATABASE_RESULT/$FORWARD_RESULT/$PG17_RESULT/$RATINGS_READINESS_RESULT/$CHAT_INBOX_RESULT" == "skipped/skipped/skipped/skipped/skipped/skipped/skipped" ]] || exit 1
+            exit 0
+          fi
           # success always passes; skipped passes only if the filter job succeeded and printed the literal "false".
           skip_proven() { [[ "$1" == success || ( "$1" == skipped && "$CHANGES_RESULT" == success && "$2" == false ) ]]; }
           [[ "$CHANGES_RESULT" == success && "$UNIT_RESULT" == success && "$PG17_RESULT" == success && "$RATINGS_READINESS_RESULT" == success && "$CHAT_INBOX_RESULT" == success ]] || exit 1
           skip_proven "$DATABASE_RESULT" "$PG15_RELEVANT" || exit 1
           skip_proven "$FORWARD_RESULT" "$FORWARD_RELEVANT" || exit 1
+
+
+  reviewed-checkout-evidence:
+    needs: backend-ci-success
+    if: github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'staging')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Record the immutable PR checkout identity
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_TARGET: ${{ github.base_ref }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {execFileSync} from 'node:child_process';
+          import {createHash} from 'node:crypto';
+          import {writeFileSync} from 'node:fs';
+          const git = (...args) => execFileSync('git', args, {encoding: 'utf8'}).trim();
+          const env = process.env;
+          const checkout = git('rev-parse', 'HEAD');
+          assert.equal(checkout, env.GITHUB_SHA);
+          assert.equal(git('rev-parse', 'HEAD^1'), env.PR_BASE);
+          assert.equal(git('rev-parse', 'HEAD^2'), env.PR_HEAD);
+          const tree = git('rev-parse', 'HEAD^{tree}');
+          const inputs = createHash('sha256').update(JSON.stringify([
+            env.GITHUB_REPOSITORY, env.PR_TARGET, env.PR_BASE, tree,
+          ])).digest('hex');
+          writeFileSync('checkout-evidence.json', JSON.stringify({
+            repository: env.GITHUB_REPOSITORY, branch: env.PR_TARGET,
+            runId: Number(env.GITHUB_RUN_ID), attempt: Number(env.GITHUB_RUN_ATTEMPT),
+            checkout, tree, base: env.PR_BASE, head: env.PR_HEAD, inputs,
+          }));
+          NODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reviewed-checkout-${{ github.run_id }}-${{ github.run_attempt }}
+          path: checkout-evidence.json
+          if-no-files-found: error

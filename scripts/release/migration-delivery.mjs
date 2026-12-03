@@ -241,16 +241,21 @@ export async function verifyWebDelivery({ stage, deploymentId, target, token, pr
 // Compare actual Git commit objects, fetched from the canonical repository,
 // against the reviewed PR merge and the trusted target input fingerprint.
 // An unavailable or ambiguous PR merge run leaves exact push CI required.
-export async function verifyEquivalentCiRun({ run, expected, mergedCommit, testedInputDigest }, fetcher = fetch) {
+export async function verifyEquivalentCiRun({ run, expected, mergedCommit, checkoutEvidence }, fetcher = fetch) {
   requireProof(run.event === 'pull_request' && oid(mergedCommit) &&
     ['main', 'staging'].includes(expected.branch) && run.repository === expected.repository &&
     run.workflowId === expected.workflowId, 'CI_EQUIVALENCE_CONTEXT_INVALID');
   const metadata = await retrieveCiRun({ ...run, fullCoverageBranch: expected.branch }, fetcher);
-  const pulls = metadata.pull_requests;
-  requireProof(Array.isArray(pulls) && pulls.length === 1 &&
-    pulls[0]?.base?.ref === expected.branch && pulls[0]?.base?.sha === expected.base &&
-    oid(pulls[0]?.head?.sha), 'CI_PR_BINDING_MISMATCH');
   const repo = `vivek2310sharma/FairSwap-${run.repository}`;
+  // The trusted artifact reader authenticates the run and attempt before
+  // supplying evidence. The run API may report the PR head and no PR array.
+  const proof = checkoutEvidence;
+  requireProof(proof?.repository === repo && proof.runId === metadata.id &&
+    proof.attempt === metadata.run_attempt && proof.branch === expected.branch &&
+    proof.base === expected.base && proof.tree === expected.tree && oid(proof.checkout) &&
+    oid(proof.head) && [proof.checkout, proof.head].includes(metadata.head_sha) &&
+    proof.inputs === sha256(JSON.stringify([repo, proof.branch, proof.base, proof.tree])),
+  'CI_CHECKOUT_BINDING_MISMATCH');
   async function commit(sha) {
     const response = await fetcher(`https://api.github.com/repos/${repo}/git/commits/${sha}`, {
       redirect: 'error',
@@ -261,12 +266,53 @@ export async function verifyEquivalentCiRun({ run, expected, mergedCommit, teste
     requireProof(record.sha === sha && oid(record.tree?.sha) && Array.isArray(record.parents), 'CI_COMMIT_INVALID');
     return record;
   }
-  const [tested, merged] = await Promise.all([commit(run.commit), commit(mergedCommit)]);
-  requireProof(tested.parents.length === 2 && tested.parents[1]?.sha === pulls[0].head.sha && merged.parents[0]?.sha === expected.base &&
+  const [tested, merged] = await Promise.all([commit(proof.checkout), commit(mergedCommit)]);
+  requireProof(tested.parents.length === 2 && tested.parents[1]?.sha === proof.head && merged.parents[0]?.sha === expected.base &&
     merged.tree.sha === expected.tree && equivalentCi(expected, {
       repository: run.repository, branch: expected.branch, workflowId: run.workflowId,
-      base: tested.parents[0]?.sha, tree: tested.tree.sha, inputs: testedInputDigest,
+      base: tested.parents[0]?.sha, tree: tested.tree.sha, inputs: proof.inputs,
       event: 'pull_request', conclusion: 'success', aggregate: 'success', coverage: 'full',
     }), 'CI_SOURCE_OR_INPUT_MISMATCH');
   return true;
+}
+
+// Inspect a single added forward migration from the reviewed checkout. Observed
+// target history comes from the existing read-only release tooling. The length
+// of either environment's history is never treated as proof of its contents.
+export function prepareForwardDelivery({ source, environment, project, baseline, ledger, schemaState,
+  statementsSha256, dryRun }) {
+  const candidate = deriveForwardMigration(source);
+  if (!candidate) return null;
+  const decision = planMigration({
+    ...candidate, approvedSha: candidate.sha256, environment, project, baseline,
+    ledger, schemaState, statementsSha256, dryRun,
+  });
+  return { filename: candidate.filename, sha256: candidate.sha256, decision };
+}
+
+// Fetch metadata through the run-scoped API and verify the downloaded archive
+// before interpreting it. The adapter handles GitHub's signed download and ZIP
+// decoding without forwarding the GitHub token to the storage host.
+export async function readCheckoutEvidence(run, { download, decode }, fetcher = fetch) {
+  requireProof(Object.hasOwn(ciWorkflows, run.repository) &&
+    [run.runId, run.attempt].every(id => Number.isSafeInteger(id) && id > 0) &&
+    typeof run.token === 'string' && run.token.length > 0, 'CI_ARTIFACT_QUERY_INVALID');
+  const repo = `vivek2310sharma/FairSwap-${run.repository}`;
+  const api = `https://api.github.com/repos/${repo}/actions`;
+  const name = `reviewed-checkout-${run.runId}-${run.attempt}`;
+  const response = await fetcher(`${api}/runs/${run.runId}/artifacts?name=${name}&per_page=100`, {
+    redirect: 'error',
+    headers: { authorization: `Bearer ${run.token}`, accept: 'application/vnd.github+json' },
+  });
+  requireProof(response.ok, 'CI_ARTIFACT_LOOKUP_FAILED');
+  const result = await response.json();
+  const artifact = result.artifacts?.[0];
+  requireProof(result.total_count === 1 && result.artifacts?.length === 1 && artifact?.name === name &&
+    artifact.expired === false && Number.isSafeInteger(artifact.id) && artifact.id > 0 &&
+    Number.isSafeInteger(artifact.size_in_bytes) && artifact.size_in_bytes > 0 && artifact.size_in_bytes <= 16384 &&
+    /^sha256:[a-f0-9]{64}$/.test(artifact.digest ?? ''), 'CI_ARTIFACT_METADATA_INVALID');
+  const bytes = await download(`${api}/artifacts/${artifact.id}/zip`, run.token, artifact.size_in_bytes);
+  requireProof(Buffer.isBuffer(bytes) && bytes.length === artifact.size_in_bytes &&
+    `sha256:${sha256(bytes)}` === artifact.digest, 'CI_ARTIFACT_DIGEST_MISMATCH');
+  return decode(bytes, 'checkout-evidence.json');
 }
