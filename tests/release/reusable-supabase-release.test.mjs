@@ -16,7 +16,7 @@ import {
 } from '../../scripts/release/wearables-v1-release.mjs';
 import {readTabletsLedger, verifyTabletsLedger} from '../../scripts/release/tablets-v1-release.mjs';
 import {assertLedgerOrdering, assertPreflight, parseLedgerVersions, postflightKeys, postflightQuery, preflightEnabledQuery, preflightQuery, readZipEntries, recoveredFoundationSha, requireStageEvidence, runAccessoriesPostflight, runLivePreflight, validateReceipt, verifyAccessoriesLedger, verifyHistoryPreserved, verifyWebDeployments} from '../../scripts/release/accessories-v1-release.mjs';
-import {verifyModerationTestReceipt, verifyEmailWorkerTestReceipt, adoptExistingInstallation, parsePendingDryRun, verifyLedgerVersion, verifyRemotePostflight, assertAccountSecurityEmailTail, assertFamilyChooserLedger, assertRemainingCategoriesLedger, releaseReusable, releaseV3ProductionBatch, subprocessFailure, REFS, readMobileCatalogueSnapshot, verifyMobileCataloguePostflight, verifyMobileCatalogueTestReceipt, verifySqlPromotionReceipt} from '../../scripts/release/reusable-supabase-release.mjs';
+import {verifyModerationTestReceipt, verifyEmailWorkerTestReceipt, adoptExistingInstallation, parsePendingDryRun, verifyLedgerVersion, verifyRemotePostflight, assertAccountSecurityEmailTail, assertFamilyChooserLedger, assertRemainingCategoriesLedger, assertUnifiedAuthLedger, releaseReusable, releaseV3ProductionBatch, subprocessFailure, REFS, readMobileCatalogueSnapshot, verifyMobileCataloguePostflight, verifyMobileCatalogueTestReceipt, verifySqlPromotionReceipt} from '../../scripts/release/reusable-supabase-release.mjs';
 import {DATABASE_PARITY_SCOPE, DATABASE_PARITY_POSTFLIGHT_KEYS, databaseParityPostflightSql} from '../../scripts/release/post-ad-database-parity.mjs';
 import {parityFixtureCommon, parityFixtureTest, parityFixtureProd} from './post-ad-database-parity-fixture.mjs';
 import {
@@ -832,7 +832,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -3920,7 +3920,7 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
   assert.match(yaml, /\n  test:\n    needs: verify\n    if: \$\{\{ needs\.verify\.result == 'success' && inputs\.target == 'test'/);
   assert.ok(yaml.includes("if: ${{ inputs.candidate == 'idv-digilocker-v1' || inputs.candidate == 'idv-digilocker-oidc-v2' }}"));
   // Photo parity is strictly Test-only, like the existing DigiLocker Test experiments.
-  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.testOnly && !c.unifiedPublishingV3).map(c => c.id).sort(), ['idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-required-gate', 'post-ad-family-photo-parity']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.testOnly && !c.unifiedPublishingV3).map(c => c.id).sort(), ['idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-required-gate', 'post-ad-family-photo-parity', 'unified-auth-v1']);
   for (const target of ['test', 'production', 'adopt']) {
     assert.equal(productionJobRuns(yaml, {candidate: 'post-ad-family-photo-parity', target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
   }
@@ -5867,7 +5867,7 @@ test('completed standalone releases are absent from the menu; recovery and activ
   }
   assert(!options.includes("backend-trigger-acl-v1"));
   assert.equal(getCandidate("backend-trigger-acl-v1").id, "backend-trigger-acl-v1");
-  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1","idv-revocation-read-cleanup-v1","specialist-photo-first"]);
+  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1","idv-revocation-read-cleanup-v1","specialist-photo-first","unified-auth-v1"]);
   assert(menu.includes("default: 'v3-goods-batch-activate'"));
   assert.equal(new Set(options).size, options.length);
 });
@@ -7322,4 +7322,34 @@ test('disposable PostgreSQL: idv-revocation-read-cleanup-v1 drops unused read RP
   } finally {
     await db.close();
   }
+});
+
+test('unified auth is Test-only, source-pinned and allows only the reviewed newer ledger row', async () => {
+  const id = 'unified-auth-v1';
+  const candidate = getCandidate(id);
+  const {sha256} = verifyCandidateSha(id);
+  assert.equal(sha256, '3b36d7148c88e84c7a91ea47a560c6e8e975297b2382eeaba8e02a04bb96fc71');
+  assert.equal(planDispatch({candidateId:id, target:'test'}).candidate.autoPromote, false);
+  assert.equal(candidate.allowedProjectRef, REFS.FairSwapTest);
+  const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  assert.match(yaml, /^ {10}- unified-auth-v1$/m);
+  for (const target of ['production', 'adopt']) assert.throws(() => planDispatch({candidateId:id, target}), /TEST_ONLY_CANDIDATE/);
+  for (const target of ['test', 'production', 'adopt']) {
+    assert.equal(productionJobRuns(yaml, {candidate:id, target, autoPromote:true, test:target === 'test' ? 'success' : 'skipped', verifyTest:target === 'test' ? 'success' : 'skipped'}), false);
+  }
+  await assert.rejects(releaseReusable({candidateId:id, environment:'FairSwapProd', context:{TARGET:'production'}}), /TEST_ONLY_CANDIDATE/);
+  const tail = {version:'20261202120000', name:'specialist_photo_first', hasStatements:true, statementCount:22, statementsSha256:'011aa950d5e7b3a3fcb8ca01fa84429553d357ed4546aa016edd8c96f7722577'};
+  assert.deepEqual(assertUnifiedAuthLedger('FairSwapTest', candidate, [tail]), {includeAll:true, ahead:[tail.version]});
+  assert.deepEqual(assertUnifiedAuthLedger('FairSwapTest', candidate, []), {includeAll:false, ahead:[]});
+  assert.throws(() => assertUnifiedAuthLedger('FairSwapTest', candidate, [{...tail,statementsSha256:'0'.repeat(64)}]), /UNEXPECTED_LEDGER_TAIL/);
+  assert.throws(() => assertUnifiedAuthLedger('FairSwapTest', candidate, [tail,{...tail,version:'20261203000000'}]), /UNEXPECTED_LEDGER_TAIL/);
+  const result = await verifyRemotePostflight('FairSwapTest', id, 'fixture', {}, (cmd,args) => {
+    assert.equal(cmd,'psql');
+    assert.match(args.at(-1), /BEGIN READ ONLY/);
+    assert.match(args.at(-1), /chk_user_accounts_consent_completeness/);
+    assert.match(args.at(-1), /has_current_policy_acceptance/);
+    return 'true\n';
+  });
+  assert.equal(result.status, 'verified');
+  await assert.rejects(verifyRemotePostflight('FairSwapTest',id,'fixture',{},() => 'false'), /UNIFIED_AUTH_POSTFLIGHT_FAILED/);
 });

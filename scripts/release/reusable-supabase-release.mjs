@@ -357,6 +357,45 @@ function verifyDisabledV3(count, exec, production = false) {
 
 export async function verifyRemotePostflight(environment, candidateId, psqlUrl, env, runner, catalogueBefore) {
   const candidate = getCandidate(candidateId);
+  if (candidate.unifiedAuthV1) {
+    if (environment !== 'FairSwapTest') throw new Error('UNIFIED_AUTH_TEST_ONLY');
+    const verified = psqlQuery(`BEGIN READ ONLY;
+      SET LOCAL statement_timeout = '15s';
+      SELECT (
+        (SELECT count(*) = 3 AND bool_and(is_nullable = 'YES')
+          FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'user_accounts'
+          AND column_name IN ('terms_accepted_at', 'terms_version', 'privacy_policy_version'))
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+          WHERE conrelid = 'public.user_accounts'::regclass
+            AND conname = 'chk_user_accounts_consent_completeness' AND convalidated)
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_trigger t ON t.tgfoid = p.oid
+          WHERE p.oid = 'public.handle_new_user()'::regprocedure
+            AND md5(p.prosrc) = '216e263aea185b194712f361fbf3fccf'
+            AND p.prosecdef AND 'search_path=""' = ANY(p.proconfig)
+            AND t.tgrelid = 'auth.users'::regclass AND NOT t.tgisinternal AND t.tgenabled = 'O')
+        AND NOT has_function_privilege('anon', 'public.handle_new_user()', 'EXECUTE')
+        AND NOT has_function_privilege('authenticated', 'public.handle_new_user()', 'EXECUTE')
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc
+          WHERE oid = 'app_security.impl_get_my_policy_acceptance_status()'::regprocedure
+            AND md5(prosrc) = '7bd16c2f2874fef06127a0ba81448047'
+            AND prosecdef AND provolatile = 's' AND 'search_path=""' = ANY(proconfig))
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc
+          WHERE oid = 'public.get_my_policy_acceptance_status()'::regprocedure
+            AND md5(prosrc) = 'e38be63feb4945c96cdd5251e80b75c1'
+            AND NOT prosecdef AND provolatile = 's' AND 'search_path=""' = ANY(proconfig))
+        AND has_function_privilege('authenticated', 'public.get_my_policy_acceptance_status()', 'EXECUTE')
+        AND has_function_privilege('authenticated', 'app_security.impl_get_my_policy_acceptance_status()', 'EXECUTE')
+        AND NOT has_function_privilege('anon', 'public.get_my_policy_acceptance_status()', 'EXECUTE')
+        AND NOT has_function_privilege('anon', 'app_security.impl_get_my_policy_acceptance_status()', 'EXECUTE')
+        AND NOT has_table_privilege('authenticated', 'public.policy_acceptance_records', 'SELECT')
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_policy
+          WHERE polrelid = 'public.listings'::regclass AND polname = 'listings_insert_policy'
+            AND position('has_current_policy_acceptance' in pg_catalog.pg_get_expr(polwithcheck, polrelid)) > 0)
+      )::text;
+      COMMIT;`, psqlUrl, env, runner, 'postflight_sql').trim();
+    if (verified !== 'true') throw new Error('UNIFIED_AUTH_POSTFLIGHT_FAILED');
+    return {status: 'verified'};
+  }
   if (candidate.id === 'specialist-photo-first') {
     const sql = readFileSync(new URL('../../supabase/forward-migrations/specialist-photo-first/postflight.readonly.sql', import.meta.url), 'utf8');
     const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
@@ -1203,6 +1242,20 @@ export function assertFamilyChooserLedger(environment, candidate, ledger) {
   return {includeAll: true, ahead: [row.version]};
 }
 
+// The original, tested auth migration predates the already-installed specialist-photo-first row.
+export function assertUnifiedAuthLedger(environment, candidate, ledger) {
+  if (environment !== 'FairSwapTest') throw new Error('UNIFIED_AUTH_TEST_ONLY');
+  const ahead = ledger.filter(row => row.version >= candidate.version);
+  if (ahead.length === 0) return {includeAll: false, ahead: []};
+  const [row] = ahead;
+  if (ahead.length !== 1 || row.version !== '20261202120000' ||
+      row.name !== 'specialist_photo_first' || !row.hasStatements || row.statementCount !== 22 ||
+      row.statementsSha256 !== '011aa950d5e7b3a3fcb8ca01fa84429553d357ed4546aa016edd8c96f7722577') {
+    throw new Error('UNIFIED_AUTH_UNEXPECTED_LEDGER_TAIL');
+  }
+  return {includeAll: true, ahead: [row.version]};
+}
+
 export function assertRemainingCategoriesLedger(environment, candidate, ledger) {
   const ahead = ledger.filter(row => row.version >= candidate.version);
   if (ahead.length === 0) return {includeAll: false, ahead: []};
@@ -1662,6 +1715,8 @@ export async function releaseReusable({
   if (candidate.postAdFamilyPhotoParity && (environment !== 'FairSwapTest' || context.TARGET !== 'test')) {
     throw new Error('REUSABLE_RELEASE_POST_AD_FAMILY_PHOTO_PARITY_TEST_ONLY');
   }
+  const unifiedAuth = candidate.unifiedAuthV1 === true;
+  if (unifiedAuth && (environment !== 'FairSwapTest' || context.TARGET !== 'test')) throw new Error('UNIFIED_AUTH_TEST_ONLY');
   const databaseParity = candidate.postAdDatabaseParity === true;
   const gateway = candidate.communicationGateway === true || candidate.communicationGatewayV2 === true;
   if (gateway && (context.TARGET !== 'test' ||
@@ -1826,7 +1881,7 @@ export async function releaseReusable({
     // 2. Post Ad uses one project-bound, verify-full Session pooler URL for
     // history, dry run, apply and postflight. No unrelated Management API
     // link permissions are needed. New SQL-only candidates reuse the same path.
-    const directDatabase = candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity || databaseParity || gateway || sqlPromotion;
+    const directDatabase = candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity || databaseParity || gateway || sqlPromotion || unifiedAuth;
     const historyTarget = directDatabase ? ['--db-url', psqlUrl] : ['--linked'];
     if (directDatabase) {
       phase = 'connection_preflight';
@@ -1863,9 +1918,9 @@ export async function releaseReusable({
     // statements hash is carried Test -> Production through the receipts.
     const v3 = Boolean(candidate.unifiedPublishingV3) || v3IdentityPrerequisite || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true || candidate.postAdFamilyPhotoParity === true || databaseParity;
     const idv = idvDigilocker || idvDigilockerV2 || idvRequired || idvAcr || idvRequest || idvProd;
-    const pinned = sqlPromotion || gateway || v3 || tablets || wearables || mobileCatalogue || listingValidity || taxonomy || catalogueUpdate || idv;
-    const ordered = sqlPromotion || gateway || v3 || candidate.strict || mobileCatalogue || listingValidity || taxonomy || idv || accountSecurityEmail;
-    const label = sqlPromotion ? 'SQL_PROMOTION' : gateway ? 'COMMUNICATION_GATEWAY' : v3 ? 'V3' : idvProd ? 'IDV_DIGILOCKER_PROD' : idvRequest ? 'IDV_DIGILOCKER_REQUEST' : idvAcr ? 'IDV_DIGILOCKER_ACR' : idvRequired ? 'IDV_DIGILOCKER_REQUIRED' : idvDigilockerV2 ? 'IDV_DIGILOCKER_V2' : idvDigilocker ? 'IDV_DIGILOCKER' : taxonomy ? 'TAXONOMY' : listingValidity ? 'LISTING_VALIDITY' : mobileCatalogue ? 'MOBILE_CATALOGUE' : wearables ? 'WEARABLES' : 'TABLETS';
+    const pinned = sqlPromotion || gateway || v3 || tablets || wearables || mobileCatalogue || listingValidity || taxonomy || catalogueUpdate || idv || unifiedAuth;
+    const ordered = sqlPromotion || gateway || v3 || candidate.strict || mobileCatalogue || listingValidity || taxonomy || idv || accountSecurityEmail || unifiedAuth;
+    const label = unifiedAuth ? 'UNIFIED_AUTH' : sqlPromotion ? 'SQL_PROMOTION' : gateway ? 'COMMUNICATION_GATEWAY' : v3 ? 'V3' : idvProd ? 'IDV_DIGILOCKER_PROD' : idvRequest ? 'IDV_DIGILOCKER_REQUEST' : idvAcr ? 'IDV_DIGILOCKER_ACR' : idvRequired ? 'IDV_DIGILOCKER_REQUIRED' : idvDigilockerV2 ? 'IDV_DIGILOCKER_V2' : idvDigilocker ? 'IDV_DIGILOCKER' : taxonomy ? 'TAXONOMY' : listingValidity ? 'LISTING_VALIDITY' : mobileCatalogue ? 'MOBILE_CATALOGUE' : wearables ? 'WEARABLES' : 'TABLETS';
     const foundationVersion = wearables ? '20261104120000' : '20261102165946';
     const readLedger = () => readTabletsLedger(sql => psqlQuery(sql, psqlUrl, env, runner, 'ledger_sql'));
     let catalogueBefore;
@@ -1966,6 +2021,7 @@ export async function releaseReusable({
       }
       if (candidate.canonicalFamilyChooser) outOfOrder = assertFamilyChooserLedger(environment, candidate, ledgerBefore);
       if (candidate.remainingCategoriesLaunch) outOfOrder = assertRemainingCategoriesLedger(environment, candidate, ledgerBefore);
+      if (unifiedAuth) outOfOrder = assertUnifiedAuthLedger(environment, candidate, ledgerBefore);
       for (const version of [...(candidate.requiredLedgerVersions ?? []),
         ...(databaseParity && environment === 'FairSwapTest' ? ['20261130110000'] : [])]) {
         const prerequisite = Object.values(CANDIDATES).find(entry => entry.version === version);
@@ -2058,6 +2114,24 @@ export async function releaseReusable({
           select exists (select 1 from pg_catalog.pg_proc where oid = pg_catalog.to_regprocedure('app_security.impl_submit_test_family(uuid,integer)'))::text;
           commit;`, psqlUrl, env, runner, 'preflight_sql').trim();
         if (found !== 'true') throw new Error('POST_AD_FAMILY_PHOTO_PARITY_TEST_FUNCTION_MISSING');
+      }
+      if (unifiedAuth) {
+        phase = 'preflight';
+        const verified = psqlQuery(`BEGIN READ ONLY;
+          SET LOCAL statement_timeout = '15s';
+          SELECT (
+            to_regclass('public.user_private_details') IS NOT NULL
+            AND to_regprocedure('app_security.validate_public_text(text,text)') IS NOT NULL
+            AND to_regprocedure('public.get_my_policy_acceptance_status()') IS NULL
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE oid = 'public.handle_new_user()'::regprocedure
+              AND md5(prosrc) = 'c538edcea7f522f23dadd2f2ccc1544e')
+            AND (SELECT count(*) = 3 AND bool_and(is_nullable = 'NO')
+              FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'user_accounts'
+                AND column_name IN ('terms_accepted_at', 'terms_version', 'privacy_policy_version'))
+            AND NOT has_table_privilege('authenticated', 'public.policy_acceptance_records', 'SELECT')
+          )::text;
+          COMMIT;`, psqlUrl, env, runner, 'preflight_sql').trim();
+        if (verified !== 'true') throw new Error('UNIFIED_AUTH_PREFLIGHT_FAILED');
       }
       // Standard path: candidate-only dry run, migration apply, ledger verification and postflight
       if (taxonomy) {

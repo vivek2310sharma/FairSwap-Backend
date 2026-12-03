@@ -218,6 +218,21 @@ export const CANDIDATES = Object.freeze({
     postAdQualityRelease: true, stage: 'catalogue', autoPromote: false,
     requiredLedgerVersions: Object.freeze(['20261118092010', '20261119114512', '20261123123000', '20261123190000']),
   }),
+  'unified-auth-v1': Object.freeze({
+    id: 'unified-auth-v1',
+    version: '20261202000001',
+    filename: '20261202000001_unified_auth_oauth_bootstrap.sql',
+    path: 'supabase/forward-migrations/unified-auth-v1/20261202000001_unified_auth_oauth_bootstrap.sql',
+    sha256: '3b36d7148c88e84c7a91ea47a560c6e8e975297b2382eeaba8e02a04bb96fc71',
+    description: 'Google/Apple OAuth bootstrap with pending consent and self-scoped policy status',
+    unifiedAuthV1: true,
+    allowedProjectRef: 'wpppxlnbzqynvhpeuavd', testOnly: true, autoPromote: false,
+    requiredLedgerVersionsByEnv: Object.freeze({FairSwapTest: Object.freeze([
+      ['20261025132538', 'profile_onboarding_20261025100001_user_private_details'],
+      ['20261025132555', 'profile_onboarding_20261025100002_profile_text_validation'],
+      ['20261025132608', 'profile_onboarding_20261025100004_handle_new_user_hardening']
+    ].map(Object.freeze))}),
+  }),
   'post-ad-family-photo-parity': Object.freeze({
     id: 'post-ad-family-photo-parity',
     version: '20261130110000',
