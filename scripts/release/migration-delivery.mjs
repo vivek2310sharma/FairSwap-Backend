@@ -323,3 +323,27 @@ export async function readCheckoutEvidence(run, { download, decode }, fetcher = 
     `sha256:${sha256(bytes)}` === artifact.digest, 'CI_ARTIFACT_DIGEST_MISMATCH');
   return decode(bytes, 'checkout-evidence.json');
 }
+
+// Resolve the protected Test upload through the canonical run, then let the
+// existing download step verify the receipt bytes and candidate postflight.
+export async function authenticateProtectedTestArtifact({ repository, commit, runId, attempt, artifactId, candidate, token }, fetcher = fetch) {
+  requireProof(repository === 'vivek2310sharma/FairSwap-Backend' && oid(commit) &&
+    [runId, attempt, artifactId].every(value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value)) &&
+    typeof candidate === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(candidate) &&
+    typeof token === 'string' && token.length > 0, 'TEST_ARTIFACT_CONTEXT_INVALID');
+  const name = `reusable-test-${candidate}-${runId}-${attempt}`;
+  const api = `https://api.github.com/repos/${repository}/actions/runs/${runId}/artifacts`;
+  const response = await fetcher(`${api}?name=${encodeURIComponent(name)}&per_page=100`, {
+    redirect: 'error', signal: AbortSignal.timeout(8000),
+    headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' },
+  });
+  requireProof(response.ok, 'TEST_ARTIFACT_LOOKUP_FAILED');
+  const data = await response.json();
+  const artifact = data.artifacts?.[0];
+  requireProof(data.total_count === 1 && data.artifacts?.length === 1 &&
+    String(artifact.id) === artifactId && artifact.name === name && artifact.expired === false &&
+    /^sha256:[a-f0-9]{64}$/.test(artifact.digest ?? '') &&
+    String(artifact.workflow_run?.id) === runId && artifact.workflow_run?.head_sha === commit,
+  'TEST_ARTIFACT_IDENTITY_MISMATCH');
+  return artifactId;
+}
