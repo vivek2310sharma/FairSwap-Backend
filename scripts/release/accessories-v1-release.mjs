@@ -378,6 +378,8 @@ const RECEIPT_CHAIN = {
   'post-ad-quality-release|test': [],
   [FS01.id + '|test']: [],
   [FS01.id + '|prod']: ['test_catalogue_run_id'],
+  [FS01_BUDGET.id + '|test']: [],
+  [FS01_BUDGET.id + '|prod']: ['test_catalogue_run_id'],
   'specialist-photo-first|test': [],
   'specialist-photo-first|prod': ['test_catalogue_run_id'],
   'post-ad-family-photo-parity|test': [],
@@ -399,7 +401,7 @@ const RECEIPT_CHAIN = {
   'wearables-v1-activation|prod': []
 };
 // Candidates whose receipts must carry the installed-statements ledger hash (Test→Production byte identity).
-export const usesLedgerHash = candidate => Boolean(candidate.verifiedSqlPromotion) || ['canonical-family-chooser-v1', 'remaining-categories-launch-v1', 'post-ad-quality-release', FS01.id, 'specialist-photo-first', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'tablets-v2-catalogue', 'wearables-v11-catalogue', 'taxonomy-v2-foundation', 'taxonomy-v2-catalogue', 'unified-auth-v1'].includes(candidate.id) || /^(tablets|wearables)-v1-/.test(candidate.id);
+export const usesLedgerHash = candidate => Boolean(candidate.verifiedSqlPromotion) || ['canonical-family-chooser-v1', 'remaining-categories-launch-v1', 'post-ad-quality-release', FS01.id, FS01_BUDGET.id, 'specialist-photo-first', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'tablets-v2-catalogue', 'wearables-v11-catalogue', 'taxonomy-v2-foundation', 'taxonomy-v2-catalogue', 'unified-auth-v1'].includes(candidate.id) || /^(tablets|wearables)-v1-/.test(candidate.id);
 
 // Minimal bounded ZIP reader for the single GitHub artifact archive (stored or deflate entries only).
 export function readZipEntries(buf) {
@@ -463,14 +465,14 @@ export function validateReceipt(p, c, files, {originalChain = false} = {}) {
     version: r.migrationVersion === candidate.version && r.migrationFile === candidate.filename,
     hash: r.migrationSha256 === candidate.sha256 &&
       (!usesLedgerHash(candidate) || /^[a-f0-9]{64}$/.test(r.ledgerStatementsSha256 ?? '')) &&
-      (!['specialist-photo-first', FS01.id].includes(candidate.id) || r.ledgerStatementsSha256 === candidate.statementsSha256),
+      (!['specialist-photo-first', FS01.id, FS01_BUDGET.id].includes(candidate.id) || r.ledgerStatementsSha256 === candidate.statementsSha256),
     environment: r.environment === env && r.projectRef === PROJECT_REFS[env],
     commit: r.reviewedCommit === c.GITHUB_SHA,
     run: String(r.releaseWorkflowRun) === p.runId,
     postflight: r.postflightVerified === true && RECEIPT_STATUSES.includes(r.status) &&
-      (candidate.id !== FS01.id || r.postflightScope === FS01.id),
+      (![FS01.id, FS01_BUDGET.id].includes(candidate.id) || r.postflightScope === candidate.id),
     stage: r.stage === candidate.stage,
-    web: [FS01.id, 'tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id) && p.environment === 'prod'
+    web: [FS01.id, FS01_BUDGET.id, 'tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id) && p.environment === 'prod'
       ? SHA40.test(r.webStagingSha ?? '') && r.webStagingSha === c.WEB_STAGING_SHA
       : (r.webStagingSha ?? null) === stagingWeb,
     chain: Array.isArray(r.priorRuns) && r.priorRuns.length === chain.length && chain.every((key, i) => {
@@ -572,7 +574,10 @@ export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allow
     const isWearablesTestFoundation = candidate.id === 'wearables-v1-foundation'
       && p.key === 'test_foundation_run_id' && p.environment === 'test';
     const policyAncestor = ancestorPolicy instanceof Set && ancestorPolicy.has(`${candidate.id}|${p.environment}|${p.key}`);
-    const allowAncestor = (allowFoundationAncestors && candidate.id === FOUNDATION
+    // Reuse a completed FS-01 Test dispatch only for the same immutable migration on an authenticated main ancestor.
+    const fs01DispatchTest = [FS01.id, FS01_BUDGET.id].includes(candidate.id) && p.environment === 'test' &&
+      p.key === 'test_catalogue_run_id' && run.event === 'workflow_dispatch';
+    const allowAncestor = fs01DispatchTest || (allowFoundationAncestors && candidate.id === FOUNDATION
       && p.key === `${p.environment}_foundation_run_id` && ['test', 'prod'].includes(p.environment))
       || isWearablesTestFoundation || policyAncestor;
     const fs01Routine = (candidate.id === FS01.id || candidate.id === FS01_BUDGET.id) && p.environment === 'test' &&
@@ -618,7 +623,7 @@ export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allow
       if ((policyAncestor || isWearablesTestFoundation) && receipt.recoveredFoundationCommit !== undefined) {
         fail('RECEIPT_CONTENT_INVALID', `${p.key}:release result`);
       }
-      if (immutable && ((candidate.id === FS01.id && receipt.releaseWorkflowAttempt !== String(run.run_attempt))
+      if (immutable && (([FS01.id, FS01_BUDGET.id].includes(candidate.id) && receipt.releaseWorkflowAttempt !== String(run.run_attempt))
         || receipt.webProductionSha !== null
         || (receipt.recoveredFoundationCommit !== undefined &&
           (!SHA40.test(receipt.recoveredFoundationCommit) || receipt.recoveredFoundationCommit === run.head_sha

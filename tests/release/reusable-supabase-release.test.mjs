@@ -7371,9 +7371,9 @@ test('unified auth requires same-run verified Test evidence, source pin and revi
   await assert.rejects(verifyRemotePostflight('FairSwapTest',id,'fixture',{},() => 'false'), /UNIFIED_AUTH_POSTFLIGHT_FAILED/);
 });
 
-test('FS-01 Production sequence preserves original FS-01 without circular dependency and binds corrective E2E evidence', async () => {
+test('FS-01 Production reuses authenticated Test deployment and requires successful staging CI without hosted functional evidence', async () => {
   const { FS01, FS01_BUDGET } = await import('../../scripts/release/fs01-delivery.mjs');
-  const { FS01_E2E_STEPS, verifyTabletsV2Web } = await import('../../scripts/release/tablets-v2-release.mjs');
+  const { verifyTabletsV2Web } = await import('../../scripts/release/tablets-v2-release.mjs');
   const workflowYaml = readFileSync(join(process.cwd(), '.github/workflows/reusable-supabase-release.yml'), 'utf8');
   for (const id of [FS01.id, FS01_BUDGET.id]) {
     assert.ok(workflowYaml.includes(`- ${id}`), `workflow candidate option missing: ${id}`);
@@ -7393,13 +7393,10 @@ test('FS-01 Production sequence preserves original FS-01 without circular depend
     inputs: {test_catalogue_run_id: '11', web_staging_sha: 'f'.repeat(40)},
   });
   assert.equal(origPlan.e2eRunId, undefined);
-  assert.throws(() => planDispatch({
-    candidateId: FS01_BUDGET.id, target: 'production', inputs: {test_catalogue_run_id: '11', web_staging_sha: 'f'.repeat(40)},
-  }), /FS01_TEST_E2E_RUN_ID_REQUIRED/);
   const candidate = verifyCandidateSha(FS01_BUDGET.id).candidate;
   const plan = planDispatch({
     candidateId: FS01_BUDGET.id, target: 'production',
-    inputs: {test_catalogue_run_id: '11', web_staging_sha: 'f'.repeat(40), test_e2e_run_id: '77'},
+    inputs: {test_catalogue_run_id: '11', web_staging_sha: 'f'.repeat(40)},
   });
   const context = {...ctx, GITHUB_REPOSITORY: GH, GITHUB_TOKEN: 'synthetic', WEB_EVIDENCE_TOKEN: 'synthetic'};
   const run = {...goodRun, id: 11, workflow_id: 404601811, run_attempt: 2, event: 'workflow_run',
@@ -7434,54 +7431,65 @@ test('FS-01 Production sequence preserves original FS-01 without circular depend
   await assert.rejects(verifyRemotePostflight('FairSwapTest', FS01.id, 'fixture', {}, () => 'unsafe'), /FS01_POSTFLIGHT_FAILED/);
   await assert.rejects(verifyRemotePostflight('FairSwapTest', FS01_BUDGET.id, 'fixture', {}, () => 'unsafe'), /FS01_POSTFLIGHT_FAILED/);
 
+  assert.equal(plan.e2eRunId, undefined);
+  const oldSha = 'b'.repeat(40);
+  // A prior successful dispatch can be reused after a documentation or release-runner change,
+  // but never across unrelated commits, changed migration bytes, or invalid receipts.
+  for (const meta of [FS01, FS01_BUDGET]) {
+    const cand = verifyCandidateSha(meta.id).candidate;
+    const priorPlan = planDispatch({
+      candidateId: meta.id, target: 'production',
+      inputs: {test_catalogue_run_id: '11', web_staging_sha: 'f'.repeat(40)},
+    });
+    const sql = readFileSync(verifyCandidateSha(meta.id).fullPath);
+    const dispatchRun = {...run, event:'workflow_dispatch', head_sha:oldSha};
+    const dispatchFetcher = (over = {}) => {
+      const zip = receiptZip(meta.id, 'test', '11', {
+        reviewedCommit: oldSha, releaseWorkflowAttempt: '2', ledgerStatementsSha256: meta.statementsSha256,
+        postflightScope: meta.id, timestamp: receipt.timestamp, ...over.receipt,
+      });
+      const url = `https://api.github.com/repos/${GH}/actions/artifacts/9/zip`;
+      const artifact = {id:9, name:`reusable-test-${meta.id}-11-2`, expired:false,
+        workflow_run:{id:11,head_sha:oldSha}, archive_download_url:url,
+        digest:`sha256:${createHash('sha256').update(zip).digest('hex')}`};
+      return async raw => {
+        if (raw === url) return {ok:true,status:200,arrayBuffer:async()=>zip.buffer.slice(zip.byteOffset,zip.byteOffset+zip.length)};
+        let data;
+        if (raw.includes('/compare/')) data={status:'ahead',base_commit:{sha:oldSha},merge_base_commit:{sha:oldSha},behind_by:0,...over.comparison};
+        else if (raw.includes('/contents/')) data={type:'file',path:cand.path,encoding:'base64',size:sql.length,content:sql.toString('base64'),...over.source};
+        else if (raw.includes('/artifacts?')) data={artifacts:[{...artifact,...over.artifact}]};
+        else if (raw.endsWith('/actions/runs/11')) data={...dispatchRun,...over.run};
+        else throw Error('Unexpected Test deployment lookup: '+raw);
+        return {ok:true,status:200,json:async()=>data};
+      };
+    };
+    const reused = await requireStageEvidence(priorPlan.priorRuns, context, dispatchFetcher());
+    assert.equal(reused.test_catalogue_run_id.ledgerStatementsSha256, meta.statementsSha256);
+    for (const [invalid, error] of [
+      [{comparison:{status:'diverged'}}, /EVIDENCE_ANCESTRY_NOT_VERIFIED/],
+      [{source:{content:Buffer.from('changed SQL').toString('base64'),size:11}}, /EVIDENCE_SOURCE_MISMATCH/],
+      [{run:{conclusion:'failure'}}, /EVIDENCE_RUN_NOT_VERIFIED/],
+      [{artifact:{digest:'sha256:'+'0'.repeat(64)}}, /RECEIPT_CONTENT_INVALID/],
+      [{receipt:{postflightScope:'other'}}, /RECEIPT_CONTENT_INVALID/],
+      [{receipt:{releaseWorkflowAttempt:'1'}}, /RECEIPT_CONTENT_INVALID/],
+      [{receipt:{ledgerStatementsSha256:'0'.repeat(64)}}, /RECEIPT_CONTENT_INVALID/],
+    ]) await assert.rejects(requireStageEvidence(priorPlan.priorRuns, context, dispatchFetcher(invalid)), error);
+  }
   const nowIso = new Date().toISOString();
   const webSha = 'f'.repeat(40);
   const webRepo = ACCESSORIES_WEB.repository;
-  const e2eReceipt = {
-    schema: 'fs01-hosted-e2e/1', result: 'PASS', slug: 'fs01', projectRef: REFS.FairSwapTest,
-    testActivationRunId: '11', runId: '77', runAttempt: 1, runnerSha: webSha, deployedWebSha: webSha,
-    deploymentId: 100, baseUrl: 'https://fairswap-staging.vercel.app',
-    steps: Object.fromEntries(FS01_E2E_STEPS.map(s => [s, true])),
-    cleanup: {verified: true, requested: 10, retired: 5, alreadyInactive: 5},
-    generatedAt: nowIso,
+  const webFetcher = (over = {}) => async url => {
+    let data;
+    if (url.includes('/deployments?')) data=[{id:100,sha:webSha,environment:'Preview',created_at:nowIso,...over.deployment}];
+    else if (url.includes('/statuses?')) data=[{state:'success',...over.status}];
+    else if (url.includes('/actions/runs?')) data={workflow_runs:[{id:110,head_sha:webSha,head_branch:'staging',head_repository:{full_name:webRepo},path:'.github/workflows/ci.yml',event:'push',status:'completed',conclusion:'success',...over.ci}]};
+    else throw Error('Unexpected hosted functional evidence lookup: '+url);
+    return {ok:true,status:200,json:async()=>data};
   };
-  const fs01WebFetcher = (over = {}) => {
-    const body = JSON.stringify({...e2eReceipt, ...over.e2eReceipt});
-    const zip = makeZip({
-      'v3-hosted-e2e.json': body,
-      SHA256SUMS_v3: `${createHash('sha256').update(body).digest('hex')}  v3-hosted-e2e.json\n`,
-    });
-    const e2eArtUrl = `https://api.github.com/repos/${webRepo}/actions/artifacts/55/zip`;
-    return async url => {
-      if (url === e2eArtUrl) return {ok: true, status: 200, arrayBuffer: async () => zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.length)};
-      let data;
-      if (url.includes('/deployments?')) data = [{id: 100, sha: webSha, environment: 'Preview', created_at: nowIso}];
-      else if (url.includes('/statuses?')) data = [{state: 'success'}];
-      else if (url.includes('/actions/runs?')) data = {workflow_runs: [{id: 110, head_sha: webSha, head_branch: 'staging', head_repository: {full_name: webRepo}, path: '.github/workflows/ci.yml', event: 'push', status: 'completed', conclusion: 'success'}]};
-      else if (url.endsWith('/actions/runs/77')) data = {id: 77, workflow_id: 7, path: '.github/workflows/wearables-e2e-test.yml', head_sha: webSha, head_branch: 'staging', head_repository: {full_name: webRepo}, event: 'workflow_dispatch', status: 'completed', conclusion: 'success', actor: {login: 'vivek2310sharma'}, triggering_actor: {login: 'vivek2310sharma'}, run_attempt: 1, created_at: new Date(Date.now() - 60000).toISOString(), updated_at: new Date(Date.now() + 60000).toISOString(), ...over.e2eRun};
-      else if (url.endsWith('/actions/workflows/wearables-e2e-test.yml')) data = {id: 7, path: '.github/workflows/wearables-e2e-test.yml'};
-      else if (url.includes('/actions/runs/77/artifacts?')) data = {artifacts: [{id: 55, name: 'v3-hosted-e2e-fs01-77-1', expired: false, workflow_run: {id: 77, head_sha: webSha}, archive_download_url: e2eArtUrl, digest: `sha256:${createHash('sha256').update(zip).digest('hex')}`}]};
-      else throw Error(`Unexpected FS-01 Web evidence query: ${url}`);
-      return {ok: true, status: 200, json: async () => data};
-    };
-  };
-  assert.deepEqual(
-    await verifyTabletsV2Web(plan, context, fs01WebFetcher(), receipt),
-    {stagingDeploymentId: 100, stagingCiRunId: 110, e2eRunId: '77', e2eArtifactId: 55},
-  );
-  for (const bad of [
-    {e2eReceipt: {slug: 'v2-books'}},
-    {e2eReceipt: {testActivationRunId: '999'}},
-    {e2eReceipt: {cleanup: {verified: false, requested: 10, retired: 5, alreadyInactive: 5}}},
-    {e2eReceipt: {cleanup: {verified: true, requested: 0, retired: 0, alreadyInactive: 0}}},
-    {e2eReceipt: {cleanup: {verified: true, requested: 10, retired: 4, alreadyInactive: 5}}},
-    {e2eReceipt: {generatedAt: new Date(Date.now() - 120000).toISOString()}},
-    {e2eReceipt: {steps: Object.fromEntries(FS01_E2E_STEPS.slice(0, 3).map(s => [s, true]))}},
-    {e2eRun: {conclusion: 'failure'}},
-  ]) {
-    await assert.rejects(
-      verifyTabletsV2Web(plan, context, fs01WebFetcher(bad), receipt),
-      /FS01_HOSTED_E2E_/,
-    );
+  for (const p of [origPlan, plan]) {
+    assert.deepEqual(await verifyTabletsV2Web(p,context,webFetcher(),receipt),{stagingDeploymentId:100,stagingCiRunId:110});
+    await assert.rejects(verifyTabletsV2Web(p,context,webFetcher({status:{state:'failure'}}),receipt),/WEB_STAGING_DEPLOYMENT_NOT_READY/);
+    await assert.rejects(verifyTabletsV2Web(p,context,webFetcher({deployment:{created_at:'2000-01-01T00:00:00Z'}}),receipt),/STAGING_MUST_FOLLOW_TEST/);
+    await assert.rejects(verifyTabletsV2Web(p,context,webFetcher({ci:{conclusion:'failure'}}),receipt),/STAGING_CI_REQUIRED/);
   }
 });

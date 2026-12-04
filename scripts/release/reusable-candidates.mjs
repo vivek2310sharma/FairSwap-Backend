@@ -846,12 +846,9 @@ export function planDispatch({candidateId, target = 'test', inputs = {}, context
     const priorRuns = target === 'production'
       ? [{key: 'test_catalogue_run_id', runId: inputs.test_catalogue_run_id, candidateId, environment: 'test'}] : [];
     const coordinated = (candidateId === FS01.id || candidateId === FS01_BUDGET.id) && target === 'production';
-    const budgetE2e = candidateId === FS01_BUDGET.id && target === 'production';
     need(!coordinated || /^[a-f0-9]{40}$/.test(inputs.web_staging_sha ?? ''), 'FS01_WEB_STAGING_SHA_REQUIRED');
-    need(!budgetE2e || RUN_ID.test(inputs.test_e2e_run_id ?? ''), 'FS01_TEST_E2E_RUN_ID_REQUIRED');
     return {candidate, target, priorRuns,
-      webStagingSha: coordinated ? inputs.web_staging_sha : null, webProductionSha: null,
-      ...(budgetE2e ? {e2eRunId: inputs.test_e2e_run_id} : {})};
+      webStagingSha: coordinated ? inputs.web_staging_sha : null, webProductionSha: null};
   }
   if (candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch) {
     need(target !== 'adopt', candidate.canonicalFamilyChooser ? 'FAMILY_CHOOSER_INVALID_TARGET' : 'REMAINING_CATEGORIES_INVALID_TARGET');
