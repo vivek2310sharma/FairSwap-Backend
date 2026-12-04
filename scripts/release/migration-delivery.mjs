@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { deploymentReady } from './accessories-v1-release.mjs';
 import { PROJECT_REFS } from './reusable-candidates.mjs';
+import { FS01, FS01_POSTFLIGHT } from './fs01-delivery.mjs';
 import { parsePendingDryRun } from './reusable-supabase-release.mjs';
 
 const oid = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
@@ -31,7 +32,8 @@ export function nextDeliveryStep(approval, receipts) {
   requireProof(typeof runId === 'string' && /^[1-9][0-9]*$/.test(runId) &&
     ['staging-only', 'production'].includes(scope) &&
     (web || backend) && (!web || (oid(web.staging) && (scope === 'staging-only' || oid(web.production)))) &&
-    (!backend || oid(backend)) && (!migration || (backend && digest(migration))),
+    (!backend || oid(backend)) && (!migration || (backend && digest(migration))) &&
+    (approval.postflightScope === undefined || (migration === FS01.sha256 && approval.postflightScope === FS01.id)),
   'DELIVERY_APPROVAL_INVALID');
 
   const stages = [];
@@ -46,6 +48,7 @@ export function nextDeliveryStep(approval, receipts) {
     if (environment === 'FairSwapProd' && scope === 'staging-only') break;
     if (migration) stages.push({
       name: 'migration', environment, commit: backend, migration, project: PROJECT_REFS[environment],
+      ...(migration === FS01.sha256 ? { postflightScope: FS01.id } : {}),
     });
     if (web) stages.push({ name: 'web-deploy', environment, commit });
     stages.push({ name: 'verify', environment, commit: commit ?? backend });
@@ -58,6 +61,12 @@ export function nextDeliveryStep(approval, receipts) {
     requireProof(receipt?.runId === runId && receipt.status === 'success' &&
       Object.entries(expected).every(([key, value]) => receipt[key] === value),
     'DELIVERY_RECEIPT_MISMATCH');
+    if (expected.postflightScope === FS01.id) {
+      requireProof(receipt.postflightVerified === true && receipt.statementsSha256 === FS01.statementsSha256 &&
+        (expected.environment !== 'FairSwapProd' || receipt.statementsSha256 ===
+          receipts.find(previous => previous.name === 'migration' && previous.environment === 'FairSwapTest')?.statementsSha256),
+      'DELIVERY_MIGRATION_POSTFLIGHT_MISMATCH');
+    }
     if (expected.name === 'web-deploy') {
       requireProof(typeof receipt.deploymentId === 'string' && receipt.deploymentId !== '' &&
         !deployments.has(receipt.deploymentId), 'DELIVERY_DEPLOYMENT_REUSED');
@@ -83,17 +92,50 @@ export function deriveForwardMigration({ base, commit, readGit }) {
   requireProof(oid(base) && oid(commit) && base !== commit, 'MIGRATION_GIT_BOUNDARY_INVALID');
   readGit(['merge-base', '--is-ancestor', base, commit]);
   const changes = readGit(['diff', '--no-renames', '--name-status', '-z', base, commit, '--',
-    'supabase', 'releases', 'docs/extraction', '.github', 'scripts/release']).toString('utf8');
-  if (changes === '') return null;
-  const [status, candidatePath, end, ...extra] = changes.split('\0');
-  const match = /^supabase\/forward-migrations\/[a-z0-9-]+\/(\d{14}_[A-Za-z0-9_-]+\.sql)$/.exec(candidatePath);
-  requireProof(status === 'A' && match && end === '' && extra.length === 0, 'MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH');
-  const tree = readGit(['ls-tree', '-z', commit, '--', candidatePath]).toString('utf8');
-  requireProof(/^100644 blob [a-f0-9]{40}\t/.test(tree) && tree.split('\t')[1] === candidatePath + '\0',
-    'MIGRATION_TREE_ENTRY_INVALID');
-  const bytes = readGit(['show', `${commit}:${candidatePath}`]);
+    'supabase', 'releases', 'docs/extraction', '.github', 'scripts/release', FS01.companion]);
+  if (changes.length === 0) return null;
+  const { path, ...candidate } = selectForwardSource({ base, commit, changes, readGit });
+  return candidate.postflightScope ? { path, ...candidate } : candidate;
+}
+
+export function selectForwardSource({ base, commit, changes, readGit, intent }) {
+  const fields = changes.toString('utf8').split('\0');
+  requireProof(fields.pop() === '' && fields.length % 2 === 0, 'MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH');
+  const files = new Map();
+  for (let i = 0; i < fields.length; i += 2) {
+    requireProof(!files.has(fields[i + 1]), 'MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH');
+    files.set(fields[i + 1], fields[i]);
+  }
+  const sources = [...files.keys()].filter(path => path === FS01.path ||
+    /^supabase\/forward-migrations\/[a-z0-9-]+\/\d{14}_[A-Za-z0-9_-]+\.sql$/.test(path));
+  // The protected tooling can land together with FS-01. A later owner-reviewed
+  // Test-only intent may authorize that exact, already-reviewed source tree.
+  const routineIntent = 'releases/routine-test.json';
+  let existingFs01 = false;
+  if (sources.length === 0 && files.size === 1 && files.has(routineIntent)) {
+    const approval = JSON.parse(readGit(['show', `${commit}:${routineIntent}`]).toString('utf8'));
+    existingFs01 = oid(base) && approval.sourceCommit === base && approval.scope === 'staging-only' &&
+      approval.migration === FS01.path && approval.newRelation === FS01.relation;
+  }
+  const path = existingFs01 ? FS01.path : sources[0];
+  const isFs01 = path === FS01.path;
+  const allowed = new Set([path, ...(intent ? [intent] : []),
+    ...(isFs01 ? [FS01_POSTFLIGHT, FS01.companion, 'releases/routine-test.json'] : [])]);
+  requireProof((existingFs01 || (sources.length === 1 && files.get(path) === 'A')) &&
+    [...files].every(([file, status]) => allowed.has(file) && ['A', 'M'].includes(status)),
+  'MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH');
+  for (const file of new Set([...files.keys(), ...(isFs01 ? [FS01.path, FS01_POSTFLIGHT, FS01.companion] : [])])) {
+    const tree = readGit(['ls-tree', '-z', commit, '--', file]).toString('utf8');
+    requireProof(/^100644 blob [a-f0-9]{40}\t/.test(tree) && tree.split('\t')[1] === file + '\0',
+      'MIGRATION_TREE_ENTRY_INVALID');
+  }
+  const bytes = readGit(['show', `${commit}:${path}`]);
+  if (existingFs01) requireProof(readGit(['show', `${base}:${path}`]).equals(bytes), 'MIGRATION_BYTES_MISMATCH');
   requireProof(Buffer.isBuffer(bytes) && bytes.length > 0, 'MIGRATION_BYTES_MISSING');
-  return { filename: match[1], bytes, sha256: sha256(bytes) };
+  const digest = sha256(bytes);
+  requireProof(!isFs01 || digest === FS01.sha256, 'MIGRATION_BYTES_MISMATCH');
+  return { path, filename: path.split('/').at(-1), bytes, sha256: digest,
+    ...(isFs01 ? { postflightScope: FS01.id } : {}) };
 }
 
 // The caller reads the reviewed bytes from immutable Git and supplies the
@@ -294,7 +336,8 @@ export function prepareForwardDelivery({ source, environment, project, baseline,
     ...candidate, approvedSha: candidate.sha256, environment, project, baseline,
     ledger, schemaState, statementsSha256, dryRun,
   });
-  return { filename: candidate.filename, sha256: candidate.sha256, decision };
+  return { filename: candidate.filename, sha256: candidate.sha256, decision,
+    ...(candidate.postflightScope ? { postflightScope: candidate.postflightScope } : {}) };
 }
 
 // Fetch metadata through the run-scoped API and verify the downloaded archive

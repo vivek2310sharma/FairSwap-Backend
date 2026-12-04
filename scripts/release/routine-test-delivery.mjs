@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PROJECT_REFS } from './reusable-candidates.mjs';
 import { validateRootCertificate } from './fsw-sec-003-prelaunch.mjs';
-import { exactLedger, executePreparedMigration, retrieveCiRun } from './migration-delivery.mjs';
+import { FS01, fs01ProbeSql, setupFs01Rehearsal } from './fs01-delivery.mjs';
+import { exactLedger, executePreparedMigration, retrieveCiRun, selectForwardSource } from './migration-delivery.mjs';
 
 const intent = 'releases/routine-test.json';
 const sha = value => /^[a-f0-9]{40}$/.test(value ?? '');
@@ -20,24 +21,19 @@ export function selectRoutineTest({ commit, readGit }) {
   requireProof(sha(commit), 'ROUTINE_BAD_COMMIT');
   const base = readGit(['rev-parse', commit + '^1']).toString().trim();
   requireProof(sha(base), 'ROUTINE_BAD_BASE');
-  const changed = readGit(['diff', '--name-status', '--no-renames', '-z', base, commit]).toString().split('\0');
-  if (!changed.includes(intent)) return null;
-  requireProof(changed.length === 5 && changed[4] === '', 'ROUTINE_UNSUPPORTED_DIFF');
-  const files = new Map([[changed[1], changed[0]], [changed[3], changed[2]]]);
-  const migration = [...files.keys()].find(path => /^supabase\/forward-migrations\/[a-z0-9-]+\/\d{14}_[\w-]+\.sql$/.test(path));
-  requireProof(files.get(migration) === 'A' && ['A', 'M'].includes(files.get(intent)), 'ROUTINE_UNSUPPORTED_DIFF');
-  for (const path of [intent, migration]) {
-    const entry = readGit(['ls-tree', '-z', commit, '--', path]).toString();
-    requireProof(/^100644 blob [a-f0-9]{40}\t/.test(entry) && entry.split('\t')[1] === path + '\0', 'ROUTINE_BAD_SOURCE');
-  }
+  const changes = readGit(['diff', '--name-status', '--no-renames', '-z', base, commit]);
+  if (!changes.toString().split('\0').includes(intent)) return null;
+  const { path: migration, filename, bytes, sha256: approvedSha, postflightScope } =
+    selectForwardSource({ base, commit, changes, readGit, intent });
   const authorization = JSON.parse(readGit(['show', commit + ':' + intent]).toString());
   requireProof(authorization.scope === 'staging-only' && (authorization.migration === undefined || authorization.migration === migration) &&
     (Array.isArray(authorization.testLedger) || digest(authorization.baselineSha256)) &&
     (authorization.statementsSha256 === undefined || digest(authorization.statementsSha256)) &&
     /^(?:public|app_security)\.[a-z_][a-z0-9_]{0,62}$/.test(authorization.newRelation ?? ''),
   'ROUTINE_BAD_AUTHORIZATION');
-  const bytes = readGit(['show', commit + ':' + migration]);
-  return { ...authorization, filename: migration.split('/').at(-1), bytes, approvedSha: hash(bytes) };
+  requireProof(!postflightScope || (authorization.migration === FS01.path && authorization.newRelation === FS01.relation),
+    'ROUTINE_BAD_AUTHORIZATION');
+  return { ...authorization, filename, bytes, approvedSha, postflightScope };
 }
 
 export async function executeRoutineTest(plan, adapter) {
@@ -48,6 +44,9 @@ export async function executeRoutineTest(plan, adapter) {
     const version = plan.filename.slice(0, 14);
     const baseline = ledger.filter(row => row.version !== version);
     const approvedBaseline = plan.testLedger ?? baseline;
+    requireProof(plan.postflightScope !== FS01.id || baseline.some(row =>
+      row.version === FS01.prerequisite && row.name === 'specialist_photo_first' &&
+      row.statementsSha256 === FS01.prerequisiteStatementsSha256), 'ROUTINE_FS01_PREREQUISITE_MISSING');
     requireProof(Array.isArray(approvedBaseline) && exactLedger(approvedBaseline, baseline) &&
       (plan.testLedger !== undefined || hash(JSON.stringify(baseline)) === plan.baselineSha256),
     'ROUTINE_BASELINE_MISMATCH');
@@ -60,12 +59,12 @@ export async function executeRoutineTest(plan, adapter) {
       observe: async () => {
         const observed = await adapter.readLedger();
         const installed = observed.some(row => row.version === version);
-        const passed = await adapter.probe(plan.newRelation) === installed;
+        const passed = await adapter.probe(plan.newRelation, plan.postflightScope) === installed;
         return { project, ledger: observed, schemaState: passed ? (installed ? 'installed' : 'baseline') : 'unknown',
           dryRun: !installed && passed ? await adapter.dryRun(plan) : undefined };
       },
       push: adapter.push,
-      postflight: () => adapter.probe(plan.newRelation),
+      postflight: () => adapter.probe(plan.newRelation, plan.postflightScope),
     });
   });
 }
@@ -85,7 +84,8 @@ export function routineProbeSql(relation) {
     FROM pg_catalog.pg_class c WHERE c.oid = to_regclass('${relation}')), 'absent');`;
 }
 
-export function routineDefaultAclSql(relation) {
+export function routineDefaultAclSql(relation, kind = 'r') {
+  requireProof(['r', 'f'].includes(kind), 'ROUTINE_UNSUPPORTED_ACL_KIND');
   routineProbeSql(relation); // Validate the schema before interpolating it.
   const schema = relation.split('.')[0];
   return `SELECT coalesce(jsonb_agg(jsonb_build_object(
@@ -94,29 +94,31 @@ export function routineDefaultAclSql(relation) {
     ) ORDER BY defaults.scope, acl.grantee, acl.privilege_type, acl.grantor), '[]'::jsonb)
     FROM (SELECT 'global' AS scope, coalesce(
       (SELECT d.defaclacl FROM pg_catalog.pg_default_acl d
-       WHERE d.defaclrole = 'postgres'::regrole AND d.defaclnamespace = 0 AND d.defaclobjtype = 'r'),
-      acldefault('r', 'postgres'::regrole)) AS acl
+       WHERE d.defaclrole = 'postgres'::regrole AND d.defaclnamespace = 0 AND d.defaclobjtype = '${kind}'),
+      acldefault('${kind}', 'postgres'::regrole)) AS acl
       UNION ALL
       SELECT '${schema}', d.defaclacl FROM pg_catalog.pg_default_acl d
       WHERE d.defaclrole = 'postgres'::regrole AND d.defaclnamespace = '${schema}'::regnamespace
-        AND d.defaclobjtype = 'r') defaults
+        AND d.defaclobjtype = '${kind}') defaults
     CROSS JOIN LATERAL aclexplode(defaults.acl) acl;`;
 }
 
-export function routineDefaultGrantsSql(relation, defaults) {
+export function routineDefaultGrantsSql(relation, defaults, kind = 'r') {
+  requireProof(['r', 'f'].includes(kind), 'ROUTINE_UNSUPPORTED_ACL_KIND');
   routineProbeSql(relation);
   const schema = relation.split('.')[0];
-  const privileges = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'];
+  const object = kind === 'f' ? 'FUNCTIONS' : 'TABLES';
+  const privileges = kind === 'f' ? ['EXECUTE'] : ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'];
   const roles = ['postgres', 'PUBLIC', 'anon', 'authenticated', 'service_role'];
   requireProof(Array.isArray(defaults) && defaults.every(row =>
     row && ['global', schema].includes(row.scope) && roles.includes(row.role) &&
     row.grantor === 'postgres' && privileges.includes(row.privilege) &&
     typeof row.grantable === 'boolean' && !(row.role === 'PUBLIC' && row.grantable)),
   'ROUTINE_UNSUPPORTED_DEFAULT_PRIVILEGES');
-  return ['ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE ALL ON TABLES FROM postgres;',
+  return [`ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE ALL ON ${object} FROM postgres${kind === 'f' ? ', PUBLIC' : ''};`,
     ...defaults.map(({ scope, role, privilege, grantable }) =>
       `ALTER DEFAULT PRIVILEGES FOR ROLE postgres${scope === 'global' ? '' : ` IN SCHEMA ${schema}`}` +
-      ` GRANT ${privilege} ON TABLES TO ${role}${grantable ? ' WITH GRANT OPTION' : ''};`),
+      ` GRANT ${privilege} ON ${object} TO ${role}${grantable ? ' WITH GRANT OPTION' : ''};`),
   ].join('\n');
 }
 
@@ -126,7 +128,7 @@ export function verifyRoutineRehearsal(plan, rows, relationStatus) {
   return rows[0].statementsSha256;
 }
 
-async function rehearse(plan, env, defaults) {
+export async function rehearse(plan, env, defaults, functionDefaults) {
   const temp = mkdtempSync('/tmp/fairswap-pg-');
   const data = join(temp, 'db');
   const pg = env.ROUTINE_PG_BIN;
@@ -154,14 +156,19 @@ async function rehearse(plan, env, defaults) {
     started = true;
     const url = `postgresql://postgres@127.0.0.1:${port}/postgres?sslmode=disable`;
     const query = sql => postgres('psql', ['-XAtq', '-v', 'ON_ERROR_STOP=1', url], sql);
-    query('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role; CREATE SCHEMA app_security;');
-    query(routineDefaultGrantsSql(plan.newRelation, defaults));
+    const specialized = plan.postflightScope === FS01.id;
+    if (specialized) await setupFs01Rehearsal(query);
+    else query('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role; CREATE SCHEMA app_security;');
+    if (defaults !== undefined) query(routineDefaultGrantsSql(plan.newRelation, defaults));
+    if (functionDefaults !== undefined) query(routineDefaultGrantsSql(plan.newRelation, functionDefaults, 'f'));
+    const probeSql = specialized ? fs01ProbeSql() : routineProbeSql(plan.newRelation);
+    requireProof(query(probeSql) === 'absent', 'ROUTINE_REHEARSAL_BASELINE_MISMATCH');
     run(cli, ['init', '--workdir', temp]);
     const migrations = join(temp, 'supabase/migrations');
     mkdirSync(migrations, { recursive: true });
     writeFileSync(join(migrations, plan.filename), plan.bytes, { flag: 'wx' });
     run(cli, ['migration', 'up', '--db-url', url, '--workdir', temp]);
-    return verifyRoutineRehearsal(plan, JSON.parse(query(ledgerSql)), query(routineProbeSql(plan.newRelation)));
+    return verifyRoutineRehearsal(plan, JSON.parse(query(ledgerSql)), query(probeSql));
   } finally {
     try { if (started) postgres('pg_ctl', ['-D', data, '-m', 'immediate', '-w', 'stop']); }
     finally { rmSync(temp, { recursive: true, force: true }); }
@@ -223,7 +230,11 @@ async function main(env) {
       psql('SELECT current_database() || chr(124) || current_user;') === 'postgres|postgres', 'ROUTINE_TARGET_INVALID');
     const defaultAclSql = routineDefaultAclSql(plan.newRelation);
     const defaults = psql(defaultAclSql);
-    const statementsSha256 = await rehearse(plan, env, JSON.parse(defaults));
+    const functionAclSql = plan.postflightScope === FS01.id ? routineDefaultAclSql(plan.newRelation, 'f') : null;
+    const functionDefaults = functionAclSql ? psql(functionAclSql) : null;
+    const statementsSha256 = await rehearse(plan, env, JSON.parse(defaults),
+      functionDefaults === null ? undefined : JSON.parse(functionDefaults));
+    requireProof(!plan.postflightScope || statementsSha256 === FS01.statementsSha256, 'ROUTINE_FS01_STATEMENTS_MISMATCH');
     requireProof(plan.statementsSha256 === undefined || plan.statementsSha256 === statementsSha256,
       'ROUTINE_REHEARSAL_STATEMENTS_MISMATCH');
     const args = ['--db-url', url, '--workdir', temp];
@@ -234,8 +245,8 @@ async function main(env) {
       withWriter: (_project, task) => task(),
       readLedger: () => JSON.parse(psql(ledgerSql))
         .map(row => ({ version: row.version, name: row.name, statementsSha256: row.statementsSha256 })),
-      probe: relation => {
-        const answer = psql(routineProbeSql(relation));
+      probe: (relation, scope) => {
+        const answer = psql(scope === FS01.id ? fs01ProbeSql() : routineProbeSql(relation));
         requireProof(['secure', 'absent'].includes(answer), 'ROUTINE_RELATION_SECURITY_MISMATCH');
         return answer === 'secure';
       },
@@ -250,7 +261,8 @@ async function main(env) {
       },
       push: async () => {
         await requireCurrentMain();
-        requireProof(psql(defaultAclSql) === defaults, 'ROUTINE_DEFAULT_PRIVILEGES_CHANGED');
+        requireProof(psql(defaultAclSql) === defaults && (!functionAclSql || psql(functionAclSql) === functionDefaults),
+          'ROUTINE_DEFAULT_PRIVILEGES_CHANGED');
         run('supabase', ['db', 'push', ...args]);
         return 0;
       },
@@ -258,6 +270,11 @@ async function main(env) {
     writeFileSync('routine-test-receipt.json', JSON.stringify({
       environment: 'FairSwapTest', project: target, commit: env.GITHUB_SHA, cliDecision: result,
       candidateSha256: plan.approvedSha, statementsSha256, ciRun: event.id, ciAttempt: event.run_attempt,
+      ...(plan.postflightScope ? {
+        postflightScope: plan.postflightScope, postflightVerified: true,
+        migrationFile: plan.filename, releaseRun: env.GITHUB_RUN_ID, releaseAttempt: env.GITHUB_RUN_ATTEMPT,
+        timestamp: new Date().toISOString(),
+      } : {}),
     }));
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }

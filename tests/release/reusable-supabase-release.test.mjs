@@ -832,7 +832,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -1501,7 +1501,7 @@ test('workflow verifies the deployed Web release before any database step and us
   const v3Web = "startsWith(inputs.candidate, 'v3-books-') || startsWith(inputs.candidate, 'v3-tables-chairs-') || startsWith(inputs.candidate, 'v3-goods-batch-')";
   for (const m of yaml.matchAll(/- name: Execute [^\n]*\n[\s\S]*?(?=\n      - |\n  \w|$)/g)) {
     if (!m[0].includes('WEB_EVIDENCE_TOKEN')) continue;
-    const candidates = m[0].includes('Execute Test') ? v3Web : "inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || " + v3Web;
+    const candidates = m[0].includes('Execute Test') ? v3Web : "inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || " + v3Web;
     assert(m[0].includes("WEB_EVIDENCE_TOKEN: ${{ (" + candidates + ") && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}"));
   }
 });
@@ -5873,7 +5873,7 @@ test('completed standalone releases are absent from the menu; recovery and activ
   }
   assert(!options.includes("backend-trigger-acl-v1"));
   assert.equal(getCandidate("backend-trigger-acl-v1").id, "backend-trigger-acl-v1");
-  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1","idv-revocation-read-cleanup-v1","specialist-photo-first","unified-auth-v1"]);
+  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1","idv-revocation-read-cleanup-v1","specialist-photo-first","automatic-upload-session-rotation","unified-auth-v1"]);
   assert(menu.includes("default: 'v3-goods-batch-activate'"));
   assert.equal(new Set(options).size, options.length);
 });
@@ -7369,4 +7369,49 @@ test('unified auth requires same-run verified Test evidence, source pin and revi
   assert.equal(result.status, 'verified');
   assert.equal((await verifyRemotePostflight('FairSwapProd',id,'fixture',{},() => 'true')).status,'verified');
   await assert.rejects(verifyRemotePostflight('FairSwapTest',id,'fixture',{},() => 'false'), /UNIFIED_AUTH_POSTFLIGHT_FAILED/);
+});
+
+test('FS-01 Production requires same-commit Test and staging Web evidence', async () => {
+  const { FS01 } = await import('../../scripts/release/fs01-delivery.mjs');
+  const candidate = verifyCandidateSha(FS01.id).candidate;
+  assert.equal(candidate.autoPromote, false);
+  assert.throws(() => planDispatch({candidateId: FS01.id, target: 'production'}), /TEST_EVIDENCE_REQUIRED/);
+  assert.throws(() => planDispatch({
+    candidateId: FS01.id, target: 'production', inputs: {test_catalogue_run_id: '11'},
+  }), /FS01_WEB_STAGING_SHA_REQUIRED/);
+  const plan = planDispatch({
+    candidateId: FS01.id, target: 'production',
+    inputs: {test_catalogue_run_id: '11', web_staging_sha: 'f'.repeat(40)},
+  });
+  const context = {...ctx, GITHUB_REPOSITORY: GH, GITHUB_TOKEN: 'synthetic'};
+  const run = {...goodRun, id: 11, workflow_id: 404601811, run_attempt: 2, event: 'workflow_run',
+    head_sha: context.GITHUB_SHA, head_repository: {full_name: GH},
+    actor: {login: 'vivek2310sharma'}, triggering_actor: {login: 'vivek2310sharma'}};
+  const receipt = {
+    environment: 'FairSwapTest', project: REFS.FairSwapTest, commit: context.GITHUB_SHA,
+    releaseRun: '11', releaseAttempt: '2', ciRun: 12, ciAttempt: 1, timestamp: '2026-12-04T20:00:00Z',
+    migrationFile: candidate.filename, candidateSha256: FS01.sha256, statementsSha256: FS01.statementsSha256,
+    postflightVerified: true, postflightScope: FS01.id, cliDecision: 'apply-pending',
+  };
+  const fetcher = (payload = receipt, runRecord = run) => {
+    const zip = makeZip({'routine-test-receipt.json': JSON.stringify(payload)});
+    const url = `https://api.github.com/repos/${GH}/actions/artifacts/9/zip`;
+    const archive = {
+      archive_download_url: url, id: 9, expired: false, name: 'routine-test-11-2',
+      workflow_run: {id: 11, head_sha: context.GITHUB_SHA},
+      digest: `sha256:${createHash('sha256').update(zip).digest('hex')}`,
+    };
+    return async raw => ({
+      ok: true, status: 200,
+      json: async () => raw.includes('/artifacts?') ? {total_count: 1, artifacts: [archive]} : runRecord,
+      arrayBuffer: async () => zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.length),
+    });
+  };
+  const seen = await requireStageEvidence(plan.priorRuns, context, fetcher());
+  assert.equal(seen.test_catalogue_run_id.ledgerStatementsSha256, FS01.statementsSha256);
+  for (const invalid of [
+    {releaseAttempt: '1'}, {postflightVerified: false}, {project: REFS.FairSwapProd}, {statementsSha256: '0'.repeat(64)},
+  ]) await assert.rejects(requireStageEvidence(plan.priorRuns, context, fetcher({...receipt, ...invalid})), /RECEIPT_CONTENT_INVALID/);
+  await assert.rejects(requireStageEvidence(plan.priorRuns, context, fetcher(receipt, {...run, head_sha: 'b'.repeat(40)})), /EVIDENCE_RUN_NOT_VERIFIED/);
+  await assert.rejects(verifyRemotePostflight('FairSwapTest', FS01.id, 'fixture', {}, () => 'unsafe'), /FS01_POSTFLIGHT_FAILED/);
 });

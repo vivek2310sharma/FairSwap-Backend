@@ -88,6 +88,143 @@ export async function verifySpecialistPhotoFirst(db) {
   await assert.rejects(() => call(randomUUID(), 'create'), /UPLOAD_SESSION_LIMIT/);
   for (const slot of slots) await call(slot, 'retire');
 
+  await db.exec('reset role');
+  await db.exec(readFileSync('supabase/forward-migrations/automatic-upload-session-rotation/supabase/migrations/20261204180114_automatic_upload_session_rotation.sql', 'utf8'));
+  const rotationOwner = randomUUID();
+  await db.query('insert into auth.users values($1)', [rotationOwner]);
+  const goodsSlug = await scalar('select slug from app_security.ordinary_goods_contracts_v3 where enabled order by slug limit 1');
+  const goods = (id, operation) => scalar('select public.ordinary_goods_session_v3($1,$2,$3)', [goodsSlug, id, operation]);
+  await actor(rotationOwner);
+  const specialistIds = [];
+  const nonces = [];
+  for (let i = 0; i < 4; i++) {
+    nonces.push(randomUUID());
+    specialistIds.push((await call(nonces[i], 'create')).session.id);
+  }
+  const goodsId = (await goods(randomUUID(), 'create')).session.id;
+  const [uploading, finalizing, oldestEligible, last] = specialistIds;
+  const leasedPhoto = randomUUID();
+  await call(uploading, 'reserve', leasedPhoto);
+  const preparedPhoto = randomUUID();
+  await upload(await call(finalizing, 'reserve', preparedPhoto), preparedPhoto);
+  await actor(rotationOwner);
+  await call(finalizing, 'prepare', null, [preparedPhoto]);
+  const readyPhoto = randomUUID();
+  await upload(await call(oldestEligible, 'reserve', readyPhoto), readyPhoto);
+  await db.query(
+    "update public.posting_upload_sessions set created_at=now()-ordinality*interval '1 minute' from unnest($1::uuid[]) with ordinality as ordered(id, ordinality) where posting_upload_sessions.id=ordered.id",
+    [[last, goodsId, oldestEligible, finalizing, uploading]],
+  );
+  const originalCleanup = await scalar('select cleanup_after from public.posting_upload_sessions where id=$1', [oldestEligible]);
+  await actor(rotationOwner);
+  await db.exec('reset role');
+  await assert.rejects(() => scalar(
+    "select app_security.impl_posting_session_core_v1($1,'create_empty',null,(select category_id from app_security.ordinary_goods_contracts_v3 where slug=$2))",
+    [randomUUID(), goodsSlug],
+  ), /UPLOAD_SESSION_LIMIT/);
+  await actor(rotationOwner);
+  assert.equal((await call(oldestEligible, 'read')).media[0].state, 'ready');
+  assert.equal((await goods(goodsId, 'read')).session.state, 'open');
+  const sixthRequest = randomUUID();
+  const sixth = (await goods(sixthRequest, 'create')).session.id;
+  assert.equal((await goods(sixthRequest, 'create')).session.id, sixth);
+  await assert.rejects(() => call(oldestEligible, 'read'), /UPLOAD_SESSION_EXPIRED/);
+  assert.equal((await call(uploading, 'read')).media[0].state, 'uploading');
+  assert.equal((await call(finalizing, 'read')).session.state, 'finalizing');
+  const seventhRequest = randomUUID();
+  const seventh = (await call(seventhRequest, 'create')).session.id;
+  assert.equal((await call(seventhRequest, 'create')).session.id, seventh);
+  await assert.rejects(() => goods(goodsId, 'read'), /UPLOAD_SESSION_EXPIRED/);
+  await actor(other);
+  await assert.rejects(() => call(oldestEligible, 'read'), /UPLOAD_SESSION_UNAVAILABLE/);
+  await db.exec('reset role');
+  assert.equal(await scalar("select count(*)::int from public.posting_upload_sessions where owner_id=$1 and state in ('open','finalizing')", [rotationOwner]), 5);
+  assert.deepEqual(await scalar('select cleanup_after from public.posting_upload_sessions where id=$1', [oldestEligible]), originalCleanup);
+  await db.exec('set role service_role');
+  assert.equal((await scalar("select public.posting_v2_cleanup('claim')")).some(entry => entry.id === oldestEligible), false);
+  await db.exec('reset role');
+  await db.query("update public.posting_upload_sessions set cleanup_after=now()-interval '1 second' where id=any($1::uuid[])", [[oldestEligible, goodsId]]);
+  await db.exec('set role service_role');
+  const rotated = (await scalar("select public.posting_v2_cleanup('claim')")).find(entry => entry.id === oldestEligible);
+  assert.equal(rotated.submitted, false);
+  assert.deepEqual(rotated.media.map(media => media.id), [readyPhoto]);
+  await scalar("select public.posting_v2_cleanup('ack',$1)", [oldestEligible]);
+  await scalar("select public.posting_v2_cleanup('ack',$1)", [goodsId]);
+  await actor(rotationOwner);
+  await assert.rejects(() => call(nonces[2], 'create'), /UPLOAD_SESSION_EXPIRED/);
+  await assert.rejects(() => goods(goodsId, 'create'), /UPLOAD_SESSION_EXPIRED/);
+  await assert.rejects(() => goods(goodsId, 'read'), /UPLOAD_SESSION_EXPIRED/);
+  await db.exec('reset role');
+  const cappedOwner = randomUUID();
+  await db.query('insert into auth.users values($1)', [cappedOwner]);
+  await actor(cappedOwner);
+  const lastLive = (await goods(randomUUID(), 'create')).session.id;
+  await db.exec('reset role');
+  await db.query(
+    'insert into app_security.retired_posting_session_ids(id,owner_id,tablet,protected) select gen_random_uuid(),$1,false,false from generate_series(1,9999)',
+    [cappedOwner],
+  );
+  await actor(cappedOwner);
+  assert.equal((await goods(lastLive, 'create')).session.id, lastLive);
+  await assert.rejects(() => goods(randomUUID(), 'create'), /UPLOAD_SESSION_HISTORY_LIMIT/);
+  await assert.rejects(() => scalar('select count(*) from app_security.retired_posting_session_ids'), /permission denied/);
+  await db.exec('reset role');
+  await db.query('delete from auth.users where id=$1', [cappedOwner]);
+  assert.equal(await scalar('select count(*)::int from app_security.retired_posting_session_ids where owner_id=$1', [cappedOwner]), 0);
+  await db.query("update public.posting_upload_sessions set cleanup_after=now()-interval '1 second' where id=$1", [lastLive]);
+  await db.exec('set role service_role');
+  await scalar("select public.posting_v2_cleanup('claim')");
+  await scalar("select public.posting_v2_cleanup('ack',$1)", [lastLive]);
+  await db.exec('reset role');
+  assert.equal(await scalar('select count(*)::int from app_security.retired_posting_session_ids where owner_id=$1', [cappedOwner]), 0);
+  assert.equal(await scalar('select count(*)::int from public.posting_upload_sessions where id=$1', [lastLive]), 0);
+  await actor(cappedOwner);
+  await assert.rejects(() => goods(lastLive, 'create'), /UPLOAD_SESSION_UNAVAILABLE|Eligible account/);
+  await db.exec('reset role');
+  console.log('PASS: speculative preparation preserves drafts, replay history is bounded and private, and account deletion leaves cleanup available.');
+  console.log('PASS: shared sixth/seventh rotation, retry, lease and submission protection, owner isolation, cleanup and replay.');
+
+  if (db.connect) {
+    const concurrent = await db.connect();
+    const nonce = randomUUID();
+    const allocate = (connection, request) => connection.query(
+      'select public.ordinary_goods_session_v3($1,$2,$3) result', [goodsSlug, request, 'create'],
+    ).then(({rows}) => rows[0].result.session.id);
+    try {
+      await actor(rotationOwner);
+      await concurrent.query("set role authenticated");
+      await concurrent.query("select set_config('request.user',$1,false),set_config('request.identity','verified',false)", [rotationOwner]);
+      await db.exec('begin');
+      let retry;
+      let original;
+      try {
+        original = await allocate(db, nonce);
+        retry = allocate(concurrent, nonce);
+        // Observe the second connection waiting on the first transaction's seller lock.
+        for (let attempt = 0; attempt < 100; attempt++) {
+          const waiting = await scalar(
+            'select cardinality(pg_blocking_pids($1)) > 0', [concurrent.processID],
+          );
+          if (waiting) break;
+          if (attempt === 99) assert.fail('Simultaneous retry never waited on the seller lock');
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      } finally {
+        await db.exec('commit');
+      }
+      assert.equal(await retry, original);
+      const allocated = await Promise.all([allocate(db, randomUUID()), allocate(concurrent, randomUUID())]);
+      assert.equal(new Set(allocated).size, 2);
+    } finally {
+      await concurrent.end();
+      await db.exec('reset role');
+    }
+    assert.equal(await scalar("select count(*)::int from public.posting_upload_sessions where owner_id=$1 and state in ('open','finalizing')", [rotationOwner]), 5);
+    console.log('PASS: simultaneous retry and distinct allocations on two PostgreSQL connections.');
+  }
+
+
+
   for (const path of paths) {
     const { chooser, category_id, version_id, source_path, fields, basis } = path;
     const nonce = randomUUID();
@@ -190,6 +327,27 @@ export async function verifySpecialistPhotoFirst(db) {
     await rejectLegacySubmissions();
     await actor(other);
     await assert.rejects(() => session('read'), /UPLOAD_SESSION_UNAVAILABLE/);
+    if (completed.size === 0) {
+      await actor(owner);
+      const oldId = (await goods(randomUUID(), 'create')).session.id;
+      await db.exec('reset role');
+      await db.query(
+        "update public.posting_upload_sessions set state='submitted',listing_id=$1,submitted_at=now(),cleanup_after=now()-interval '1 second' where id=$2",
+        [listingId, oldId],
+      );
+      await db.exec('set role service_role');
+      const legacyClaim = (await scalar("select public.posting_v2_cleanup('claim')")).find(item => item.id === oldId);
+      assert.equal(legacyClaim.submitted, true);
+      assert.deepEqual(new Set(legacyClaim.attached), new Set(media));
+      await scalar("select public.posting_v2_cleanup('ack',$1)", [oldId]);
+      await actor(owner);
+      assert.equal((await goods(oldId, 'read')).session.listing_id, listingId);
+      await assert.rejects(() => goods(oldId, 'create'), /UPLOAD_SESSION_PROTECTED/);
+      await actor(other);
+      await assert.rejects(() => goods(oldId, 'read'), /UPLOAD_SESSION_UNAVAILABLE/);
+      await db.exec('reset role');
+      assert.equal(await scalar('select count(*)::int from public.listings where id=$1', [listingId]), 1);
+    }
     completed.add(group);
   }
   assert.equal(completed.size, 3);

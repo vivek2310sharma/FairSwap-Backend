@@ -1,3 +1,4 @@
+import {FS01} from './fs01-delivery.mjs';
 // Tablets V2 extends an active V1 installation. These checks query metadata and
 // public reference data only; listing text, media and credentials stay out of receipts.
 import assert from 'node:assert/strict';
@@ -126,7 +127,7 @@ function changedFunctionChecks(path) {
 }
 
 export async function verifyTabletsV2Web(plan, context, fetcher = fetch, testReceipt) {
-  if (!['tablets-v2-catalogue','wearables-v11-catalogue'].includes(plan.candidate.id) || plan.target !== 'production') return null;
+  if (![FS01.id,'tablets-v2-catalogue','wearables-v11-catalogue'].includes(plan.candidate.id) || plan.target !== 'production') return null;
   const pin = webPin(plan.candidate);
   const token = context.WEB_EVIDENCE_TOKEN;
   if (!token) fail('WEB_EVIDENCE_UNAVAILABLE');

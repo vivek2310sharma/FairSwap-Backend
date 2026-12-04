@@ -23,6 +23,7 @@ on:
           - moderation-v2-retirement-v1
           - idv-revocation-read-cleanup-v1
           - specialist-photo-first
+          - automatic-upload-session-rotation
           - unified-auth-v1
       v3_batch:
         description: 'V3 Goods Batch (max 5 leaves per dispatch): JSON array of [{candidateId, testActivationRunId?, testE2eRunId?, booksAcceptanceRunId?}]'
@@ -135,11 +136,18 @@ jobs:
       - name: Install isolated Ratings V1 PGlite dependencies
         run: npm ci --prefix tests/ratings --ignore-scripts --no-audit --no-fund
 
+      - name: Install pinned FS-01 rehearsal tools
+        if: ${{ inputs.candidate == 'automatic-upload-session-rotation' }}
+        run: |
+          bash scripts/ci/install-prebuilt-pg17.sh "$RUNNER_TEMP/routine-pg17"
+          bash scripts/release/install-inbox-cli.sh
+
       - name: Run pipeline unit & release guard tests (real PostgreSQL preflight required)
         env:
           REQUIRE_REAL_PG: '1'
+          FSW_TEST_PG_BIN: ${{ inputs.candidate == 'automatic-upload-session-rotation' && format('{0}/routine-pg17/install/bin', runner.temp) || '' }}
           FSW_PGLITE_MODULE: tests/ratings/node_modules/@electric-sql/pglite/dist/index.js
-        run: node --test tests/release/reusable-supabase-release.test.mjs tests/release/migration-delivery.test.mjs
+        run: node --test tests/release/reusable-supabase-release.test.mjs tests/release/migration-delivery.test.mjs tests/release/routine-test-delivery.test.mjs
 
       - name: Verify Taxonomy V2 SQL, pins and release contracts
         if: ${{ inputs.candidate == 'taxonomy-v2-foundation' || inputs.candidate == 'taxonomy-v2-catalogue' }}
@@ -197,8 +205,24 @@ jobs:
           NODE
 
       - name: Exercise Post Ad migration on isolated PostgreSQL fixtures
-        if: ${{ inputs.candidate == 'post-ad-quality-release' || inputs.candidate == 'specialist-photo-first' }}
+        if: ${{ inputs.candidate == 'post-ad-quality-release' || inputs.candidate == 'specialist-photo-first' || inputs.candidate == 'automatic-upload-session-rotation' }}
         run: node tests/ordinary-goods/run.mjs
+
+      - name: Rehearse FS-01 with checksum-pinned PostgreSQL and Supabase CLI
+        if: ${{ inputs.candidate == 'automatic-upload-session-rotation' }}
+        run: |
+          ROUTINE_PG_BIN="$RUNNER_TEMP/routine-pg17/install/bin" ROUTINE_SUPABASE_CLI="$(command -v supabase)" \
+            node --input-type=module - <<'NODE'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
+          import {FS01} from './scripts/release/fs01-delivery.mjs';
+          import {rehearse} from './scripts/release/routine-test-delivery.mjs';
+          const bytes = readFileSync(FS01.path);
+          const statements = await rehearse({
+            filename: FS01.path.split('/').at(-1), newRelation: FS01.relation, bytes, postflightScope: FS01.id,
+          }, process.env, undefined);
+          assert.equal(statements, FS01.statementsSha256);
+          NODE
 
       # Retain exact push CI while checkout evidence and migration compatibility are validated.
       - name: Require successful push CI on exact commit
@@ -873,7 +897,7 @@ jobs:
           V3_CORRECTION_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.correction_ledger_sha }}
           MOBILE_CATALOGUE_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.mobile_catalogue_ledger_sha }}
           IDV_DIGILOCKER_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.idv_digilocker_ledger_sha }}
-          WEB_EVIDENCE_TOKEN: ${{ (inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || startsWith(inputs.candidate, 'v3-books-') || startsWith(inputs.candidate, 'v3-tables-chairs-') || startsWith(inputs.candidate, 'v3-goods-batch-')) && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}
+          WEB_EVIDENCE_TOKEN: ${{ (inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || startsWith(inputs.candidate, 'v3-books-') || startsWith(inputs.candidate, 'v3-tables-chairs-') || startsWith(inputs.candidate, 'v3-goods-batch-')) && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}
           V3_BATCH_JSON: ${{ inputs.v3_batch }}
           ACCESSORIES_RECHECK_PROD_FOUNDATION: ${{ needs.verify.outputs.accessories_recheck_prod_foundation }}
           ACCESSORIES_RECOVERED_FOUNDATION_SHA: ${{ needs.verify.outputs.accessories_recovered_foundation_sha }}
