@@ -23,3 +23,26 @@ export async function setupFs01Rehearsal(query) {
     import.meta.url,
   ), 'utf8'));
 }
+
+export const FS01_BUDGET = Object.freeze({
+  id: 'renewable-upload-session-budget',
+  sha256: '20bcafe6423695589111a23b9ea788b41d85b09627a51c2936ce95ad5fbaf42b',
+  path: 'supabase/forward-migrations/automatic-upload-session-rotation/supabase/migrations/20261204211000_renewable_upload_session_budget.sql',
+  statementsSha256: '017c669286936c389a98482fc5d03881df5e3af361ddab118e5bde2db0876316',
+  relation: 'app_security.posting_session_allocation_budgets',
+  companion: 'tests/canonical-family-chooser/specialist-photo-first.mjs',
+  prerequisite: '20261204180114',
+  prerequisiteStatementsSha256: FS01.statementsSha256,
+});
+export const fs01BudgetProbeSql = () => readFileSync(new URL(
+  '../../supabase/forward-migrations/automatic-upload-session-rotation/postflight.budget.readonly.sql', import.meta.url,
+), 'utf8');
+export const FS01_BUDGET_POSTFLIGHT = 'supabase/forward-migrations/automatic-upload-session-rotation/postflight.budget.readonly.sql';
+
+export async function setupFs01BudgetRehearsal(query) {
+  await setupFs01Rehearsal(query);
+  await query(readFileSync(new URL(
+    '../../supabase/forward-migrations/automatic-upload-session-rotation/supabase/migrations/20261204180114_automatic_upload_session_rotation.sql',
+    import.meta.url,
+  ), 'utf8'));
+}

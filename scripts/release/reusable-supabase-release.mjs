@@ -1,4 +1,4 @@
-import {FS01, fs01ProbeSql} from './fs01-delivery.mjs';
+import {FS01, FS01_BUDGET, fs01ProbeSql, fs01BudgetProbeSql} from './fs01-delivery.mjs';
 import {DATABASE_PARITY_SCOPE, DATABASE_PARITY_POSTFLIGHT_KEYS, databaseParityPostflightSql} from './post-ad-database-parity.mjs';
 import {releaseV3Leaf, releaseV3GoodsBatch} from './v3-leaf-release.mjs';
 // Reusable Supabase CLI release and postflight verification script.
@@ -397,9 +397,10 @@ export async function verifyRemotePostflight(environment, candidateId, psqlUrl, 
     if (verified !== 'true') throw new Error('UNIFIED_AUTH_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
-  if (candidate.id === FS01.id) {
+  if (candidate.id === FS01.id || candidate.id === FS01_BUDGET.id) {
+    const probe = candidate.id === FS01_BUDGET.id ? fs01BudgetProbeSql() : fs01ProbeSql();
     const status = psqlQuery(`BEGIN READ ONLY; SET LOCAL statement_timeout = '15s';
-${fs01ProbeSql()}
+${probe}
 COMMIT;`,
       psqlUrl, env, runner, 'postflight_sql').trim();
     if (status !== 'secure') throw new Error('FS01_POSTFLIGHT_FAILED');
@@ -1743,6 +1744,8 @@ export async function releaseReusable({
   const idvRequired = candidateId === IDV_DIGILOCKER_REQUIRED_CANDIDATE;
   const accountSecurityEmail = candidate.accountSecurityEmail === true;
   const fs01 = candidate.id === FS01.id;
+  const fs01Budget = candidate.id === FS01_BUDGET.id;
+  const fs01Any = fs01 || fs01Budget;
   const specialistPhotoFirst = candidate.id === 'specialist-photo-first';
   // Production only runs as automatic promotion of a successful Test dispatch.
   if (accountSecurityEmail && environment === 'FairSwapProd' && context.TARGET !== 'test')
@@ -1794,13 +1797,13 @@ export async function releaseReusable({
   const stagePlan = (databaseParity || gateway) ? planDispatch({candidateId, target: 'test', context})
     : (candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity) ? planDispatch({candidateId,
     target: environment === 'FairSwapProd' ? 'production' : 'test',
-    inputs: {test_catalogue_run_id: context.TEST_CATALOGUE_RUN_ID, web_staging_sha: context.WEB_STAGING_SHA}, context,
+    inputs: {test_catalogue_run_id: context.TEST_CATALOGUE_RUN_ID, web_staging_sha: context.WEB_STAGING_SHA, test_e2e_run_id: context.TEST_E2E_RUN_ID}, context,
   }) : assertStageInputs(candidate, environment, context);
   let familyTestLedger;
   if ((candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease) && environment === 'FairSwapProd') {
     const receipts = await requireStageEvidence(stagePlan.priorRuns, context, fetcher);
     familyTestLedger = receipts.test_catalogue_run_id?.ledgerStatementsSha256;
-    if (fs01) await verifyTabletsV2Web(stagePlan, context, fetcher, receipts.test_catalogue_run_id);
+    if (fs01Any) await verifyTabletsV2Web(stagePlan, context, fetcher, receipts.test_catalogue_run_id);
     if (!SHA256.test(familyTestLedger ?? '')) throw new Error(candidate.canonicalFamilyChooser ? 'FAMILY_CHOOSER_TEST_LEDGER_EVIDENCE_REQUIRED' : 'REMAINING_CATEGORIES_TEST_LEDGER_EVIDENCE_REQUIRED');
   }
 
@@ -1979,15 +1982,17 @@ export async function releaseReusable({
       idvInstalledAttestation = true;
     } else if (pinned) {
       // Receipt recovery requires independently pinned CLI statements.
-      if (isAlreadyApplied && !sqlPromotion && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !specialistPhotoFirst && !fs01)
+      if (isAlreadyApplied && !sqlPromotion && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !specialistPhotoFirst && !fs01Any)
         throw new Error(`REUSABLE_RELEASE_${label}_ALREADY_RECORDED`);
       ledgerBefore = readLedger();
-      if (fs01) {
-        const prerequisite = ledgerBefore.find(row => row.version === FS01.prerequisite);
-        if (prerequisite?.statementsSha256 !== getCandidate('specialist-photo-first').statementsSha256)
+      if (fs01Any) {
+        const meta = fs01Budget ? FS01_BUDGET : FS01;
+        const probe = fs01Budget ? fs01BudgetProbeSql() : fs01ProbeSql();
+        const prerequisite = ledgerBefore.find(row => row.version === meta.prerequisite);
+        if (prerequisite?.statementsSha256 !== meta.prerequisiteStatementsSha256)
           throw new Error('FS01_PREREQUISITE_LEDGER_MISMATCH');
         const status = psqlQuery(`BEGIN READ ONLY; SET LOCAL statement_timeout = '15s';
-${fs01ProbeSql()}
+${probe}
 COMMIT;`,
           psqlUrl, env, runner, 'postflight_sql').trim();
         if (status !== (isAlreadyApplied ? 'secure' : 'absent'))
@@ -2113,7 +2118,7 @@ COMMIT;`,
     if (idvInstalledAttestation) {
       status = 'ALREADY_INSTALLED_VERIFIED';
       dryRunPending = [];
-    } else if ((environment === 'FairSwapTest' || sqlPromotion || candidate.strict || accountSecurityEmail || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || specialistPhotoFirst || fs01) && isAlreadyApplied) {
+    } else if ((environment === 'FairSwapTest' || sqlPromotion || candidate.strict || accountSecurityEmail || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || specialistPhotoFirst || fs01Any) && isAlreadyApplied) {
       // Support resumption for FairSwapTest if already applied: verify ledger, exact SQL hash, and postflight
       phase = 'postflight';
       const postflightResult = await verifyRemotePostflight(environment, candidateId, psqlUrl, env, runner, catalogueBefore);
@@ -2233,7 +2238,7 @@ COMMIT;`,
         ledgerStatementsSha256 = verifyTabletsLedger(ledgerBefore, readLedger(), candidate);
         if (sqlPromotion && ledgerStatementsSha256 !== candidate.statementsSha256)
           throw new Error('REUSABLE_RELEASE_SQL_PROMOTION_SOURCE_LEDGER_MISMATCH');
-        if (fs01 && ledgerStatementsSha256 !== candidate.statementsSha256)
+        if (fs01Any && ledgerStatementsSha256 !== candidate.statementsSha256)
           throw new Error('FS01_SOURCE_LEDGER_MISMATCH');
         if (specialistPhotoFirst && ledgerStatementsSha256 !== candidate.statementsSha256)
           throw new Error('SPECIALIST_PHOTO_FIRST_SOURCE_LEDGER_MISMATCH');
@@ -2280,7 +2285,7 @@ COMMIT;`,
       status,
       dryRunPending,
       postflightVerified: true,
-      ...(fs01 ? {postflightScope: FS01.id, releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT} : {}),
+      ...(fs01Any ? {postflightScope: candidate.id, releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT} : {}),
       ...(accountSecurityEmail ? {postflightScope:'confirmed-signup-security-email-rls-and-queue'} : {}),
       ...(sqlPromotion ? {
         postflightScope: sqlPromotion,

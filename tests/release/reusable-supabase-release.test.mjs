@@ -832,7 +832,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -1501,7 +1501,7 @@ test('workflow verifies the deployed Web release before any database step and us
   const v3Web = "startsWith(inputs.candidate, 'v3-books-') || startsWith(inputs.candidate, 'v3-tables-chairs-') || startsWith(inputs.candidate, 'v3-goods-batch-')";
   for (const m of yaml.matchAll(/- name: Execute [^\n]*\n[\s\S]*?(?=\n      - |\n  \w|$)/g)) {
     if (!m[0].includes('WEB_EVIDENCE_TOKEN')) continue;
-    const candidates = m[0].includes('Execute Test') ? v3Web : "inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || " + v3Web;
+    const candidates = m[0].includes('Execute Test') ? v3Web : "inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || " + v3Web;
     assert(m[0].includes("WEB_EVIDENCE_TOKEN: ${{ (" + candidates + ") && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}"));
   }
 });
@@ -5873,7 +5873,7 @@ test('completed standalone releases are absent from the menu; recovery and activ
   }
   assert(!options.includes("backend-trigger-acl-v1"));
   assert.equal(getCandidate("backend-trigger-acl-v1").id, "backend-trigger-acl-v1");
-  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1","idv-revocation-read-cleanup-v1","specialist-photo-first","automatic-upload-session-rotation","unified-auth-v1"]);
+  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1","idv-revocation-read-cleanup-v1","specialist-photo-first","automatic-upload-session-rotation","renewable-upload-session-budget","unified-auth-v1"]);
   assert(menu.includes("default: 'v3-goods-batch-activate'"));
   assert.equal(new Set(options).size, options.length);
 });
@@ -7371,27 +7371,45 @@ test('unified auth requires same-run verified Test evidence, source pin and revi
   await assert.rejects(verifyRemotePostflight('FairSwapTest',id,'fixture',{},() => 'false'), /UNIFIED_AUTH_POSTFLIGHT_FAILED/);
 });
 
-test('FS-01 Production requires same-commit Test and staging Web evidence', async () => {
-  const { FS01 } = await import('../../scripts/release/fs01-delivery.mjs');
-  const candidate = verifyCandidateSha(FS01.id).candidate;
-  assert.equal(candidate.autoPromote, false);
-  assert.throws(() => planDispatch({candidateId: FS01.id, target: 'production'}), /TEST_EVIDENCE_REQUIRED/);
-  assert.throws(() => planDispatch({
-    candidateId: FS01.id, target: 'production', inputs: {test_catalogue_run_id: '11'},
-  }), /FS01_WEB_STAGING_SHA_REQUIRED/);
-  const plan = planDispatch({
+test('FS-01 Production sequence preserves original FS-01 without circular dependency and binds corrective E2E evidence', async () => {
+  const { FS01, FS01_BUDGET } = await import('../../scripts/release/fs01-delivery.mjs');
+  const { FS01_E2E_STEPS, verifyTabletsV2Web } = await import('../../scripts/release/tablets-v2-release.mjs');
+  const workflowYaml = readFileSync(join(process.cwd(), '.github/workflows/reusable-supabase-release.yml'), 'utf8');
+  for (const id of [FS01.id, FS01_BUDGET.id]) {
+    assert.ok(workflowYaml.includes(`- ${id}`), `workflow candidate option missing: ${id}`);
+    assert.ok(workflowYaml.includes(`inputs.candidate == '${id}'`), `workflow candidate condition missing: ${id}`);
+  }
+  for (const meta of [FS01, FS01_BUDGET]) {
+    const candidate = verifyCandidateSha(meta.id).candidate;
+    assert.equal(candidate.autoPromote, false);
+    assert.throws(() => planDispatch({candidateId: meta.id, target: 'production'}), /TEST_EVIDENCE_REQUIRED/);
+    assert.throws(() => planDispatch({
+      candidateId: meta.id, target: 'production', inputs: {test_catalogue_run_id: '11'},
+    }), /FS01_WEB_STAGING_SHA_REQUIRED/);
+  }
+  // Original FS-01 Production does not require FS-01_BUDGET hosted E2E (no circular dependency).
+  const origPlan = planDispatch({
     candidateId: FS01.id, target: 'production',
     inputs: {test_catalogue_run_id: '11', web_staging_sha: 'f'.repeat(40)},
   });
-  const context = {...ctx, GITHUB_REPOSITORY: GH, GITHUB_TOKEN: 'synthetic'};
+  assert.equal(origPlan.e2eRunId, undefined);
+  assert.throws(() => planDispatch({
+    candidateId: FS01_BUDGET.id, target: 'production', inputs: {test_catalogue_run_id: '11', web_staging_sha: 'f'.repeat(40)},
+  }), /FS01_TEST_E2E_RUN_ID_REQUIRED/);
+  const candidate = verifyCandidateSha(FS01_BUDGET.id).candidate;
+  const plan = planDispatch({
+    candidateId: FS01_BUDGET.id, target: 'production',
+    inputs: {test_catalogue_run_id: '11', web_staging_sha: 'f'.repeat(40), test_e2e_run_id: '77'},
+  });
+  const context = {...ctx, GITHUB_REPOSITORY: GH, GITHUB_TOKEN: 'synthetic', WEB_EVIDENCE_TOKEN: 'synthetic'};
   const run = {...goodRun, id: 11, workflow_id: 404601811, run_attempt: 2, event: 'workflow_run',
     head_sha: context.GITHUB_SHA, head_repository: {full_name: GH},
     actor: {login: 'vivek2310sharma'}, triggering_actor: {login: 'vivek2310sharma'}};
   const receipt = {
     environment: 'FairSwapTest', project: REFS.FairSwapTest, commit: context.GITHUB_SHA,
-    releaseRun: '11', releaseAttempt: '2', ciRun: 12, ciAttempt: 1, timestamp: '2026-12-04T20:00:00Z',
-    migrationFile: candidate.filename, candidateSha256: FS01.sha256, statementsSha256: FS01.statementsSha256,
-    postflightVerified: true, postflightScope: FS01.id, cliDecision: 'apply-pending',
+    releaseRun: '11', releaseAttempt: '2', ciRun: 12, ciAttempt: 1, timestamp: new Date(Date.now() - 60000).toISOString(),
+    migrationFile: candidate.filename, candidateSha256: FS01_BUDGET.sha256, statementsSha256: FS01_BUDGET.statementsSha256,
+    postflightVerified: true, postflightScope: FS01_BUDGET.id, cliDecision: 'apply-pending',
   };
   const fetcher = (payload = receipt, runRecord = run) => {
     const zip = makeZip({'routine-test-receipt.json': JSON.stringify(payload)});
@@ -7408,10 +7426,62 @@ test('FS-01 Production requires same-commit Test and staging Web evidence', asyn
     });
   };
   const seen = await requireStageEvidence(plan.priorRuns, context, fetcher());
-  assert.equal(seen.test_catalogue_run_id.ledgerStatementsSha256, FS01.statementsSha256);
+  assert.equal(seen.test_catalogue_run_id.ledgerStatementsSha256, FS01_BUDGET.statementsSha256);
   for (const invalid of [
     {releaseAttempt: '1'}, {postflightVerified: false}, {project: REFS.FairSwapProd}, {statementsSha256: '0'.repeat(64)},
   ]) await assert.rejects(requireStageEvidence(plan.priorRuns, context, fetcher({...receipt, ...invalid})), /RECEIPT_CONTENT_INVALID/);
   await assert.rejects(requireStageEvidence(plan.priorRuns, context, fetcher(receipt, {...run, head_sha: 'b'.repeat(40)})), /EVIDENCE_RUN_NOT_VERIFIED/);
   await assert.rejects(verifyRemotePostflight('FairSwapTest', FS01.id, 'fixture', {}, () => 'unsafe'), /FS01_POSTFLIGHT_FAILED/);
+  await assert.rejects(verifyRemotePostflight('FairSwapTest', FS01_BUDGET.id, 'fixture', {}, () => 'unsafe'), /FS01_POSTFLIGHT_FAILED/);
+
+  const nowIso = new Date().toISOString();
+  const webSha = 'f'.repeat(40);
+  const webRepo = ACCESSORIES_WEB.repository;
+  const e2eReceipt = {
+    schema: 'fs01-hosted-e2e/1', result: 'PASS', slug: 'fs01', projectRef: REFS.FairSwapTest,
+    testActivationRunId: '11', runId: '77', runAttempt: 1, runnerSha: webSha, deployedWebSha: webSha,
+    deploymentId: 100, baseUrl: 'https://fairswap-staging.vercel.app',
+    steps: Object.fromEntries(FS01_E2E_STEPS.map(s => [s, true])),
+    cleanup: {verified: true, requested: 10, retired: 5, alreadyInactive: 5},
+    generatedAt: nowIso,
+  };
+  const fs01WebFetcher = (over = {}) => {
+    const body = JSON.stringify({...e2eReceipt, ...over.e2eReceipt});
+    const zip = makeZip({
+      'v3-hosted-e2e.json': body,
+      SHA256SUMS_v3: `${createHash('sha256').update(body).digest('hex')}  v3-hosted-e2e.json\n`,
+    });
+    const e2eArtUrl = `https://api.github.com/repos/${webRepo}/actions/artifacts/55/zip`;
+    return async url => {
+      if (url === e2eArtUrl) return {ok: true, status: 200, arrayBuffer: async () => zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.length)};
+      let data;
+      if (url.includes('/deployments?')) data = [{id: 100, sha: webSha, environment: 'Preview', created_at: nowIso}];
+      else if (url.includes('/statuses?')) data = [{state: 'success'}];
+      else if (url.includes('/actions/runs?')) data = {workflow_runs: [{id: 110, head_sha: webSha, head_branch: 'staging', head_repository: {full_name: webRepo}, path: '.github/workflows/ci.yml', event: 'push', status: 'completed', conclusion: 'success'}]};
+      else if (url.endsWith('/actions/runs/77')) data = {id: 77, workflow_id: 7, path: '.github/workflows/wearables-e2e-test.yml', head_sha: webSha, head_branch: 'staging', head_repository: {full_name: webRepo}, event: 'workflow_dispatch', status: 'completed', conclusion: 'success', actor: {login: 'vivek2310sharma'}, triggering_actor: {login: 'vivek2310sharma'}, run_attempt: 1, created_at: new Date(Date.now() - 60000).toISOString(), updated_at: new Date(Date.now() + 60000).toISOString(), ...over.e2eRun};
+      else if (url.endsWith('/actions/workflows/wearables-e2e-test.yml')) data = {id: 7, path: '.github/workflows/wearables-e2e-test.yml'};
+      else if (url.includes('/actions/runs/77/artifacts?')) data = {artifacts: [{id: 55, name: 'v3-hosted-e2e-fs01-77-1', expired: false, workflow_run: {id: 77, head_sha: webSha}, archive_download_url: e2eArtUrl, digest: `sha256:${createHash('sha256').update(zip).digest('hex')}`}]};
+      else throw Error(`Unexpected FS-01 Web evidence query: ${url}`);
+      return {ok: true, status: 200, json: async () => data};
+    };
+  };
+  assert.deepEqual(
+    await verifyTabletsV2Web(plan, context, fs01WebFetcher(), receipt),
+    {stagingDeploymentId: 100, stagingCiRunId: 110, e2eRunId: '77', e2eArtifactId: 55},
+  );
+  for (const bad of [
+    {e2eReceipt: {slug: 'v2-books'}},
+    {e2eReceipt: {testActivationRunId: '999'}},
+    {e2eReceipt: {cleanup: {verified: false, requested: 10, retired: 5, alreadyInactive: 5}}},
+    {e2eReceipt: {cleanup: {verified: true, requested: 0, retired: 0, alreadyInactive: 0}}},
+    {e2eReceipt: {cleanup: {verified: true, requested: 10, retired: 4, alreadyInactive: 5}}},
+    {e2eReceipt: {generatedAt: new Date(Date.now() - 120000).toISOString()}},
+    {e2eReceipt: {steps: Object.fromEntries(FS01_E2E_STEPS.slice(0, 3).map(s => [s, true]))}},
+    {e2eRun: {conclusion: 'failure'}},
+  ]) {
+    await assert.rejects(
+      verifyTabletsV2Web(plan, context, fs01WebFetcher(bad), receipt),
+      /FS01_HOSTED_E2E_/,
+    );
+  }
 });

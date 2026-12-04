@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PROJECT_REFS } from './reusable-candidates.mjs';
 import { validateRootCertificate } from './fsw-sec-003-prelaunch.mjs';
-import { FS01, fs01ProbeSql, setupFs01Rehearsal } from './fs01-delivery.mjs';
+import { FS01, FS01_BUDGET, fs01ProbeSql, fs01BudgetProbeSql, setupFs01Rehearsal, setupFs01BudgetRehearsal } from './fs01-delivery.mjs';
 import { exactLedger, executePreparedMigration, retrieveCiRun, selectForwardSource } from './migration-delivery.mjs';
 
 const intent = 'releases/routine-test.json';
@@ -31,7 +31,8 @@ export function selectRoutineTest({ commit, readGit }) {
     (authorization.statementsSha256 === undefined || digest(authorization.statementsSha256)) &&
     /^(?:public|app_security)\.[a-z_][a-z0-9_]{0,62}$/.test(authorization.newRelation ?? ''),
   'ROUTINE_BAD_AUTHORIZATION');
-  requireProof(!postflightScope || (authorization.migration === FS01.path && authorization.newRelation === FS01.relation),
+  const fs01Meta = postflightScope === FS01_BUDGET.id ? FS01_BUDGET : postflightScope === FS01.id ? FS01 : null;
+  requireProof(!postflightScope || (fs01Meta !== null && authorization.migration === fs01Meta.path && authorization.newRelation === fs01Meta.relation),
     'ROUTINE_BAD_AUTHORIZATION');
   return { ...authorization, filename, bytes, approvedSha, postflightScope };
 }
@@ -44,9 +45,15 @@ export async function executeRoutineTest(plan, adapter) {
     const version = plan.filename.slice(0, 14);
     const baseline = ledger.filter(row => row.version !== version);
     const approvedBaseline = plan.testLedger ?? baseline;
-    requireProof(plan.postflightScope !== FS01.id || baseline.some(row =>
-      row.version === FS01.prerequisite && row.name === 'specialist_photo_first' &&
-      row.statementsSha256 === FS01.prerequisiteStatementsSha256), 'ROUTINE_FS01_PREREQUISITE_MISSING');
+    if (plan.postflightScope === FS01.id) {
+      requireProof(baseline.some(row =>
+        row.version === FS01.prerequisite && row.name === 'specialist_photo_first' &&
+        row.statementsSha256 === FS01.prerequisiteStatementsSha256), 'ROUTINE_FS01_PREREQUISITE_MISSING');
+    } else if (plan.postflightScope === FS01_BUDGET.id) {
+      requireProof(baseline.some(row =>
+        row.version === FS01_BUDGET.prerequisite && row.name === 'automatic_upload_session_rotation' &&
+        row.statementsSha256 === FS01_BUDGET.prerequisiteStatementsSha256), 'ROUTINE_FS01_PREREQUISITE_MISSING');
+    }
     requireProof(Array.isArray(approvedBaseline) && exactLedger(approvedBaseline, baseline) &&
       (plan.testLedger !== undefined || hash(JSON.stringify(baseline)) === plan.baselineSha256),
     'ROUTINE_BASELINE_MISMATCH');
@@ -156,12 +163,14 @@ export async function rehearse(plan, env, defaults, functionDefaults) {
     started = true;
     const url = `postgresql://postgres@127.0.0.1:${port}/postgres?sslmode=disable`;
     const query = sql => postgres('psql', ['-XAtq', '-v', 'ON_ERROR_STOP=1', url], sql);
-    const specialized = plan.postflightScope === FS01.id;
-    if (specialized) await setupFs01Rehearsal(query);
+    if (plan.postflightScope === FS01_BUDGET.id) await setupFs01BudgetRehearsal(query);
+    else if (plan.postflightScope === FS01.id) await setupFs01Rehearsal(query);
     else query('CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role; CREATE SCHEMA app_security;');
     if (defaults !== undefined) query(routineDefaultGrantsSql(plan.newRelation, defaults));
     if (functionDefaults !== undefined) query(routineDefaultGrantsSql(plan.newRelation, functionDefaults, 'f'));
-    const probeSql = specialized ? fs01ProbeSql() : routineProbeSql(plan.newRelation);
+    const probeSql = plan.postflightScope === FS01_BUDGET.id
+      ? fs01BudgetProbeSql()
+      : plan.postflightScope === FS01.id ? fs01ProbeSql() : routineProbeSql(plan.newRelation);
     requireProof(query(probeSql) === 'absent', 'ROUTINE_REHEARSAL_BASELINE_MISMATCH');
     run(cli, ['init', '--workdir', temp]);
     const migrations = join(temp, 'supabase/migrations');
@@ -234,7 +243,7 @@ async function main(env) {
     const functionDefaults = functionAclSql ? psql(functionAclSql) : null;
     const statementsSha256 = await rehearse(plan, env, JSON.parse(defaults),
       functionDefaults === null ? undefined : JSON.parse(functionDefaults));
-    requireProof(!plan.postflightScope || statementsSha256 === FS01.statementsSha256, 'ROUTINE_FS01_STATEMENTS_MISMATCH');
+    requireProof(!plan.postflightScope || statementsSha256 === (plan.postflightScope === FS01_BUDGET.id ? FS01_BUDGET.statementsSha256 : FS01.statementsSha256), 'ROUTINE_FS01_STATEMENTS_MISMATCH');
     requireProof(plan.statementsSha256 === undefined || plan.statementsSha256 === statementsSha256,
       'ROUTINE_REHEARSAL_STATEMENTS_MISMATCH');
     const args = ['--db-url', url, '--workdir', temp];
@@ -246,7 +255,7 @@ async function main(env) {
       readLedger: () => JSON.parse(psql(ledgerSql))
         .map(row => ({ version: row.version, name: row.name, statementsSha256: row.statementsSha256 })),
       probe: (relation, scope) => {
-        const answer = psql(scope === FS01.id ? fs01ProbeSql() : routineProbeSql(relation));
+        const answer = psql(scope === FS01_BUDGET.id ? fs01BudgetProbeSql() : scope === FS01.id ? fs01ProbeSql() : routineProbeSql(relation));
         requireProof(['secure', 'absent'].includes(answer), 'ROUTINE_RELATION_SECURITY_MISMATCH');
         return answer === 'secure';
       },
