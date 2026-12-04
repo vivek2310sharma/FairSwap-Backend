@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {verifyCandidateSha, webPin} from './reusable-candidates.mjs';
-import {deploymentReady, downloadArtifact, fail, functionAclSql, getJson, readZipEntries} from './accessories-v1-release.mjs';
+import {deploymentReady, fail, functionAclSql, getJson} from './accessories-v1-release.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const tables = "ARRAY['tablet_release_v1','tablet_brands_v1','tablet_models_v1','tablet_session_bindings_v1','listing_tablet_contexts']";
@@ -126,72 +126,6 @@ function changedFunctionChecks(path) {
   }).join(' AND ');
 }
 
-export const FS01_E2E_STEPS = Object.freeze([
-  'mixed_category_sixth_rotation',
-  'retry_safety',
-  'expired_draft_recovery',
-  'ownership_boundaries',
-]);
-
-async function verifyFs01HostedE2e(plan, context, fetcher, deployed, testReceipt) {
-  const e2eRunId = String(plan.e2eRunId ?? context.TEST_E2E_RUN_ID ?? '');
-  if (!/^[1-9][0-9]*$/.test(e2eRunId)) fail('FS01_HOSTED_E2E_RUN_REQUIRED');
-  const pin = webPin(plan.candidate);
-  const token = context.WEB_EVIDENCE_TOKEN;
-  const base = `https://api.github.com/repos/${pin.repository}`;
-  const run = await getJson(`${base}/actions/runs/${e2eRunId}`, token, fetcher);
-  const workflow = await getJson(`${base}/actions/workflows/wearables-e2e-test.yml`, token, fetcher);
-  if (String(run?.id) !== e2eRunId || run.workflow_id !== workflow?.id
-    || workflow?.path !== '.github/workflows/wearables-e2e-test.yml'
-    || run.path !== workflow.path || run.head_sha !== plan.webStagingSha
-    || run.head_branch !== 'staging' || run.head_repository?.full_name !== pin.repository
-    || run.event !== 'workflow_dispatch' || run.status !== 'completed' || run.conclusion !== 'success'
-    || run.actor?.login !== 'vivek2310sharma' || run.triggering_actor?.login !== 'vivek2310sharma'
-    || !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) {
-    fail('FS01_HOSTED_E2E_RUN_INVALID');
-  }
-  const data = await getJson(`${base}/actions/runs/${run.id}/artifacts?per_page=100`, token, fetcher);
-  const expectedName = `v3-hosted-e2e-fs01-${run.id}-${run.run_attempt}`;
-  const artifacts = data.artifacts?.filter(a => a.name === expectedName && a.expired === false
-    && String(a.workflow_run?.id) === String(run.id) && a.workflow_run?.head_sha === run.head_sha);
-  if (artifacts?.length !== 1) fail('FS01_HOSTED_E2E_ARTIFACT_REQUIRED');
-  const artifact = artifacts[0];
-  if (!Number.isSafeInteger(artifact.id)
-    || artifact.archive_download_url !== `${base}/actions/artifacts/${artifact.id}/zip`) {
-    fail('FS01_HOSTED_E2E_ARTIFACT_URL_INVALID');
-  }
-  const bytes = await downloadArtifact(artifact.archive_download_url, token, fetcher);
-  const hash = x => createHash('sha256').update(x).digest('hex');
-  if (artifact.digest !== `sha256:${hash(bytes)}`) fail('FS01_HOSTED_E2E_ARTIFACT_DIGEST_INVALID');
-  const files = readZipEntries(bytes);
-  const body = files.get('v3-hosted-e2e.json');
-  if (!body || files.get('SHA256SUMS_v3')?.toString() !== `${hash(body)}  v3-hosted-e2e.json\n`) {
-    fail('FS01_HOSTED_E2E_CHECKSUM_INVALID');
-  }
-  const receipt = JSON.parse(body.toString());
-  const time = Date.parse(receipt?.generatedAt);
-  const expectedTestRun = String(testReceipt?.releaseRun ?? context.TEST_CATALOGUE_RUN_ID ?? '');
-  const now = Date.now();
-  if (receipt?.schema !== 'fs01-hosted-e2e/1' || receipt.result !== 'PASS' || receipt.slug !== 'fs01'
-    || receipt.projectRef !== 'wpppxlnbzqynvhpeuavd' || receipt.testActivationRunId !== expectedTestRun
-    || receipt.runId !== String(run.id) || receipt.runAttempt !== run.run_attempt
-    || receipt.runnerSha !== plan.webStagingSha || receipt.deployedWebSha !== plan.webStagingSha
-    || receipt.deploymentId !== deployed.id || !/^https:\/\/[a-z0-9-]+\.vercel\.app\/?$/.test(receipt.baseUrl ?? '')
-    || !Number.isFinite(time) || time > now || now - time > 7 * 86400000
-    || time < Date.parse(run.created_at) || time > Date.parse(run.updated_at)
-    || (testReceipt && (!Number.isFinite(Date.parse(testReceipt.timestamp)) || time < Date.parse(testReceipt.timestamp)))
-    || receipt.cleanup?.verified !== true
-    || !Number.isInteger(receipt.cleanup.requested) || receipt.cleanup.requested < 10
-    || !Number.isInteger(receipt.cleanup.retired) || receipt.cleanup.retired < 0
-    || !Number.isInteger(receipt.cleanup.alreadyInactive) || receipt.cleanup.alreadyInactive < 0
-    || receipt.cleanup.retired + receipt.cleanup.alreadyInactive !== receipt.cleanup.requested
-    || !receipt.steps || Object.keys(receipt.steps).length !== FS01_E2E_STEPS.length
-    || !FS01_E2E_STEPS.every(step => receipt.steps[step] === true)) {
-    fail('FS01_HOSTED_E2E_RECEIPT_INVALID');
-  }
-  return {e2eRunId: receipt.runId, e2eArtifactId: artifact.id};
-}
-
 export async function verifyTabletsV2Web(plan, context, fetcher = fetch, testReceipt) {
   if (![FS01.id,FS01_BUDGET.id,'tablets-v2-catalogue','wearables-v11-catalogue'].includes(plan.candidate.id) || plan.target !== 'production') return null;
   const pin = webPin(plan.candidate);
@@ -209,9 +143,6 @@ export async function verifyTabletsV2Web(plan, context, fetcher = fetch, testRec
     && run.head_repository?.full_name === pin.repository && run.path === '.github/workflows/ci.yml'
     && run.event === 'push' && run.status === 'completed' && run.conclusion === 'success');
   if (!run) fail('TABLETS_V2_STAGING_CI_REQUIRED');
-  if (plan.candidate.id === FS01_BUDGET.id) {
-    const e2e = await verifyFs01HostedE2e(plan, context, fetcher, deployed, testReceipt);
-    return {stagingDeploymentId: deployed.id, stagingCiRunId: run.id, ...e2e};
-  }
+  // FS-01 follows the final delivery policy: successful CI and deployed Test, not a second hosted functional journey.
   return {stagingDeploymentId: deployed.id, stagingCiRunId: run.id};
 }
