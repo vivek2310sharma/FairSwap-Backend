@@ -1,4 +1,4 @@
-import {FS01} from './fs01-delivery.mjs';
+import {FS01, FS01_BUDGET} from './fs01-delivery.mjs';
 // Accessories V1 release gates: ledger ordering, live preflight, strict read-only postflight, stage evidence.
 import {inflateRawSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
@@ -532,7 +532,7 @@ const MAX_CHAIN_DEPTH = 3;
 // must still verify the live ledger and state before using the recovered evidence.
 // `ancestorPolicy` (a Set of `${candidateId}|${environment}|${key}`) is a separate opt-in used only by Wearables;
 // it never applies to a tuple outside the set and defaults to none.
-async function readFs01RoutineEvidence(base, run, context, fetcher) {
+async function readFs01RoutineEvidence(base, run, context, fetcher, meta = FS01) {
   const name = `routine-test-${run.id}-${run.run_attempt}`;
   const data = await getJson(`${base}/artifacts?name=${name}&per_page=100`, context.GITHUB_TOKEN, fetcher);
   const a = data.artifacts?.[0];
@@ -553,8 +553,8 @@ async function readFs01RoutineEvidence(base, run, context, fetcher) {
   if (r?.environment !== 'FairSwapTest' || r.project !== PROJECT_REFS.FairSwapTest ||
     r.commit !== context.GITHUB_SHA || r.releaseRun !== String(run.id) || r.releaseAttempt !== String(run.run_attempt) ||
     !Number.isSafeInteger(r.ciRun) || r.ciRun < 1 || !Number.isSafeInteger(r.ciAttempt) || r.ciAttempt < 1 ||
-    r.migrationFile !== FS01.path.split('/').at(-1) || r.candidateSha256 !== FS01.sha256 ||
-    r.statementsSha256 !== FS01.statementsSha256 || r.postflightScope !== FS01.id || r.postflightVerified !== true ||
+    r.migrationFile !== meta.path.split('/').at(-1) || r.candidateSha256 !== meta.sha256 ||
+    r.statementsSha256 !== meta.statementsSha256 || r.postflightScope !== meta.id || r.postflightVerified !== true ||
     !['apply-pending', 'verify-installed'].includes(r.cliDecision) || !Number.isFinite(Date.parse(r.timestamp))) {
     fail('RECEIPT_CONTENT_INVALID', 'FS-01 routine receipt');
   }
@@ -575,7 +575,7 @@ export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allow
     const allowAncestor = (allowFoundationAncestors && candidate.id === FOUNDATION
       && p.key === `${p.environment}_foundation_run_id` && ['test', 'prod'].includes(p.environment))
       || isWearablesTestFoundation || policyAncestor;
-    const fs01Routine = candidate.id === FS01.id && p.environment === 'test' &&
+    const fs01Routine = (candidate.id === FS01.id || candidate.id === FS01_BUDGET.id) && p.environment === 'test' &&
       p.key === 'test_catalogue_run_id' && run.event === 'workflow_run';
     if (run.path !== WORKFLOW_PATH || run.head_branch !== 'main' || (run.event !== 'workflow_dispatch' && !fs01Routine)
       || run.status !== 'completed' || run.conclusion !== 'success'
@@ -592,7 +592,7 @@ export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allow
       fail('EVIDENCE_RUN_NOT_VERIFIED', p.key);
     }
     if (fs01Routine) {
-      receipts[p.key] = await readFs01RoutineEvidence(base, run, c, fetcher);
+      receipts[p.key] = await readFs01RoutineEvidence(base, run, c, fetcher, candidate.id === FS01_BUDGET.id ? FS01_BUDGET : FS01);
       continue;
     }
     if (historical) await verifyFoundationSource(candidate, run.head_sha, c.GITHUB_SHA, c.GITHUB_TOKEN, fetcher);

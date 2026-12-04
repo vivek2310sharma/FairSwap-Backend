@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { deploymentReady } from './accessories-v1-release.mjs';
 import { PROJECT_REFS } from './reusable-candidates.mjs';
-import { FS01, FS01_POSTFLIGHT } from './fs01-delivery.mjs';
+import { FS01, FS01_POSTFLIGHT, FS01_BUDGET, FS01_BUDGET_POSTFLIGHT } from './fs01-delivery.mjs';
 import { parsePendingDryRun } from './reusable-supabase-release.mjs';
 
 const oid = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
@@ -33,7 +33,9 @@ export function nextDeliveryStep(approval, receipts) {
     ['staging-only', 'production'].includes(scope) &&
     (web || backend) && (!web || (oid(web.staging) && (scope === 'staging-only' || oid(web.production)))) &&
     (!backend || oid(backend)) && (!migration || (backend && digest(migration))) &&
-    (approval.postflightScope === undefined || (migration === FS01.sha256 && approval.postflightScope === FS01.id)),
+    (approval.postflightScope === undefined ||
+      (migration === FS01.sha256 && approval.postflightScope === FS01.id) ||
+      (migration === FS01_BUDGET.sha256 && approval.postflightScope === FS01_BUDGET.id)),
   'DELIVERY_APPROVAL_INVALID');
 
   const stages = [];
@@ -49,6 +51,7 @@ export function nextDeliveryStep(approval, receipts) {
     if (migration) stages.push({
       name: 'migration', environment, commit: backend, migration, project: PROJECT_REFS[environment],
       ...(migration === FS01.sha256 ? { postflightScope: FS01.id } : {}),
+      ...(migration === FS01_BUDGET.sha256 ? { postflightScope: FS01_BUDGET.id } : {}),
     });
     if (web) stages.push({ name: 'web-deploy', environment, commit });
     stages.push({ name: 'verify', environment, commit: commit ?? backend });
@@ -61,8 +64,9 @@ export function nextDeliveryStep(approval, receipts) {
     requireProof(receipt?.runId === runId && receipt.status === 'success' &&
       Object.entries(expected).every(([key, value]) => receipt[key] === value),
     'DELIVERY_RECEIPT_MISMATCH');
-    if (expected.postflightScope === FS01.id) {
-      requireProof(receipt.postflightVerified === true && receipt.statementsSha256 === FS01.statementsSha256 &&
+    if (expected.postflightScope === FS01.id || expected.postflightScope === FS01_BUDGET.id) {
+      const expectedStatements = expected.postflightScope === FS01_BUDGET.id ? FS01_BUDGET.statementsSha256 : FS01.statementsSha256;
+      requireProof(receipt.postflightVerified === true && receipt.statementsSha256 === expectedStatements &&
         (expected.environment !== 'FairSwapProd' || receipt.statementsSha256 ===
           receipts.find(previous => previous.name === 'migration' && previous.environment === 'FairSwapTest')?.statementsSha256),
       'DELIVERY_MIGRATION_POSTFLIGHT_MISMATCH');
@@ -106,25 +110,28 @@ export function selectForwardSource({ base, commit, changes, readGit, intent }) 
     requireProof(!files.has(fields[i + 1]), 'MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH');
     files.set(fields[i + 1], fields[i]);
   }
-  const sources = [...files.keys()].filter(path => path === FS01.path ||
+  const sources = [...files.keys()].filter(path => path === FS01.path || path === FS01_BUDGET.path ||
     /^supabase\/forward-migrations\/[a-z0-9-]+\/\d{14}_[A-Za-z0-9_-]+\.sql$/.test(path));
   // The protected tooling can land together with FS-01. A later owner-reviewed
   // Test-only intent may authorize that exact, already-reviewed source tree.
   const routineIntent = 'releases/routine-test.json';
-  let existingFs01 = false;
+  let existingFs01 = null;
   if (sources.length === 0 && files.size === 1 && files.has(routineIntent)) {
     const approval = JSON.parse(readGit(['show', `${commit}:${routineIntent}`]).toString('utf8'));
-    existingFs01 = oid(base) && approval.sourceCommit === base && approval.scope === 'staging-only' &&
-      approval.migration === FS01.path && approval.newRelation === FS01.relation;
+    if (oid(base) && approval.sourceCommit === base && approval.scope === 'staging-only') {
+      if (approval.migration === FS01.path && approval.newRelation === FS01.relation) existingFs01 = FS01;
+      else if (approval.migration === FS01_BUDGET.path && approval.newRelation === FS01_BUDGET.relation) existingFs01 = FS01_BUDGET;
+    }
   }
-  const path = existingFs01 ? FS01.path : sources[0];
-  const isFs01 = path === FS01.path;
+  const path = existingFs01 ? existingFs01.path : sources[0];
+  const fs01Meta = path === FS01.path ? FS01 : path === FS01_BUDGET.path ? FS01_BUDGET : null;
+  const fs01Postflight = path === FS01_BUDGET.path ? FS01_BUDGET_POSTFLIGHT : FS01_POSTFLIGHT;
   const allowed = new Set([path, ...(intent ? [intent] : []),
-    ...(isFs01 ? [FS01_POSTFLIGHT, FS01.companion, 'releases/routine-test.json'] : [])]);
-  requireProof((existingFs01 || (sources.length === 1 && files.get(path) === 'A')) &&
+    ...(fs01Meta ? [fs01Postflight, fs01Meta.companion, 'releases/routine-test.json'] : [])]);
+  requireProof((existingFs01 !== null || (sources.length === 1 && files.get(path) === 'A')) &&
     [...files].every(([file, status]) => allowed.has(file) && ['A', 'M'].includes(status)),
   'MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH');
-  for (const file of new Set([...files.keys(), ...(isFs01 ? [FS01.path, FS01_POSTFLIGHT, FS01.companion] : [])])) {
+  for (const file of new Set([...files.keys(), ...(fs01Meta ? [fs01Meta.path, fs01Postflight, fs01Meta.companion] : [])])) {
     const tree = readGit(['ls-tree', '-z', commit, '--', file]).toString('utf8');
     requireProof(/^100644 blob [a-f0-9]{40}\t/.test(tree) && tree.split('\t')[1] === file + '\0',
       'MIGRATION_TREE_ENTRY_INVALID');
@@ -133,9 +140,9 @@ export function selectForwardSource({ base, commit, changes, readGit, intent }) 
   if (existingFs01) requireProof(readGit(['show', `${base}:${path}`]).equals(bytes), 'MIGRATION_BYTES_MISMATCH');
   requireProof(Buffer.isBuffer(bytes) && bytes.length > 0, 'MIGRATION_BYTES_MISSING');
   const digest = sha256(bytes);
-  requireProof(!isFs01 || digest === FS01.sha256, 'MIGRATION_BYTES_MISMATCH');
+  requireProof(!fs01Meta || digest === fs01Meta.sha256, 'MIGRATION_BYTES_MISMATCH');
   return { path, filename: path.split('/').at(-1), bytes, sha256: digest,
-    ...(isFs01 ? { postflightScope: FS01.id } : {}) };
+    ...(fs01Meta ? { postflightScope: fs01Meta.id } : {}) };
 }
 
 // The caller reads the reviewed bytes from immutable Git and supplies the

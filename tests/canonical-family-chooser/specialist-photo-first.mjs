@@ -90,6 +90,7 @@ export async function verifySpecialistPhotoFirst(db) {
 
   await db.exec('reset role');
   await db.exec(readFileSync('supabase/forward-migrations/automatic-upload-session-rotation/supabase/migrations/20261204180114_automatic_upload_session_rotation.sql', 'utf8'));
+  await db.exec(readFileSync('supabase/forward-migrations/automatic-upload-session-rotation/supabase/migrations/20261204211000_renewable_upload_session_budget.sql', 'utf8'));
   const rotationOwner = randomUUID();
   await db.query('insert into auth.users values($1)', [rotationOwner]);
   const goodsSlug = await scalar('select slug from app_security.ordinary_goods_contracts_v3 where enabled order by slug limit 1');
@@ -160,17 +161,52 @@ export async function verifySpecialistPhotoFirst(db) {
   await actor(cappedOwner);
   const lastLive = (await goods(randomUUID(), 'create')).session.id;
   await db.exec('reset role');
+  const oldReplayId = randomUUID();
   await db.query(
     'insert into app_security.retired_posting_session_ids(id,owner_id,tablet,protected) select gen_random_uuid(),$1,false,false from generate_series(1,9999)',
     [cappedOwner],
   );
+  await db.query(
+    'insert into app_security.retired_posting_session_ids(id,owner_id,tablet,protected) values($1,$2,false,false)',
+    [oldReplayId, cappedOwner],
+  );
+  const protectedId = randomUUID();
+  await db.query('insert into app_security.retired_posting_session_ids(id,owner_id,tablet,protected) values($1,$2,false,true)', [protectedId, cappedOwner]);
+  await actor(cappedOwner);
+  assert.equal((await goods(lastLive, 'create')).session.id, lastLive);
+  // 10,000+ retired history rows no longer permanently block allocation when budget remains.
+  const postHistoryId = (await goods(randomUUID(), 'create')).session.id;
+  assert.ok(postHistoryId && postHistoryId !== lastLive);
+  await db.exec('reset role');
+  // Deleting a session retains all replay identifiers (no pruning) even past 2,000+ retired rows.
+  await db.query("update public.posting_upload_sessions set created_at=now()-interval '31 days', cleanup_after=now()-interval '1 second' where id=$1", [postHistoryId]);
+  await db.exec('set role service_role');
+  await scalar("select public.posting_v2_cleanup('claim')");
+  await scalar("select public.posting_v2_cleanup('ack',$1)", [postHistoryId]);
+  await db.exec('reset role');
+  assert.equal(await scalar('select count(*)::int from app_security.retired_posting_session_ids where owner_id=$1 and not protected', [cappedOwner]), 10001);
+  assert.equal(await scalar('select count(*)::int from app_security.retired_posting_session_ids where owner_id=$1 and protected and id=$2', [cappedOwner, protectedId]), 1);
+  await actor(cappedOwner);
+  await assert.rejects(() => goods(oldReplayId, 'create'), /UPLOAD_SESSION_EXPIRED/);
+  await assert.rejects(() => goods(postHistoryId, 'create'), /UPLOAD_SESSION_EXPIRED/);
+  await assert.rejects(() => goods(protectedId, 'create'), /UPLOAD_SESSION_PROTECTED/);
+  await db.exec('reset role');
+  // Exhausting the renewable allocation budget blocks new sessions but preserves live idempotent retries.
+  await db.query('update app_security.posting_session_allocation_budgets set tokens = 0, refilled_at = now() where owner_id = $1', [cappedOwner]);
   await actor(cappedOwner);
   assert.equal((await goods(lastLive, 'create')).session.id, lastLive);
   await assert.rejects(() => goods(randomUUID(), 'create'), /UPLOAD_SESSION_HISTORY_LIMIT/);
   await assert.rejects(() => scalar('select count(*) from app_security.retired_posting_session_ids'), /permission denied/);
+  await assert.rejects(() => scalar('select count(*) from app_security.posting_session_allocation_budgets'), /permission denied/);
+  // Advancing the refill clock renews the allocation budget (50/24h => 1 token per 1728s).
+  await db.exec('reset role');
+  await db.query("update app_security.posting_session_allocation_budgets set refilled_at = now() - interval '30 minutes' where owner_id = $1", [cappedOwner]);
+  await actor(cappedOwner);
+  assert.ok((await goods(randomUUID(), 'create')).session.id);
   await db.exec('reset role');
   await db.query('delete from auth.users where id=$1', [cappedOwner]);
   assert.equal(await scalar('select count(*)::int from app_security.retired_posting_session_ids where owner_id=$1', [cappedOwner]), 0);
+  assert.equal(await scalar('select count(*)::int from app_security.posting_session_allocation_budgets where owner_id=$1', [cappedOwner]), 0);
   await db.query("update public.posting_upload_sessions set cleanup_after=now()-interval '1 second' where id=$1", [lastLive]);
   await db.exec('set role service_role');
   await scalar("select public.posting_v2_cleanup('claim')");

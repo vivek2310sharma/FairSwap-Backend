@@ -197,6 +197,32 @@ test('FS-01 rehearses the existing posting schema and rejects trigger and grant 
   } finally { await db.close(); }
 });
 
+test('FS-01 renewable budget rehearses on top of 20261204180114 and rejects budget table drift', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { FS01_BUDGET, fs01BudgetProbeSql, setupFs01BudgetRehearsal } = await import('../../scripts/release/fs01-delivery.mjs');
+  const { PGlite } = await import(pathToFileURL(resolve(process.env.FSW_PGLITE_MODULE ??
+    'tests/ratings/node_modules/@electric-sql/pglite/dist/index.js')).href);
+  const db = new PGlite();
+  try {
+    await setupFs01BudgetRehearsal(sql => db.exec(sql));
+    const status = async () => Object.values((await db.query(fs01BudgetProbeSql())).rows[0])[0];
+    assert.equal(await status(), 'absent');
+    await db.exec(readFileSync(FS01_BUDGET.path, 'utf8'));
+    assert.equal(await status(), 'secure');
+    for (const drift of [
+      'grant select on app_security.posting_session_allocation_budgets to service_role',
+      'alter table app_security.posting_session_allocation_budgets disable row level security',
+      'grant select on app_security.retired_posting_session_ids to service_role',
+      'alter table app_security.retired_posting_session_ids disable row level security',
+    ]) {
+      await db.exec('begin');
+      await db.exec(drift);
+      assert.equal(await status(), 'unsafe', drift);
+      await db.exec('rollback');
+    }
+  } finally { await db.close(); }
+});
+
 test('reviewed FS-01 nested source permits its exact companion and read-only postflight only', async () => {
   const { readFileSync } = await import('node:fs');
   const { FS01, FS01_POSTFLIGHT } = await import('../../scripts/release/fs01-delivery.mjs');
@@ -226,4 +252,26 @@ test('reviewed FS-01 nested source permits its exact companion and read-only pos
   assert.throws(() => selectRoutineTest(fixture(selected + 'M\0tests/ordinary-goods/fixture.mjs\0')), /PROTECTED_PATH/);
   assert.throws(() => selectRoutineTest(fixture(selected, '120000')), /TREE_ENTRY_INVALID/);
   assert.throws(() => selectRoutineTest(fixture(selected.replace('M\0' + FS01.companion, 'D\0' + FS01.companion))), /PROTECTED_PATH/);
+
+  const { FS01_BUDGET, FS01_BUDGET_POSTFLIGHT } = await import('../../scripts/release/fs01-delivery.mjs');
+  const budgetSelected = `A\0${FS01_BUDGET.path}\0M\0${FS01_BUDGET.companion}\0A\0${FS01_BUDGET_POSTFLIGHT}\0M\0${intent}\0`;
+  const budgetFixture = () => ({
+    commit,
+    readGit: ([command, ...args]) => {
+      if (command === 'rev-parse') return Buffer.from('b'.repeat(40));
+      if (command === 'diff') return Buffer.from(budgetSelected);
+      if (command === 'ls-tree') return Buffer.from(`100644 blob ${commit}\t${args.at(-1)}\0`);
+      if (command === 'show' && args[0].endsWith(':' + intent))
+        return Buffer.from(JSON.stringify({ ...authorization, sourceCommit: 'b'.repeat(40), migration: FS01_BUDGET.path, newRelation: FS01_BUDGET.relation }));
+      if (command === 'show' && args[0].endsWith(':' + FS01_BUDGET.path)) return readFileSync(FS01_BUDGET.path);
+      assert.fail(command);
+    },
+  });
+  const budgetPlan = selectRoutineTest(budgetFixture());
+  assert.equal(budgetPlan.approvedSha, FS01_BUDGET.sha256);
+  assert.equal(budgetPlan.postflightScope, FS01_BUDGET.id);
+  await assert.rejects(executeRoutineTest(budgetPlan, {
+    withWriter: (_project, task) => task(),
+    readLedger: () => baseline,
+  }), /ROUTINE_FS01_PREREQUISITE_MISSING/);
 });
