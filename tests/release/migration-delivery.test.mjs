@@ -360,3 +360,25 @@ test('protected Production follows Test artifact authentication and existing pos
   assert.match(production, /needs: \[verify, test, verify_test\]/);
   assert.ok(production.includes("needs.test.result == 'success' && needs.verify_test.result == 'success' &&\n      needs.verify_test.outputs.authenticated_artifact_id != '' &&"));
 });
+
+test('FS-01 coordination gates Production on the exact Test postflight and verified Web staging', async () => {
+  const { FS01 } = await import('../../scripts/release/fs01-delivery.mjs');
+  const approved = { ...approval, migration: FS01.sha256 };
+  const receipts = [];
+  let stage;
+  while ((stage = nextDeliveryStep(approved, receipts)).environment !== 'FairSwapProd') {
+    const receipt = { ...stage, runId: approved.runId, status: 'success' };
+    if (stage.name === 'migration') {
+      assert.throws(() => nextDeliveryStep(approved, [...receipts, receipt]), /DELIVERY_MIGRATION_POSTFLIGHT_MISMATCH/);
+      Object.assign(receipt, { postflightVerified: true, statementsSha256: FS01.statementsSha256 });
+    }
+    if (stage.name === 'web-deploy' || stage.name === 'verify') receipt.deploymentId = 'staging-fs01';
+    receipts.push(receipt);
+  }
+  assert.equal(receipts.at(-1).name, 'verify');
+  assert.equal(receipts.at(-1).environment, 'FairSwapTest');
+  assert.equal(stage.postflightScope, FS01.id);
+  assert.throws(() => nextDeliveryStep(approved, [...receipts, {
+    ...stage, runId: approved.runId, status: 'success', postflightVerified: true, statementsSha256: 'a'.repeat(64),
+  }]), /DELIVERY_MIGRATION_POSTFLIGHT_MISMATCH/);
+});

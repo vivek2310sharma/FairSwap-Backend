@@ -1,3 +1,4 @@
+import {FS01, fs01ProbeSql} from './fs01-delivery.mjs';
 import {DATABASE_PARITY_SCOPE, DATABASE_PARITY_POSTFLIGHT_KEYS, databaseParityPostflightSql} from './post-ad-database-parity.mjs';
 import {releaseV3Leaf, releaseV3GoodsBatch} from './v3-leaf-release.mjs';
 // Reusable Supabase CLI release and postflight verification script.
@@ -394,6 +395,14 @@ export async function verifyRemotePostflight(environment, candidateId, psqlUrl, 
       )::text;
       COMMIT;`, psqlUrl, env, runner, 'postflight_sql').trim();
     if (verified !== 'true') throw new Error('UNIFIED_AUTH_POSTFLIGHT_FAILED');
+    return {status: 'verified'};
+  }
+  if (candidate.id === FS01.id) {
+    const status = psqlQuery(`BEGIN READ ONLY; SET LOCAL statement_timeout = '15s';
+${fs01ProbeSql()}
+COMMIT;`,
+      psqlUrl, env, runner, 'postflight_sql').trim();
+    if (status !== 'secure') throw new Error('FS01_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
   if (candidate.id === 'specialist-photo-first') {
@@ -1733,6 +1742,7 @@ export async function releaseReusable({
   }
   const idvRequired = candidateId === IDV_DIGILOCKER_REQUIRED_CANDIDATE;
   const accountSecurityEmail = candidate.accountSecurityEmail === true;
+  const fs01 = candidate.id === FS01.id;
   const specialistPhotoFirst = candidate.id === 'specialist-photo-first';
   // Production only runs as automatic promotion of a successful Test dispatch.
   if (accountSecurityEmail && environment === 'FairSwapProd' && context.TARGET !== 'test')
@@ -1784,12 +1794,13 @@ export async function releaseReusable({
   const stagePlan = (databaseParity || gateway) ? planDispatch({candidateId, target: 'test', context})
     : (candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity) ? planDispatch({candidateId,
     target: environment === 'FairSwapProd' ? 'production' : 'test',
-    inputs: {test_catalogue_run_id: context.TEST_CATALOGUE_RUN_ID}, context,
+    inputs: {test_catalogue_run_id: context.TEST_CATALOGUE_RUN_ID, web_staging_sha: context.WEB_STAGING_SHA}, context,
   }) : assertStageInputs(candidate, environment, context);
   let familyTestLedger;
   if ((candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease) && environment === 'FairSwapProd') {
     const receipts = await requireStageEvidence(stagePlan.priorRuns, context, fetcher);
     familyTestLedger = receipts.test_catalogue_run_id?.ledgerStatementsSha256;
+    if (fs01) await verifyTabletsV2Web(stagePlan, context, fetcher, receipts.test_catalogue_run_id);
     if (!SHA256.test(familyTestLedger ?? '')) throw new Error(candidate.canonicalFamilyChooser ? 'FAMILY_CHOOSER_TEST_LEDGER_EVIDENCE_REQUIRED' : 'REMAINING_CATEGORIES_TEST_LEDGER_EVIDENCE_REQUIRED');
   }
 
@@ -1968,9 +1979,20 @@ export async function releaseReusable({
       idvInstalledAttestation = true;
     } else if (pinned) {
       // Receipt recovery requires independently pinned CLI statements.
-      if (isAlreadyApplied && !sqlPromotion && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !specialistPhotoFirst)
+      if (isAlreadyApplied && !sqlPromotion && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !specialistPhotoFirst && !fs01)
         throw new Error(`REUSABLE_RELEASE_${label}_ALREADY_RECORDED`);
       ledgerBefore = readLedger();
+      if (fs01) {
+        const prerequisite = ledgerBefore.find(row => row.version === FS01.prerequisite);
+        if (prerequisite?.statementsSha256 !== getCandidate('specialist-photo-first').statementsSha256)
+          throw new Error('FS01_PREREQUISITE_LEDGER_MISMATCH');
+        const status = psqlQuery(`BEGIN READ ONLY; SET LOCAL statement_timeout = '15s';
+${fs01ProbeSql()}
+COMMIT;`,
+          psqlUrl, env, runner, 'postflight_sql').trim();
+        if (status !== (isAlreadyApplied ? 'secure' : 'absent'))
+          throw new Error('FS01_SCHEMA_STATE_MISMATCH');
+      }
       if (isAlreadyApplied) {
         // Receipt recovery is read-only: insist on the pinned CLI ledger row and
         // independently verified Test-to-Production statements digest.
@@ -2091,7 +2113,7 @@ export async function releaseReusable({
     if (idvInstalledAttestation) {
       status = 'ALREADY_INSTALLED_VERIFIED';
       dryRunPending = [];
-    } else if ((environment === 'FairSwapTest' || sqlPromotion || candidate.strict || accountSecurityEmail || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || specialistPhotoFirst) && isAlreadyApplied) {
+    } else if ((environment === 'FairSwapTest' || sqlPromotion || candidate.strict || accountSecurityEmail || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || specialistPhotoFirst || fs01) && isAlreadyApplied) {
       // Support resumption for FairSwapTest if already applied: verify ledger, exact SQL hash, and postflight
       phase = 'postflight';
       const postflightResult = await verifyRemotePostflight(environment, candidateId, psqlUrl, env, runner, catalogueBefore);
@@ -2211,6 +2233,8 @@ export async function releaseReusable({
         ledgerStatementsSha256 = verifyTabletsLedger(ledgerBefore, readLedger(), candidate);
         if (sqlPromotion && ledgerStatementsSha256 !== candidate.statementsSha256)
           throw new Error('REUSABLE_RELEASE_SQL_PROMOTION_SOURCE_LEDGER_MISMATCH');
+        if (fs01 && ledgerStatementsSha256 !== candidate.statementsSha256)
+          throw new Error('FS01_SOURCE_LEDGER_MISMATCH');
         if (specialistPhotoFirst && ledgerStatementsSha256 !== candidate.statementsSha256)
           throw new Error('SPECIALIST_PHOTO_FIRST_SOURCE_LEDGER_MISMATCH');
         if (candidate.canonicalFamilyChooser && ledgerStatementsSha256 !== candidate.statementsSha256)
@@ -2256,6 +2280,7 @@ export async function releaseReusable({
       status,
       dryRunPending,
       postflightVerified: true,
+      ...(fs01 ? {postflightScope: FS01.id, releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT} : {}),
       ...(accountSecurityEmail ? {postflightScope:'confirmed-signup-security-email-rls-and-queue'} : {}),
       ...(sqlPromotion ? {
         postflightScope: sqlPromotion,

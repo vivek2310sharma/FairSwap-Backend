@@ -1,3 +1,4 @@
+import {FS01} from './fs01-delivery.mjs';
 // Accessories V1 release gates: ledger ordering, live preflight, strict read-only postflight, stage evidence.
 import {inflateRawSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
@@ -375,6 +376,8 @@ const RECEIPT_CHAIN = {
   'canonical-family-chooser-v1|test': [],
   'remaining-categories-launch-v1|test': [],
   'post-ad-quality-release|test': [],
+  [FS01.id + '|test']: [],
+  [FS01.id + '|prod']: ['test_catalogue_run_id'],
   'specialist-photo-first|test': [],
   'specialist-photo-first|prod': ['test_catalogue_run_id'],
   'post-ad-family-photo-parity|test': [],
@@ -396,7 +399,7 @@ const RECEIPT_CHAIN = {
   'wearables-v1-activation|prod': []
 };
 // Candidates whose receipts must carry the installed-statements ledger hash (Test→Production byte identity).
-export const usesLedgerHash = candidate => Boolean(candidate.verifiedSqlPromotion) || ['canonical-family-chooser-v1', 'remaining-categories-launch-v1', 'post-ad-quality-release', 'specialist-photo-first', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'tablets-v2-catalogue', 'wearables-v11-catalogue', 'taxonomy-v2-foundation', 'taxonomy-v2-catalogue', 'unified-auth-v1'].includes(candidate.id) || /^(tablets|wearables)-v1-/.test(candidate.id);
+export const usesLedgerHash = candidate => Boolean(candidate.verifiedSqlPromotion) || ['canonical-family-chooser-v1', 'remaining-categories-launch-v1', 'post-ad-quality-release', FS01.id, 'specialist-photo-first', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'tablets-v2-catalogue', 'wearables-v11-catalogue', 'taxonomy-v2-foundation', 'taxonomy-v2-catalogue', 'unified-auth-v1'].includes(candidate.id) || /^(tablets|wearables)-v1-/.test(candidate.id);
 
 // Minimal bounded ZIP reader for the single GitHub artifact archive (stored or deflate entries only).
 export function readZipEntries(buf) {
@@ -460,13 +463,14 @@ export function validateReceipt(p, c, files, {originalChain = false} = {}) {
     version: r.migrationVersion === candidate.version && r.migrationFile === candidate.filename,
     hash: r.migrationSha256 === candidate.sha256 &&
       (!usesLedgerHash(candidate) || /^[a-f0-9]{64}$/.test(r.ledgerStatementsSha256 ?? '')) &&
-      (candidate.id !== 'specialist-photo-first' || r.ledgerStatementsSha256 === candidate.statementsSha256),
+      (!['specialist-photo-first', FS01.id].includes(candidate.id) || r.ledgerStatementsSha256 === candidate.statementsSha256),
     environment: r.environment === env && r.projectRef === PROJECT_REFS[env],
     commit: r.reviewedCommit === c.GITHUB_SHA,
     run: String(r.releaseWorkflowRun) === p.runId,
-    postflight: r.postflightVerified === true && RECEIPT_STATUSES.includes(r.status),
+    postflight: r.postflightVerified === true && RECEIPT_STATUSES.includes(r.status) &&
+      (candidate.id !== FS01.id || r.postflightScope === FS01.id),
     stage: r.stage === candidate.stage,
-    web: ['tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id) && p.environment === 'prod'
+    web: [FS01.id, 'tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id) && p.environment === 'prod'
       ? SHA40.test(r.webStagingSha ?? '') && r.webStagingSha === c.WEB_STAGING_SHA
       : (r.webStagingSha ?? null) === stagingWeb,
     chain: Array.isArray(r.priorRuns) && r.priorRuns.length === chain.length && chain.every((key, i) => {
@@ -528,6 +532,35 @@ const MAX_CHAIN_DEPTH = 3;
 // must still verify the live ledger and state before using the recovered evidence.
 // `ancestorPolicy` (a Set of `${candidateId}|${environment}|${key}`) is a separate opt-in used only by Wearables;
 // it never applies to a tuple outside the set and defaults to none.
+async function readFs01RoutineEvidence(base, run, context, fetcher) {
+  const name = `routine-test-${run.id}-${run.run_attempt}`;
+  const data = await getJson(`${base}/artifacts?name=${name}&per_page=100`, context.GITHUB_TOKEN, fetcher);
+  const a = data.artifacts?.[0];
+  const url = `https://api.github.com/repos/${BACKEND}/actions/artifacts/${a?.id}/zip`;
+  if (data.total_count !== 1 || data.artifacts?.length !== 1 || a?.name !== name || a.expired !== false ||
+    !ID.test(String(a.id)) || a.archive_download_url !== url ||
+    a.workflow_run?.id !== run.id || a.workflow_run?.head_sha !== run.head_sha) {
+    fail('EVIDENCE_RECEIPT_MISSING', 'FS-01 routine Test');
+  }
+  const bytes = await downloadArtifact(url, context.GITHUB_TOKEN, fetcher);
+  if (a.digest !== `sha256:${createHash('sha256').update(bytes).digest('hex')}`) {
+    fail('RECEIPT_CONTENT_INVALID', 'FS-01 routine artifact digest');
+  }
+  const file = readZipEntries(bytes).get('routine-test-receipt.json');
+  let r;
+  try { r = JSON.parse(file.toString('utf8')); }
+  catch { fail('RECEIPT_CONTENT_INVALID', 'FS-01 routine receipt'); }
+  if (r?.environment !== 'FairSwapTest' || r.project !== PROJECT_REFS.FairSwapTest ||
+    r.commit !== context.GITHUB_SHA || r.releaseRun !== String(run.id) || r.releaseAttempt !== String(run.run_attempt) ||
+    !Number.isSafeInteger(r.ciRun) || r.ciRun < 1 || !Number.isSafeInteger(r.ciAttempt) || r.ciAttempt < 1 ||
+    r.migrationFile !== FS01.path.split('/').at(-1) || r.candidateSha256 !== FS01.sha256 ||
+    r.statementsSha256 !== FS01.statementsSha256 || r.postflightScope !== FS01.id || r.postflightVerified !== true ||
+    !['apply-pending', 'verify-installed'].includes(r.cliDecision) || !Number.isFinite(Date.parse(r.timestamp))) {
+    fail('RECEIPT_CONTENT_INVALID', 'FS-01 routine receipt');
+  }
+  return { ...r, ledgerStatementsSha256: r.statementsSha256 };
+}
+
 export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allowFoundationAncestors = false, ancestorPolicy = null} = {}, depth = 0) {
   const receipts = {};
   if (depth > MAX_CHAIN_DEPTH) fail('EVIDENCE_RUN_NOT_VERIFIED', 'chain depth');
@@ -542,7 +575,9 @@ export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allow
     const allowAncestor = (allowFoundationAncestors && candidate.id === FOUNDATION
       && p.key === `${p.environment}_foundation_run_id` && ['test', 'prod'].includes(p.environment))
       || isWearablesTestFoundation || policyAncestor;
-    if (run.path !== WORKFLOW_PATH || run.head_branch !== 'main' || run.event !== 'workflow_dispatch'
+    const fs01Routine = candidate.id === FS01.id && p.environment === 'test' &&
+      p.key === 'test_catalogue_run_id' && run.event === 'workflow_run';
+    if (run.path !== WORKFLOW_PATH || run.head_branch !== 'main' || (run.event !== 'workflow_dispatch' && !fs01Routine)
       || run.status !== 'completed' || run.conclusion !== 'success'
       || (historical && !allowAncestor)) {
       fail('EVIDENCE_RUN_NOT_VERIFIED', p.key);
@@ -555,6 +590,10 @@ export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allow
         || run.triggering_actor?.login !== 'vivek2310sharma'
         || !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1)) {
       fail('EVIDENCE_RUN_NOT_VERIFIED', p.key);
+    }
+    if (fs01Routine) {
+      receipts[p.key] = await readFs01RoutineEvidence(base, run, c, fetcher);
+      continue;
     }
     if (historical) await verifyFoundationSource(candidate, run.head_sha, c.GITHUB_SHA, c.GITHUB_TOKEN, fetcher);
 
@@ -579,7 +618,8 @@ export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allow
       if ((policyAncestor || isWearablesTestFoundation) && receipt.recoveredFoundationCommit !== undefined) {
         fail('RECEIPT_CONTENT_INVALID', `${p.key}:release result`);
       }
-      if (immutable && (receipt.webProductionSha !== null
+      if (immutable && ((candidate.id === FS01.id && receipt.releaseWorkflowAttempt !== String(run.run_attempt))
+        || receipt.webProductionSha !== null
         || (receipt.recoveredFoundationCommit !== undefined &&
           (!SHA40.test(receipt.recoveredFoundationCommit) || receipt.recoveredFoundationCommit === run.head_sha
             || receipt.status !== 'ALREADY_APPLIED_VERIFIED' || (candidate.id === FOUNDATION ? p.environment !== 'prod' : p.environment !== 'test')))

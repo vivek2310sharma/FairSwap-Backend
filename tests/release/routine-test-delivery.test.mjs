@@ -170,3 +170,60 @@ test('target default grants require an explicit client revocation before hosted 
     await Promise.all([target.close(), local.close()]);
   }
 });
+
+test('FS-01 rehearses the existing posting schema and rejects trigger and grant drift', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { FS01, fs01ProbeSql, setupFs01Rehearsal } = await import('../../scripts/release/fs01-delivery.mjs');
+  const { PGlite } = await import(pathToFileURL(resolve(process.env.FSW_PGLITE_MODULE ??
+    'tests/ratings/node_modules/@electric-sql/pglite/dist/index.js')).href);
+  const db = new PGlite();
+  try {
+    await setupFs01Rehearsal(sql => db.exec(sql));
+    const status = async () => Object.values((await db.query(fs01ProbeSql())).rows[0])[0];
+    assert.equal(await status(), 'absent');
+    await db.exec(readFileSync(FS01.path, 'utf8'));
+    assert.equal(await status(), 'secure');
+    for (const drift of [
+      'alter table public.posting_upload_sessions disable trigger remember_posting_session_id',
+      'grant execute on function app_security.make_posting_session_room(uuid,boolean) to authenticated',
+      'grant select on app_security.retired_posting_session_ids to service_role',
+      'alter table app_security.retired_posting_session_ids disable row level security',
+    ]) {
+      await db.exec('begin');
+      await db.exec(drift);
+      assert.equal(await status(), 'unsafe', drift);
+      await db.exec('rollback');
+    }
+  } finally { await db.close(); }
+});
+
+test('reviewed FS-01 nested source permits its exact companion and read-only postflight only', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { FS01, FS01_POSTFLIGHT } = await import('../../scripts/release/fs01-delivery.mjs');
+  const selected = `A\0${FS01.path}\0M\0${FS01.companion}\0A\0${FS01_POSTFLIGHT}\0M\0${intent}\0`;
+  const fixture = (changes = selected, mode = '100644', sourceCommit = 'b'.repeat(40)) => ({
+    commit,
+    readGit: ([command, ...args]) => {
+      if (command === 'rev-parse') return Buffer.from('b'.repeat(40));
+      if (command === 'diff') return Buffer.from(changes);
+      if (command === 'ls-tree') return Buffer.from(`${mode} blob ${commit}\t${args.at(-1)}\0`);
+      if (command === 'show' && args[0].endsWith(':' + intent))
+        return Buffer.from(JSON.stringify({ ...authorization, sourceCommit, migration: FS01.path, newRelation: FS01.relation }));
+      if (command === 'show' && args[0].endsWith(':' + FS01.path)) return readFileSync(FS01.path);
+      assert.fail(command);
+    },
+  });
+  const plan = selectRoutineTest(fixture());
+  assert.equal(plan.approvedSha, FS01.sha256);
+  assert.equal(plan.postflightScope, FS01.id);
+  const markerOnly = `M\0${intent}\0`;
+  assert.equal(selectRoutineTest(fixture(markerOnly)).approvedSha, FS01.sha256);
+  assert.throws(() => selectRoutineTest(fixture(markerOnly, '100644', 'c'.repeat(40))), /PROTECTED_PATH/);
+  await assert.rejects(executeRoutineTest(plan, {
+    withWriter: (_project, task) => task(),
+    readLedger: () => baseline,
+  }), /ROUTINE_FS01_PREREQUISITE_MISSING/);
+  assert.throws(() => selectRoutineTest(fixture(selected + 'M\0tests/ordinary-goods/fixture.mjs\0')), /PROTECTED_PATH/);
+  assert.throws(() => selectRoutineTest(fixture(selected, '120000')), /TREE_ENTRY_INVALID/);
+  assert.throws(() => selectRoutineTest(fixture(selected.replace('M\0' + FS01.companion, 'D\0' + FS01.companion))), /PROTECTED_PATH/);
+});

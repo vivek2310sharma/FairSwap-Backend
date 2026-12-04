@@ -1,3 +1,4 @@
+import {FS01} from './fs01-delivery.mjs';
 // Reusable Supabase candidate registry and validation
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -115,6 +116,13 @@ const V3_BATCHES = Object.freeze(Object.fromEntries(['activate','deactivate'].ma
 })));
 
 export const CANDIDATES = Object.freeze({
+  [FS01.id]: Object.freeze({
+    id: FS01.id, version: '20261204180114', filename: FS01.path.split('/').at(-1),
+    path: FS01.path, sha256: FS01.sha256, statementsSha256: FS01.statementsSha256,
+    description: 'Rotate temporary photo sessions and preserve cleanup replay and submission evidence',
+    postAdQualityRelease: true, stage: 'catalogue', autoPromote: false,
+    requiredLedgerVersions: Object.freeze([FS01.prerequisite]),
+  }),
   'specialist-photo-first': Object.freeze({
     id: 'specialist-photo-first', version: '20261202120000',
     filename: '20261202120000_specialist_photo_first.sql',
@@ -620,6 +628,7 @@ export function candidateFamily(candidate) {
 }
 
 export function webPin(candidate) {
+  if (candidate.id === FS01.id) return { ...ACCESSORIES_WEB, stagingSha: null };
   const pin = WEB_PINS[candidateFamily(candidate)];
   if (!pin) throw new Error(`REUSABLE_RELEASE_NO_WEB_PIN: ${candidate.id}`);
   return pin;
@@ -829,7 +838,10 @@ export function planDispatch({candidateId, target = 'test', inputs = {}, context
     need(target !== 'production' || RUN_ID.test(inputs.test_catalogue_run_id ?? ''), 'POST_AD_QUALITY_TEST_EVIDENCE_REQUIRED');
     const priorRuns = target === 'production'
       ? [{key: 'test_catalogue_run_id', runId: inputs.test_catalogue_run_id, candidateId, environment: 'test'}] : [];
-    return {candidate, target, priorRuns, webStagingSha: null, webProductionSha: null};
+    const coordinated = candidateId === FS01.id && target === 'production';
+    need(!coordinated || /^[a-f0-9]{40}$/.test(inputs.web_staging_sha ?? ''), 'FS01_WEB_STAGING_SHA_REQUIRED');
+    return {candidate, target, priorRuns,
+      webStagingSha: coordinated ? inputs.web_staging_sha : null, webProductionSha: null};
   }
   if (candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch) {
     need(target !== 'adopt', candidate.canonicalFamilyChooser ? 'FAMILY_CHOOSER_INVALID_TARGET' : 'REMAINING_CATEGORIES_INVALID_TARGET');
