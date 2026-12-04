@@ -12,7 +12,7 @@ Historical stage assignments and one-off approvals do not grant current authorit
 - Follow the latest explicit human instruction. Plans, repository files and passing checks never authorize the next step; approval for a scoped task covers only that scope.
 - Read before work: `docs/operations/POINT1_SOURCE_BOUNDARY_AND_OWNER_ACTION.md`, `docs/operations/BACKEND_ONLY_RELEASE_CUTOVER.md`, `docs/operations/DEPLOYMENT_OWNERSHIP.md`, and `docs/extraction/POINT1_BASELINE.md`. For release credentials and visibility-independent releases, follow `docs/operations/GITHUB_FREE_PRIVATE_RELEASE.md`.
 - Backend `main` is the integration branch. Keep `backend-ci-success` as the aggregate and verify actual branch enforcement before relying on it.
-- Merging does not deploy anything.
+- Merging alone never authorizes hosted writes. The routine Test trigger requires an exact owner-authorized merged commit, explicit marker, reviewed Test-only intent and successful CI. Keep it unused until the authorized pilot.
 
 ## Ownership and deployment authority
 
@@ -23,16 +23,16 @@ Historical stage assignments and one-off approvals do not grant current authorit
 
 ## Environments and migrations
 
-| Environment | Project ref | Applied migrations |
+| Environment | Project ref | Historical baseline (18 October 2026; not current ledger) |
 |---|---|---|
 | Production (FairSwapProd, PG 17.6) | `kriuhwppxgxsyyrbjsau` | 52 = 45 baseline + 7 forward-only (final `20261017205807`) |
 | Test (FairSwapTest) | `wpppxlnbzqynvhpeuavd` | 61 = 58 source + 3 Test-only |
 | This repo `supabase/migrations/` | n/a | 58, immutable |
 
 - The 58 files are immutable: names, order and exact bytes, pinned by `docs/extraction/MIGRATION_MANIFEST.sha256` (digest `eb2dfee7…1dd`). Do not edit, rename, add, remove or reorder them; CI fails if you do. New database work is a new, separately approved, forward-only, environment-specific migration, tested on Test first.
-- **Never run `supabase db push` (or any apply) from the raw 58-file directory against Production or Test.** Production is built from an isolated workspace of the 45 baseline files plus 7 forward files renamed to CLI-issued versions and checked against `releases/production/category-foundation-v1/forward-migration-plan.json` and the receipt `production-deployment-20261018.json` (authoritative; the plan and `manifest.json` carry historical statuses). Verify with `node scripts/release/verify-production-52-baseline.mjs <absolute isolated workspace>` (no SQL, no network; refuses the Backend root).
+- **Never run `supabase db push` (or any apply) from the raw 58-file directory against Production or Test.** The historical October Production release was built from an isolated workspace of the 45 baseline files plus 7 forward files renamed to CLI-issued versions and checked against `releases/production/category-foundation-v1/forward-migration-plan.json` and the receipt `production-deployment-20261018.json` (authoritative for that historical release only; the plan and `manifest.json` carry historical statuses). Verify with `node scripts/release/verify-production-52-baseline.mjs <absolute isolated workspace>` (no SQL, no network; refuses the Backend root).
 - Test-only and never for Production: `enable_test_*` migrations (two-wheeler, car, property, family submission), `20261011092234_test_family_submission_v1`, `20261012120000_post_ad_current_base_compatibility` (source-review proposal, not applied), `20261010214201_staff_listing_review_context`, and everything under `releases/test-only/` (those are receipts, not auto-run migrations). Production's finalizer intentionally differs from Test's; never copy the Test function to Production.
-- Production has Cars, Two-Wheelers and Property hidden and disabled (publication guards block review and publication). Do not activate categories or flip `releaseGates`.
+- Historical category rollout snapshots are not current flag evidence. Preserve publication guards; do not activate categories or flip `releaseGates` without explicit authorization.
 - Production changes require isolated environment-specific history, reviewed forward-only candidates, applicable recovery prerequisites, compatibility and negative tests, and authenticated Test evidence. Preserve the release-specific postflight and rollback or forward-fix procedure. The historical 52-version receipt applies to its recorded release.
 - New migrations follow the existing hardening header: `begin; set local lock_timeout='5s'; set local statement_timeout='30s';`.
 - No hosted SQL, migration, reset, Auth, Storage, Vault, worker-activation or deployment operation without explicit authorization. Never query or change hosted config (including the moderation switch) as part of repository work.
@@ -68,7 +68,7 @@ corepack pnpm test:unit           # discover unit tests with network blocked
 The stable aggregate is `backend-ci-success`. Quality and unit verification, the native PG17 suites and applicable Docker PG15 jobs execute independently. The `changes` classifier permits PG15 skips only for proven allowlisted prose edits. Existing compatibility contexts continue to be required by the aggregate.
 
 - Vitest discovers `src/__tests__/**/*.test.ts` and `tests/unit/**/*.test.ts`. Strict typechecking includes both directories. The report verifier checks every discovered file, assertion totals, and zero failures or skips. The network-blocking setup remains byte-pinned by the toolchain and verifier. Tests use mocked clients with no hosted environment variables.
-- Keep exact push CI and the existing owner-authorized workflow during #203 validation. The offline delivery checks exercise equivalent-CI eligibility, exact receipts, environment-specific ledgers, ordering and retries. They grant no hosted authority.
+- Keep exact-commit `backend-ci-success`. `scripts/ci/reuse-pr.mjs` authenticates full passing PR evidence for the same reviewed tree and inputs; missing or changed proof triggers full applicable CI. Live reuse is proven by #203. The existing protected release workflow remains authorized; the routine Test migration path awaits a genuine approved pilot. Coordinated Production delivery remains incomplete. Notify #203 before coding the next real migration. Delivery tests grant no hosted authority.
 - Adding a pgTAP file or changing a plan count requires updating `requiredSuites` in `scripts/ci/verify-db-results.mjs` (9 suites, 270 assertions). `schema_email_outbox.test.sql` is deliberately excluded (its standalone run FAILED: 34 planned, 32 authored, 31 emitted); do not call it passing.
 - `scripts/ci/run-local-db.sh` needs native Linux amd64, Docker 28+, and `sudo iptables`/`nsenter`. Run it only on a disposable machine, never on Windows, Docker Desktop or a laptop. It never uses `--linked`, `--db-url` or `--project-ref`.
 - The CTO or integration owner exclusively edits `package.json`, `pnpm-lock.yaml`, `vitest.config.*`, `tsconfig.json`, `supabase/config.toml` and CI workflows unless you are explicitly told otherwise.
