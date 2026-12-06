@@ -1525,7 +1525,12 @@ test('workflow gates Production behind verified evidence and keeps moderation au
   const routine = yaml.split('\n  routine-test:\n')[1];
   assert(routine.includes("github.event_name == 'workflow_run'"));
   assert(routine.includes('node scripts/release/routine-test-delivery.mjs'));
-  assert.doesNotMatch(routine, /FAIRSWAP_PROD|target == 'production'/);
+  const [routineTest, routineProd] = routine.split('\n  routine-prod:\n');
+  assert.doesNotMatch(routineTest, /FAIRSWAP_PROD/);
+  assert.match(routineProd, /needs\.routine-test\.result == 'success' && needs\.routine-test\.outputs\.promote == 'true'/);
+  assert.match(routineProd, /ROUTINE_ENVIRONMENT: FairSwapProd/);
+  assert.doesNotMatch(routineProd, /FAIRSWAP_TEST_/);
+  assert.match(routineTest, /ROUTINE_ENVIRONMENT: FairSwapTest/);
   assert(!/^name:.*accessories/im.test(yaml));
   const secrets = [...yaml.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(m => m[1]).sort();
   assert.deepEqual([...new Set(secrets)], ['FAIRSWAP_PROD_DB_PASSWORD', 'FAIRSWAP_PROD_DB_SSL_ROOT_CERT_PEM', 'FAIRSWAP_PROD_SUPABASE_ACCESS_TOKEN', 'FAIRSWAP_TEST_DB_PASSWORD', 'FAIRSWAP_TEST_DB_SSL_ROOT_CERT_PEM', 'FAIRSWAP_TEST_SUPABASE_ACCESS_TOKEN', 'FAIRSWAP_WEB_EVIDENCE_TOKEN']);

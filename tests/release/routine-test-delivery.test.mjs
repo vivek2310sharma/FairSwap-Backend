@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { routineDefaultAclSql, routineDefaultGrantsSql, routineProbeSql, verifyRoutineRehearsal, executeRoutineTest, selectRoutineTest } from '../../scripts/release/routine-test-delivery.mjs';
+import { routineDefaultAclSql, routineDefaultGrantsSql, routineProbeSql, verifyRoutineRehearsal, executeRoutineTest, selectRoutineTest, requireRoutineProductionReceipt } from '../../scripts/release/routine-test-delivery.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 const commit = 'a'.repeat(40);
@@ -45,6 +45,11 @@ test('routine Test derives exact SQL and requires immutable scoped intent', () =
   assert.throws(() => selectRoutineTest({
     ...unauthorized, readGit: args => args[0] === 'ls-tree' ? sample.readGit(args) : unauthorized.readGit(args),
   }), /ROUTINE_BAD_AUTHORIZATION/);
+  for (const scope of [undefined, 'production']) {
+    const reviewed = source({authorization: {...authorization, scope, backendOnly:true}});
+    const selected = selectRoutineTest({...reviewed, readGit: args => args[0] === 'ls-tree' ? sample.readGit(args) : reviewed.readGit(args)});
+    assert.equal(selected.scope, 'production');
+  }
 });
 
 test('serial Test adapter retries by verifying the exact installed ledger and refuses failure', async () => {
@@ -81,6 +86,37 @@ test('serial Test adapter retries by verifying the exact installed ledger and re
   relation = false;
   await assert.rejects(executeRoutineTest(plan, adapter), /MIGRATION_PARTIAL_STATE/);
   assert.equal(writes, 2);
+});
+
+
+test('routine Backend-only Production requires a successful same-run exact Test receipt and preserves environment isolation', async () => {
+  const plan = {...authorization, scope:'production', backendOnly:true, filename:path.split('/').at(-1), bytes, approvedSha:hash(bytes)};
+  const context = {commit, run:'45', attempt:'1', ciRun:12, ciAttempt:2};
+  const receipt = {environment:'FairSwapTest', project:'wpppxlnbzqynvhpeuavd', commit, releaseRun:'45', releaseAttempt:'1',
+    ciRun:12, ciAttempt:2, migrationFile:plan.filename, candidateSha256:plan.approvedSha,
+    statementsSha256:plan.statementsSha256, postflightVerified:true, cliDecision:'apply-pending'};
+  assert.equal(requireRoutineProductionReceipt(plan, receipt, context), plan.statementsSha256);
+  let ledger = baseline, installed = false, writes = 0;
+  const adapter = {
+    withWriter: (project, task) => {assert.equal(project,'kriuhwppxgxsyyrbjsau'); return task();},
+    readLedger: () => ledger,
+    probe: () => installed,
+    dryRun: () => ({exitCode:0,output:plan.filename}),
+    push: () => {writes++; installed=true; ledger=[...baseline,{version:'20261203000000',name:'fixture',statementsSha256:plan.statementsSha256}]; return 0;},
+  };
+  for (const bad of [undefined,{...receipt,environment:'FairSwapProd'},{...receipt,project:'kriuhwppxgxsyyrbjsau'},
+    {...receipt,commit:'b'.repeat(40)},{...receipt,releaseAttempt:'2'},{...receipt,ciRun:99},
+    {...receipt,postflightVerified:false},{...receipt,statementsSha256:'c'.repeat(64)}]) {
+    await assert.rejects(executeRoutineTest(plan,adapter,{environment:'FairSwapProd',receipt:bad,context}),/ROUTINE_PRODUCTION_TEST_RECEIPT_INVALID/);
+  }
+  for (const restricted of [{...plan,scope:'staging-only'},{...plan,backendOnly:false},{...plan,postflightScope:'automatic-upload-session-rotation'}]) {
+    await assert.rejects(executeRoutineTest(restricted,adapter,{environment:'FairSwapProd',receipt,context}),/ROUTINE_PRODUCTION_TEST_RECEIPT_INVALID/);
+  }
+  await assert.rejects(executeRoutineTest({...plan,productionBaselineSha256:'0'.repeat(64)},adapter,{environment:'FairSwapProd',receipt,context}),/ROUTINE_BASELINE_MISMATCH/);
+  assert.equal(writes,0);
+  assert.equal(await executeRoutineTest(plan,adapter,{environment:'FairSwapProd',receipt,context}),'apply-pending');
+  assert.equal(await executeRoutineTest(plan,adapter,{environment:'FairSwapProd',receipt,context}),'verify-installed');
+  assert.equal(writes,1);
 });
 
 test('disposable PostgreSQL verifies schema and ledger across apply and retry', {

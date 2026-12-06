@@ -377,11 +377,18 @@ export async function readCheckoutEvidence(run, { download, decode }, fetcher = 
 // Resolve the protected Test upload through the canonical run, then let the
 // existing download step verify the receipt bytes and candidate postflight.
 export async function authenticateProtectedTestArtifact({ repository, commit, runId, attempt, artifactId, candidate, token }, fetcher = fetch) {
+  requireProof(typeof candidate === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(candidate), 'TEST_ARTIFACT_CONTEXT_INVALID');
+  return authenticateTestArtifact({repository, commit, runId, attempt, artifactId, token, name: `reusable-test-${candidate}-${runId}-${attempt}`}, fetcher);
+}
+
+export async function authenticateRoutineTestArtifact({repository, commit, runId, attempt, artifactId, token}, fetcher = fetch) {
+  return authenticateTestArtifact({repository, commit, runId, attempt, artifactId, token, name: `routine-test-${runId}-${attempt}`}, fetcher);
+}
+
+async function authenticateTestArtifact({repository, commit, runId, attempt, artifactId, token, name}, fetcher) {
   requireProof(repository === 'vivek2310sharma/FairSwap-Backend' && oid(commit) &&
     [runId, attempt, artifactId].every(value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value)) &&
-    typeof candidate === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(candidate) &&
     typeof token === 'string' && token.length > 0, 'TEST_ARTIFACT_CONTEXT_INVALID');
-  const name = `reusable-test-${candidate}-${runId}-${attempt}`;
   const api = `https://api.github.com/repos/${repository}/actions/runs/${runId}/artifacts`;
   const response = await fetcher(`${api}?name=${encodeURIComponent(name)}&per_page=100`, {
     redirect: 'error', signal: AbortSignal.timeout(8000),
