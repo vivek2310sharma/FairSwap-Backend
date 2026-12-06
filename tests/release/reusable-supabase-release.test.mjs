@@ -1525,9 +1525,9 @@ test('workflow gates Production behind verified evidence and keeps moderation au
   const routine = yaml.split('\n  routine-test:\n')[1];
   assert(routine.includes("github.event_name == 'workflow_run'"));
   assert(routine.includes('node scripts/release/routine-test-delivery.mjs'));
-  const [routineTest, routineProd] = routine.split('      - name: Apply the same reviewed Backend-only SQL to Production');
+  const [routineTest, routineProd] = routine.split('\n  routine-prod:\n');
   assert.doesNotMatch(routineTest, /FAIRSWAP_PROD/);
-  assert.match(routineProd, /if: success\(\) && steps\.apply_test\.outputs\.promote == 'true'/);
+  assert.match(routineProd, /needs\.routine-test\.result == 'success' && needs\.routine-test\.outputs\.promote == 'true'/);
   assert.match(routineProd, /ROUTINE_ENVIRONMENT: FairSwapProd/);
   assert.doesNotMatch(routineProd, /FAIRSWAP_TEST_/);
   assert.match(routineTest, /ROUTINE_ENVIRONMENT: FairSwapTest/);

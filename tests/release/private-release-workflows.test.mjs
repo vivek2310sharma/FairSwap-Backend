@@ -33,8 +33,9 @@ test('the visibility-independent reusable release gates credentials by reviewed 
     return block;
   };
   const routineTest = getJob('routine-test');
+  const routineProd = getJob('routine-prod');
   for (const [job, target, other] of [[getJob('test'), 'TEST', 'PROD'], [getJob('production'), 'PROD', 'TEST'],
-    [routineTest, 'TEST', 'PROD']]) {
+    [routineTest, 'TEST', 'PROD'], [routineProd, 'PROD', 'TEST']]) {
     for (const [context, suffix] of [['secrets', 'DB_PASSWORD'], ['secrets', 'DB_SSL_ROOT_CERT_PEM'], ['secrets', 'SUPABASE_ACCESS_TOKEN'], ['vars', 'DB_POOLER_HOST']]) {
       assert.ok(job.includes(`${context}.FAIRSWAP_${target}_${suffix}`));
       assert.ok(!job.includes(`${context}.FAIRSWAP_${other}_${suffix}`));
@@ -44,6 +45,9 @@ test('the visibility-independent reusable release gates credentials by reviewed 
   assert.deepEqual(routineSecrets, [
     'FAIRSWAP_TEST_DB_PASSWORD', 'FAIRSWAP_TEST_DB_SSL_ROOT_CERT_PEM', 'FAIRSWAP_TEST_SUPABASE_ACCESS_TOKEN',
   ]);
+  const prodSecrets = [...new Set([...routineProd.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(match => match[1]))].sort();
+  assert.deepEqual(prodSecrets, ['FAIRSWAP_PROD_DB_PASSWORD', 'FAIRSWAP_PROD_DB_SSL_ROOT_CERT_PEM', 'FAIRSWAP_PROD_SUPABASE_ACCESS_TOKEN']);
+  assert.match(routineProd, /^    needs: routine-test$/m);
   const routineCondition = routineTest.match(/^    if: >-\n([\s\S]*?)^    runs-on:/m)?.[1];
   assert.ok(routineCondition);
   assert.deepEqual(routineCondition.trim().split(/\s+&&\s+/), [
@@ -58,7 +62,9 @@ test('the visibility-independent reusable release gates credentials by reviewed 
     "github.event.workflow_run.head_sha == github.sha",
     "github.event.workflow_run.head_repository.full_name == github.repository",
   ]);
-  assert.match(routineTest, /- name: Apply exact reviewed forward SQL to Test and verify\n        if: steps\.intent\.outputs\.present == 'true'\n        env:/);
+  const prodCondition = routineProd.match(/^    if: >-\n([\s\S]*?)^    runs-on:/m)?.[1];
+  assert.deepEqual(prodCondition.trim().split(/\s+&&\s+/), ["needs.routine-test.result == 'success'", "needs.routine-test.outputs.promote == 'true'", ...routineCondition.trim().split(/\s+&&\s+/)]);
+  assert.match(routineTest, /- name: Apply exact reviewed forward SQL to Test and verify\n        id: apply_test\n        if: steps\.intent\.outputs\.present == 'true'\n        env:/);
 });
 
 test('retired Chat and FSW workflows have only disabled roots and success-gated descendants', () => {

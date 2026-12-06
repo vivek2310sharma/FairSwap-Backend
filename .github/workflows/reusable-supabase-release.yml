@@ -954,7 +954,11 @@ jobs:
       github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
+    outputs:
+      promote: ${{ steps.apply_test.outputs.promote }}
+      artifact_id: ${{ steps.routine_receipt.outputs.artifact-id }}
+      receipt_sha: ${{ steps.routine_proof.outputs.sha256 }}
     permissions:
       actions: read
       contents: read
@@ -991,14 +995,71 @@ jobs:
           CHAT_DB_SSL_ROOT_CERT_PEM: ${{ secrets.FAIRSWAP_TEST_DB_SSL_ROOT_CERT_PEM }}
           CHAT_DB_POOLER_HOST: ${{ vars.FAIRSWAP_TEST_DB_POOLER_HOST }}
         run: ROUTINE_SUPABASE_CLI="$(command -v supabase)" node scripts/release/routine-test-delivery.mjs
+      - name: Hash Test receipt
+        id: routine_proof
+        if: steps.intent.outputs.present == 'true'
+        run: echo "sha256=$(sha256sum routine-test-receipt.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: routine_receipt
         if: steps.intent.outputs.present == 'true'
         with:
           name: routine-test-${{ github.run_id }}-${{ github.run_attempt }}
           path: routine-test-receipt.json
           if-no-files-found: error
+  routine-prod:
+    needs: routine-test
+    if: >-
+      needs.routine-test.result == 'success' && needs.routine-test.outputs.promote == 'true' &&
+      github.event_name == 'workflow_run' && github.repository == 'vivek2310sharma/FairSwap-Backend' &&
+      github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
+      contains(github.event.workflow_run.head_commit.message || '', 'FairSwap-Routine-Test: yes') &&
+      github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Authenticate exact same-attempt routine Test artifact
+        id: authenticated
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.routine-test.outputs.artifact_id }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { authenticateRoutineTestArtifact } from './scripts/release/migration-delivery.mjs';
+          const e = process.env;
+          const id = await authenticateRoutineTestArtifact({
+            repository: e.GITHUB_REPOSITORY, commit: e.GITHUB_SHA, runId: e.GITHUB_RUN_ID,
+            attempt: e.GITHUB_RUN_ATTEMPT, artifactId: e.ARTIFACT_ID, token: e.GITHUB_TOKEN,
+          });
+          appendFileSync(e.GITHUB_OUTPUT, 'id=' + id + '\n');
+          NODE
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ steps.authenticated.outputs.id }}
+          path: routine-evidence
+          merge-multiple: true
+      - name: Verify routine Test receipt bytes
+        env:
+          EXPECTED_SHA: ${{ needs.routine-test.outputs.receipt_sha }}
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  routine-evidence/routine-test-receipt.json\n' "$EXPECTED_SHA" | sha256sum --check --status
+          cp routine-evidence/routine-test-receipt.json routine-test-receipt.json
+      - run: bash scripts/release/install-inbox-cli.sh
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+      - run: bash scripts/ci/install-prebuilt-pg17.sh "$RUNNER_TEMP/routine-pg17"
       - name: Apply the same reviewed Backend-only SQL to Production
-        if: success() && steps.apply_test.outputs.promote == 'true'
         env:
           ROUTINE_ENVIRONMENT: FairSwapProd
           ROUTINE_PG_BIN: ${{ runner.temp }}/routine-pg17/install/bin
@@ -1010,7 +1071,6 @@ jobs:
           CHAT_DB_POOLER_HOST: ${{ vars.FAIRSWAP_PROD_DB_POOLER_HOST }}
         run: ROUTINE_SUPABASE_CLI="$(command -v supabase)" node scripts/release/routine-test-delivery.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: success() && steps.apply_test.outputs.promote == 'true'
         with:
           name: routine-prod-${{ github.run_id }}-${{ github.run_attempt }}
           path: routine-prod-receipt.json

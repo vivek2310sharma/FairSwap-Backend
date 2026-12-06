@@ -382,3 +382,22 @@ test('FS-01 coordination gates Production on the exact Test postflight and verif
     ...stage, runId: approved.runId, status: 'success', postflightVerified: true, statementsSha256: 'a'.repeat(64),
   }]), /DELIVERY_MIGRATION_POSTFLIGHT_MISMATCH/);
 });
+
+
+test('routine Production authenticates only the exact same-attempt Test artifact', async () => {
+  const {authenticateRoutineTestArtifact} = await import('../../scripts/release/migration-delivery.mjs');
+  const args = {repository:'vivek2310sharma/FairSwap-Backend',commit:backend,runId:'44',attempt:'2',artifactId:'17',token:'fixture'};
+  const artifact = {id:17,name:'routine-test-44-2',expired:false,digest:'sha256:'+migration,workflow_run:{id:44,head_sha:backend}};
+  const fetcher = (change = {}) => async url => {
+    assert.match(url,/\/runs\/44\/artifacts\?name=routine-test-44-2&per_page=100$/);
+    return {ok:true,json:async()=>({total_count:1,artifacts:[{...artifact,...change}]})};
+  };
+  assert.equal(await authenticateRoutineTestArtifact(args,fetcher()),'17');
+  for (const change of [{name:'routine-test-44-1'},{id:18},{expired:true},{digest:undefined},{workflow_run:{id:45,head_sha:backend}},{workflow_run:{id:44,head_sha:staging}}]) {
+    await assert.rejects(authenticateRoutineTestArtifact(args,fetcher(change)),/TEST_ARTIFACT_IDENTITY_MISMATCH/);
+  }
+  const workflow = readFileSync(new URL('../../.github/workflows/reusable-supabase-release.yml', import.meta.url), 'utf8');
+  const prod = workflow.split('\n  routine-prod:\n')[1];
+  assert.ok(prod.indexOf('Authenticate exact same-attempt routine Test artifact') < prod.indexOf('actions/download-artifact'));
+  assert.ok(prod.indexOf('Verify routine Test receipt bytes') < prod.indexOf('secrets.FAIRSWAP_PROD_'));
+});
