@@ -7574,13 +7574,24 @@ test('FS-15 batch-photo-edits runner enforces Test-before-Production, Web stagin
     const testReceipt = await releaseReusable({
       environment: 'FairSwapTest',
       candidateId: id,
-      context: { ...baseEnv, ...ctx, GITHUB_TOKEN: 'synthetic' },
+      context: { ...baseEnv, ...ctx, GITHUB_TOKEN: 'synthetic', GITHUB_RUN_ID: '90', GITHUB_RUN_ATTEMPT: '1' },
       runner: fs15Runner(),
       receiptDir: testDir,
     });
     assert.equal(testReceipt.postflightVerified, true);
     assert.equal(testReceipt.postflightScope, id);
     assert.equal(testReceipt.ledgerStatementsSha256, candidateDigest);
+    assert.equal(testReceipt.stage, candidate.stage);
+    assert.deepEqual(testReceipt.priorRuns, []);
+    assert.equal(testReceipt.webStagingSha, null);
+    assert.equal(testReceipt.webProductionSha, null);
+    const testName = `${id}-fairswaptest.json`;
+    const emittedFiles = new Map([
+      [testName, readFileSync(join(testDir, testName))],
+      ['SHA256SUMS_fairswaptest', readFileSync(join(testDir, 'SHA256SUMS_fairswaptest'))],
+    ]);
+    assert.deepEqual(validateReceipt({key: 'test_catalogue_run_id', candidateId: id, environment: 'test', runId: '90'}, ctx, emittedFiles), testReceipt);
+    assert.ok(workflowYaml.includes("plan.candidate.coordinatedBatchPhotoEdits ? receipts.test_catalogue_run_id : receipts"));
 
     // 4. FairSwapProd requires authenticated Test receipt + Web staging evidence
     const prodContext = {
@@ -7593,13 +7604,7 @@ test('FS-15 batch-photo-edits runner enforces Test-before-Production, Web stagin
     };
     const fs15ProdFetcher = (over = {}) => {
       const runId = '90';
-      const record = receiptFor(id, 'test', runId, {
-        ledgerStatementsSha256: candidateDigest,
-        postflightScope: id,
-        priorRuns: [],
-        webStagingSha: null,
-        ...over.receipt,
-      });
+      const record = { ...testReceipt, ...over.receipt };
       const name = `${id}-fairswaptest.json`;
       const body = JSON.stringify(record, null, 2) + '\n';
       const zip = makeZip({
@@ -7627,7 +7632,13 @@ test('FS-15 batch-photo-edits runner enforces Test-before-Production, Web stagin
         ...over.artifact,
       }];
       const fetchEvidence = evidenceFetcher({ run, runId, candidateId: id, env: 'test', zip, art });
-      const fetchWeb = tv2WebFetcher(over.web);
+      const fetchWeb = tv2WebFetcher({
+        ...over.web,
+        deployment: {
+          created_at: new Date(Date.parse(testReceipt.timestamp) + 60000).toISOString(),
+          ...over.web?.deployment,
+        },
+      });
       return (u) => (u.includes(`/repos/${ACCESSORIES_WEB.repository}/`) ? fetchWeb(u) : fetchEvidence(u));
     };
 
@@ -7643,6 +7654,9 @@ test('FS-15 batch-photo-edits runner enforces Test-before-Production, Web stagin
     assert.equal(prodReceipt.postflightScope, id);
     assert.equal(prodReceipt.ledgerStatementsSha256, candidateDigest);
     assert.equal(prodReceipt.webStagingSha, TV2_WEB);
+    assert.equal(prodReceipt.stage, candidate.stage);
+    assert.equal(prodReceipt.webProductionSha, null);
+    assert.deepEqual(prodReceipt.priorRuns, [{key: 'test_catalogue_run_id', runId: '90'}]);
 
     // 5. Production rejects ledger mismatch between Test and Production
     await assert.rejects(
@@ -7661,6 +7675,10 @@ test('FS-15 batch-photo-edits runner enforces Test-before-Production, Web stagin
     for (const over of [
       { receipt: { postflightVerified: false } },
       { receipt: { ledgerStatementsSha256: 'not-sha' } },
+      { receipt: { stage: undefined } },
+      { receipt: { priorRuns: undefined } },
+      { receipt: { releaseWorkflowAttempt: '2' } },
+      { artifact: { digest: 'sha256:' + '0'.repeat(64) } },
       { run: { conclusion: 'failure' } },
       { web: { run: { conclusion: 'failure' } } },
       { web: { deployment: { created_at: '2026-11-02T00:00:00Z' } } },
@@ -7683,4 +7701,72 @@ test('FS-15 batch-photo-edits runner enforces Test-before-Production, Web stagin
     rmSync(testDir, { recursive: true, force: true });
     rmSync(prodDir, { recursive: true, force: true });
   }
+});
+
+test('FS-15 recovers only the exact original authenticated Test receipt across release-tooling correction', async () => {
+  const id = 'batch-photo-edits';
+  const candidate = verifyCandidateSha(id).candidate;
+  const old = 'f64d603489c477ea1eee8cc874e6b13929cc96aa';
+  const runId = '47708649998';
+  // Exact original receipt bytes, independently retrieved from artifact 16011734526.
+  const original = {
+    environment: 'FairSwapTest',
+    projectRef: 'wpppxlnbzqynvhpeuavd',
+    candidateId: id,
+    migrationVersion: candidate.version,
+    migrationFile: candidate.filename,
+    migrationSha256: candidate.sha256,
+    reviewedCommit: old,
+    releaseWorkflowRun: runId,
+    status: 'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED',
+    dryRunPending: [candidate.filename],
+    postflightVerified: true,
+    postflightScope: id,
+    releaseWorkflowAttempt: '1',
+    ledgerStatementsSha256: '4c62197d08e117b569daa3c4a7f7f23cfb65fb39e8963d2b6009d08e10d81185',
+    timestamp: '2026-12-06T22:15:02.305Z',
+  };
+  const exactBody = JSON.stringify(original, null, 2) + '\n';
+  assert.equal(createHash('sha256').update(exactBody).digest('hex'), '90269d196dfc4b0417ca13be02d645e174384a666e04c2e8c0a93971e3c6d990');
+  const plan = planDispatch({candidateId: id, target: 'production',
+    inputs: {test_catalogue_run_id: runId, web_staging_sha: TV2_WEB}});
+  const context = {...ctx, WEB_STAGING_SHA: TV2_WEB};
+  const sql = readFileSync(verifyCandidateSha(id).fullPath);
+  const fetcher = (over = {}) => {
+    const body = JSON.stringify({...original, ...over.receipt}, null, 2) + '\n';
+    const name = `${id}-fairswaptest.json`;
+    const zip = makeZip({[name]: body, SHA256SUMS_fairswaptest: `${createHash('sha256').update(body).digest('hex')}  ${name}\n`});
+    const url = `https://api.github.com/repos/${GH}/actions/artifacts/16011734526/zip`;
+    const artifact = {id: 16011734526, name: `reusable-test-${id}-${runId}-1`, expired:false,
+      workflow_run:{id:Number(runId),head_sha:old}, archive_download_url:url,
+      digest:`sha256:${createHash('sha256').update(zip).digest('hex')}`, ...over.artifact};
+    return async raw => {
+      if (raw === url) return {ok:true,status:200,arrayBuffer:async()=>zip.buffer.slice(zip.byteOffset,zip.byteOffset+zip.length)};
+      let data;
+      if (raw.includes('/compare/')) data={status:'ahead',base_commit:{sha:old},merge_base_commit:{sha:old},behind_by:0,...over.comparison};
+      else if (raw.includes('/contents/')) data={type:'file',path:candidate.path,encoding:'base64',size:sql.length,content:sql.toString('base64'),...over.source};
+      else if (raw.includes('/artifacts?')) data={artifacts:[artifact]};
+      else if (raw.endsWith('/actions/runs/'+runId)) data={...goodRun,id:Number(runId),workflow_id:404601811,
+        head_sha:old,head_repository:{full_name:GH},actor:{login:'vivek2310sharma'},triggering_actor:{login:'vivek2310sharma'},run_attempt:1,...over.run};
+      else throw Error('Unexpected FS-15 evidence lookup: '+raw);
+      return {ok:true,status:200,json:async()=>data};
+    };
+  };
+  const receipt = (await requireStageEvidence(plan.priorRuns, context, fetcher())).test_catalogue_run_id;
+  assert.equal(receipt.timestamp, original.timestamp);
+  assert.equal(receipt.ledgerStatementsSha256, original.ledgerStatementsSha256);
+  assert.equal(receipt.stage, candidate.stage);
+  assert.deepEqual(receipt.priorRuns, []);
+  assert.equal(receipt.webProductionSha, null);
+  for (const [invalid,error] of [
+    [{receipt:{timestamp:'2026-12-06T22:15:01.000Z'}}, /RECEIPT_CONTENT_INVALID/],
+    [{receipt:{stage:'catalogue'}}, /RECEIPT_CONTENT_INVALID/],
+    [{receipt:{postflightVerified:false}}, /RECEIPT_CONTENT_INVALID/],
+    [{receipt:{ledgerStatementsSha256:'0'.repeat(64)}}, /RECEIPT_CONTENT_INVALID/],
+    [{run:{actor:{login:'other'}}}, /EVIDENCE_RUN_NOT_VERIFIED/],
+    [{run:{run_attempt:2}}, /EVIDENCE_RECEIPT_MISSING/],
+    [{artifact:{digest:'sha256:'+'0'.repeat(64)}}, /RECEIPT_CONTENT_INVALID/],
+    [{comparison:{status:'diverged'}}, /EVIDENCE_ANCESTRY_NOT_VERIFIED/],
+    [{source:{content:Buffer.from('changed SQL').toString('base64'),size:11}}, /EVIDENCE_SOURCE_MISMATCH/],
+  ]) await assert.rejects(requireStageEvidence(plan.priorRuns, context, fetcher(invalid)), error);
 });

@@ -298,7 +298,7 @@ jobs:
           if (usesLedgerHash(plan.candidate)) {
             const stage = plan.candidate.stage;
             const foundation = plan.target === 'production' ? receipts.prod_foundation_run_id : receipts.test_foundation_run_id;
-            const testCandidate = receipts[`test_${stage}_run_id`];
+            const testCandidate = plan.candidate.coordinatedBatchPhotoEdits ? receipts.test_catalogue_run_id : receipts[`test_${stage}_run_id`];
             if (stage === 'activation') appendFileSync(e.GITHUB_OUTPUT, `foundation_ledger_sha=${foundation.ledgerStatementsSha256}\n`);
             if (plan.target === 'production') appendFileSync(e.GITHUB_OUTPUT, `candidate_ledger_sha=${testCandidate.ledgerStatementsSha256}\n`);
           }

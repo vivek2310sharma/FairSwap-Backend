@@ -460,6 +460,20 @@ export function validateReceipt(p, c, files, {originalChain = false} = {}) {
   let r;
   try { r = JSON.parse(body.toString('utf8')); } catch { fail('RECEIPT_CONTENT_INVALID', `${p.key}:json`); }
   if (!r || typeof r !== 'object' || Array.isArray(r)) fail('RECEIPT_CONTENT_INVALID', `${p.key}:json`);
+  // FS-15's original successful Test writer omitted its stage and empty chain.
+  // Recover only the independently reviewed, exact archived receipt; never
+  // accept an arbitrary missing or conflicting field, or change its timestamp.
+  const legacyFs15 = candidate.coordinatedBatchPhotoEdits === true && p.environment === 'test' &&
+    p.key === 'test_catalogue_run_id' && p.runId === '47708649998' &&
+    c.GITHUB_SHA === 'f64d603489c477ea1eee8cc874e6b13929cc96aa' &&
+    digest === '90269d196dfc4b0417ca13be02d645e174384a666e04c2e8c0a93971e3c6d990' &&
+    !Object.hasOwn(r, 'stage') && !Object.hasOwn(r, 'priorRuns') &&
+    !Object.hasOwn(r, 'webStagingSha') && !Object.hasOwn(r, 'webProductionSha');
+  if (legacyFs15) {
+    // The pinned original Test dispatch has no earlier-stage dependencies.
+    // These are derived metadata, not modifications to the archived receipt.
+    r = {...r, stage: candidate.stage, priorRuns: [], webStagingSha: null, webProductionSha: null};
+  }
   const chain = RECEIPT_CHAIN[`${candidate.id}|${p.environment}`];
   const stagingWeb = candidate.stage === 'activation' || p.environment === 'prod' ? webPin(candidate).stagingSha : null;
   const checks = {
@@ -579,7 +593,9 @@ export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allow
     // Reuse a completed FS-01 Test dispatch only for the same immutable migration on an authenticated main ancestor.
     const fs01DispatchTest = [FS01.id, FS01_BUDGET.id].includes(candidate.id) && p.environment === 'test' &&
       p.key === 'test_catalogue_run_id' && run.event === 'workflow_dispatch';
-    const allowAncestor = fs01DispatchTest || (allowFoundationAncestors && candidate.id === FOUNDATION
+    const fs15DispatchTest = candidate.coordinatedBatchPhotoEdits === true && p.environment === 'test' &&
+      p.key === 'test_catalogue_run_id' && run.event === 'workflow_dispatch';
+    const allowAncestor = fs01DispatchTest || fs15DispatchTest || (allowFoundationAncestors && candidate.id === FOUNDATION
       && p.key === `${p.environment}_foundation_run_id` && ['test', 'prod'].includes(p.environment))
       || isWearablesTestFoundation || policyAncestor;
     const fs01Routine = (candidate.id === FS01.id || candidate.id === FS01_BUDGET.id) && p.environment === 'test' &&
@@ -589,7 +605,7 @@ export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allow
       || (historical && !allowAncestor)) {
       fail('EVIDENCE_RUN_NOT_VERIFIED', p.key);
     }
-    const immutable = candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true || candidate.postAdFamilyPhotoParity === true || allowFoundationAncestors || isWearablesTestFoundation || policyAncestor || ['tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id);
+    const immutable = candidate.coordinatedBatchPhotoEdits === true || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true || candidate.postAdFamilyPhotoParity === true || allowFoundationAncestors || isWearablesTestFoundation || policyAncestor || ['tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id);
     if (immutable && (c.GITHUB_REPOSITORY !== BACKEND || !c.GITHUB_TOKEN || !ID.test(p.runId)
         || !SHA40.test(run.head_sha) || !SHA40.test(c.GITHUB_SHA)
         || String(run.id) !== p.runId || run.workflow_id !== WORKFLOW_ID
@@ -625,7 +641,7 @@ export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allow
       if ((policyAncestor || isWearablesTestFoundation) && receipt.recoveredFoundationCommit !== undefined) {
         fail('RECEIPT_CONTENT_INVALID', `${p.key}:release result`);
       }
-      if (immutable && (([FS01.id, FS01_BUDGET.id].includes(candidate.id) && receipt.releaseWorkflowAttempt !== String(run.run_attempt))
+      if (immutable && (((candidate.coordinatedBatchPhotoEdits === true || [FS01.id, FS01_BUDGET.id].includes(candidate.id)) && receipt.releaseWorkflowAttempt !== String(run.run_attempt))
         || receipt.webProductionSha !== null
         || (receipt.recoveredFoundationCommit !== undefined &&
           (!SHA40.test(receipt.recoveredFoundationCommit) || receipt.recoveredFoundationCommit === run.head_sha
