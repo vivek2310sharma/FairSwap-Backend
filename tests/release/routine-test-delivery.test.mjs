@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { routineDefaultAclSql, routineDefaultGrantsSql, routineProbeSql, verifyRoutineRehearsal, executeRoutineTest, selectRoutineTest, requireRoutineProductionReceipt } from '../../scripts/release/routine-test-delivery.mjs';
+import { routineDefaultAclSql, routineDefaultGrantsSql, routineProbeSql, verifyRoutineRehearsal, executeRoutineTest, selectRoutineTest, requireRoutineProductionReceipt, inspectRoutineWebStaging, waitForRoutineWebStaging } from '../../scripts/release/routine-test-delivery.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 const commit = 'a'.repeat(40);
@@ -49,6 +49,15 @@ test('routine Test derives exact SQL and requires immutable scoped intent', () =
     const reviewed = source({authorization: {...authorization, scope, backendOnly:true}});
     const selected = selectRoutineTest({...reviewed, readGit: args => args[0] === 'ls-tree' ? sample.readGit(args) : reviewed.readGit(args)});
     assert.equal(selected.scope, 'production');
+  }
+  const pin = {base:'b'.repeat(40),head:'c'.repeat(40),tree:'d'.repeat(40)};
+  const from = authorization => {const reviewed = source({authorization}); return selectRoutineTest({...reviewed, readGit: args => args[0] === 'ls-tree' ? sample.readGit(args) : reviewed.readGit(args)});};
+  assert.deepEqual(from({...authorization,scope:undefined,webStaging:pin}).webStaging,pin);
+  assert.equal(from({...authorization,scope:undefined,webStaging:pin}).scope,'production');
+  for (const invalid of [{...authorization,scope:'production',webStaging:{...pin,tree:'invalid'}},
+    {...authorization,scope:'production',webStaging:pin,backendOnly:true},
+    {...authorization,scope:'production',webStaging:{...pin,head:pin.base}}]) {
+    assert.throws(()=>from(invalid),/ROUTINE_BAD_AUTHORIZATION/);
   }
 });
 
@@ -117,6 +126,61 @@ test('routine Backend-only Production requires a successful same-run exact Test 
   assert.equal(await executeRoutineTest(plan,adapter,{environment:'FairSwapProd',receipt,context}),'apply-pending');
   assert.equal(await executeRoutineTest(plan,adapter,{environment:'FairSwapProd',receipt,context}),'verify-installed');
   assert.equal(writes,1);
+});
+
+
+test('coordinated routine Production requires reviewed staging source, CI and deployment after Test', async () => {
+  const repo = 'vivek2310sharma/FairSwap-Web';
+  const base = 'b'.repeat(40), head = 'c'.repeat(40), tree = 'd'.repeat(40), merged = 'e'.repeat(40);
+  const pin = {base,head,tree};
+  const receipt = {timestamp:'2026-12-06T12:00:00Z'};
+  const ci = {id:101,workflow_id:22,run_attempt:1,head_sha:merged,head_branch:'staging',
+    head_repository:{full_name:repo},repository:{full_name:repo},path:'.github/workflows/ci.yml',event:'push',
+    status:'completed',conclusion:'success'};
+  const deployment = {id:201,sha:merged,environment:'Preview',created_at:'2026-12-06T12:01:00Z'};
+  const fixture = (options = {}) => async (url, request) => {
+    assert.ok(url.startsWith('https://api.github.com/repos/'+repo+'/'));
+    assert.equal(request.headers.authorization,'Bearer fixture');
+    assert.equal(request.redirect,'error');
+    let body;
+    if (url.endsWith('/git/ref/heads/staging')) body={object:{sha:options.branch ?? merged}};
+    else if (url.includes('/git/commits/')) body={sha:merged,tree:{sha:options.tree ?? tree},parents:[{sha:base},{sha:options.head ?? head}]};
+    else if (url.includes('/actions/workflows/ci.yml/runs?')) body={workflow_runs:options.runs ?? [{...ci,...options.ci}]};
+    else if (url.endsWith('/actions/runs/101')) body={...ci,...options.run};
+    else if (url.includes('/attempts/1/jobs?')) body={total_count:1,jobs:[{name:'web-ci-success',run_id:101,status:'completed',conclusion:options.gate ?? 'success'}]};
+    else if (url.includes('/deployments?')) body=options.deployments ?? [{...deployment,...options.deployment}];
+    else if (url.endsWith('/deployments/201/statuses?per_page=1')) body=[{state:options.status ?? 'success'}];
+    else assert.fail(url);
+    return {ok:!options.denied,json:async()=>body};
+  };
+  const inspect = options => inspectRoutineWebStaging(pin,receipt,'fixture',fixture(options));
+  assert.deepEqual(await inspect(),{commit:merged,deploymentId:201,ciRun:101});
+  for (const pending of [{branch:base},{runs:[]},{ci:{status:'in_progress'}},{deployments:[]},
+    {deployment:{environment:'Production'}},{status:'pending'}]) assert.equal(await inspect(pending),null);
+  for (const [invalid, reason] of [[{tree:head},/STAGING_SOURCE_MISMATCH/],[{head:tree},/STAGING_SOURCE_MISMATCH/],
+    [{ci:{conclusion:'failure'}},/STAGING_CI_FAILED/],[{status:'failure'},/STAGING_DEPLOYMENT_FAILED/],
+    [{deployment:{created_at:'2026-12-06T11:59:00Z'}},/STAGING_BEFORE_TEST/],[{gate:'failure'},/CI_GATE_MISMATCH/],
+    [{denied:true},/WEB_EVIDENCE_UNAVAILABLE/]]) await assert.rejects(inspect(invalid),reason);
+  await assert.rejects(inspectRoutineWebStaging(pin,receipt,'',fixture()),/WEB_EVIDENCE_UNAVAILABLE/);
+  let polls=0;
+  const waiting = async (url, req) => {
+    if(url.endsWith('/git/ref/heads/staging')) polls++;
+    return fixture(polls===1?{branch:base}:{})(url,req);
+  };
+  assert.deepEqual(await waitForRoutineWebStaging(pin,receipt,'fixture',waiting,{attempts:2,sleep:async()=>{}}),
+    {commit:merged,deploymentId:201,ciRun:101});
+  await assert.rejects(waitForRoutineWebStaging(pin,receipt,'fixture',fixture({branch:base}),{attempts:1}),/STAGING_NOT_READY/);
+
+  const plan = {...authorization,scope:'production',webStaging:pin,filename:path.split('/').at(-1),bytes,approvedSha:hash(bytes)};
+  const context = {commit,run:'45',attempt:'1',ciRun:12,ciAttempt:2};
+  const testReceipt = {...receipt,environment:'FairSwapTest',project:'wpppxlnbzqynvhpeuavd',commit,releaseRun:'45',
+    releaseAttempt:'1',ciRun:12,ciAttempt:2,migrationFile:plan.filename,candidateSha256:plan.approvedSha,
+    statementsSha256:plan.statementsSha256,postflightVerified:true,cliDecision:'apply-pending'};
+  let reads=0;
+  const adapter = {withWriter:(_p,task)=>task(),readLedger:()=>{reads++; throw Error('unexpected write boundary');}};
+  await assert.rejects(executeRoutineTest(plan,adapter,{environment:'FairSwapProd',receipt:testReceipt,context}),/WEB_EVIDENCE_UNAVAILABLE/);
+  await assert.rejects(executeRoutineTest(plan,{...adapter,verifyWebStaging:()=>null},{environment:'FairSwapProd',receipt:testReceipt,context}),/STAGING_NOT_READY/);
+  assert.equal(reads,0);
 });
 
 test('disposable PostgreSQL verifies schema and ledger across apply and retry', {

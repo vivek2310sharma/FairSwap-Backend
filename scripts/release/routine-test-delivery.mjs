@@ -16,6 +16,12 @@ const digest = value => /^[a-f0-9]{64}$/.test(value ?? '');
 const hash = data => createHash('sha256').update(data).digest('hex');
 const owner = 'vivek2310sharma';
 const requireProof = (ok, code) => { if (!ok) throw Error(code); };
+const webRepository = owner + '/FairSwap-Web';
+const validWebPin = pin => pin && typeof pin === 'object' && !Array.isArray(pin) &&
+  Object.keys(pin).length === 3 && [pin.base, pin.head, pin.tree].every(sha) && pin.base !== pin.head;
+const canPromote = plan => plan.scope === 'production' && !plan.postflightScope &&
+  ((plan.backendOnly === true && plan.webStaging === undefined) ||
+    (plan.backendOnly !== true && validWebPin(plan.webStaging)));
 
 export function selectRoutineTest({ commit, readGit }) {
   requireProof(sha(commit), 'ROUTINE_BAD_COMMIT');
@@ -27,7 +33,8 @@ export function selectRoutineTest({ commit, readGit }) {
     selectForwardSource({ base, commit, changes, readGit, intent });
   const authorization = JSON.parse(readGit(['show', commit + ':' + intent]).toString());
   const scope = authorization.scope ?? 'production';
-  requireProof((scope === 'staging-only' || (scope === 'production' && authorization.backendOnly === true && !postflightScope)) &&
+  requireProof((scope === 'staging-only' || canPromote({...authorization, scope, postflightScope})) &&
+    (authorization.webStaging === undefined || (authorization.backendOnly !== true && validWebPin(authorization.webStaging))) &&
     (authorization.productionBaselineSha256 === undefined || (scope === 'production' && digest(authorization.productionBaselineSha256))) &&
     (authorization.migration === undefined || authorization.migration === migration) &&
     (Array.isArray(authorization.testLedger) || digest(authorization.baselineSha256)) &&
@@ -41,7 +48,7 @@ export function selectRoutineTest({ commit, readGit }) {
 }
 
 export function requireRoutineProductionReceipt(plan, receipt, context) {
-  requireProof(plan.scope === 'production' && plan.backendOnly === true && !plan.postflightScope &&
+  requireProof(canPromote(plan) && (!plan.webStaging || Number.isFinite(Date.parse(receipt?.timestamp))) &&
     receipt?.environment === 'FairSwapTest' && receipt.project === PROJECT_REFS.FairSwapTest &&
     receipt.commit === context.commit && receipt.releaseRun === context.run && receipt.releaseAttempt === context.attempt &&
     receipt.ciRun === context.ciRun && receipt.ciAttempt === context.ciAttempt &&
@@ -52,8 +59,63 @@ export function requireRoutineProductionReceipt(plan, receipt, context) {
   return receipt.statementsSha256;
 }
 
-// Production is only the second step of the same reviewed Backend-only run.
-// A coordinated application release remains on the existing protected path.
+// Production follows the same reviewed Test release; coordinated migrations also
+// require the pinned Web staging CI and deployment before the first database write.
+// Read-only evidence using the existing Web Actions/Contents/Deployments credential.
+// The pin is part of the reviewed Backend intent. ChatGPT merges the reviewed
+// Web staging PR after Test; no Web write permission or dispatch credential.
+export async function inspectRoutineWebStaging(pin, receipt, token, fetcher = fetch) {
+  requireProof(validWebPin(pin) && Number.isFinite(Date.parse(receipt?.timestamp)), 'ROUTINE_WEB_PIN_INVALID');
+  requireProof(typeof token === 'string' && token.length > 0, 'ROUTINE_WEB_EVIDENCE_UNAVAILABLE');
+  const guardedFetch = (url, options) => fetcher(url, {...options, redirect:'error', signal:AbortSignal.timeout(8000)});
+  const get = async path => {
+    const response = await guardedFetch('https://api.github.com/repos/' + webRepository + path, {
+      headers: {authorization:'Bearer ' + token, accept:'application/vnd.github+json'},
+    });
+    requireProof(response.ok, 'ROUTINE_WEB_EVIDENCE_UNAVAILABLE');
+    return response.json();
+  };
+  const branch = await get('/git/ref/heads/staging');
+  const merged = branch.object?.sha;
+  requireProof(sha(merged), 'ROUTINE_WEB_STAGING_REF_INVALID');
+  if (merged === pin.base) return null; // The intended staging PR has not merged yet.
+  const source = await get('/git/commits/' + merged);
+  requireProof(source.sha === merged && source.tree?.sha === pin.tree && source.parents?.length === 2 &&
+    source.parents[0].sha === pin.base && source.parents[1].sha === pin.head, 'ROUTINE_WEB_STAGING_SOURCE_MISMATCH');
+  const data = await get('/actions/workflows/ci.yml/runs?branch=staging&head_sha=' + merged + '&event=push&per_page=100');
+  requireProof(Array.isArray(data.workflow_runs), 'ROUTINE_WEB_CI_EVIDENCE_INVALID');
+  const run = data.workflow_runs.find(r => r.head_sha === merged && r.head_branch === 'staging' &&
+    r.head_repository?.full_name === webRepository && r.event === 'push' && r.path === '.github/workflows/ci.yml');
+  if (!run || run.status !== 'completed') return null;
+  requireProof(run.conclusion === 'success', 'ROUTINE_WEB_STAGING_CI_FAILED');
+  const deployments = await get('/deployments?sha=' + merged + '&per_page=100');
+  requireProof(Array.isArray(deployments), 'ROUTINE_WEB_DEPLOYMENT_EVIDENCE_INVALID');
+  const deployed = deployments.find(d => d.sha === merged && typeof d.environment === 'string' &&
+    d.environment.length > 0 && d.environment !== 'Production');
+  if (!deployed) return null;
+  requireProof(Number.isSafeInteger(deployed.id) && deployed.id > 0 && Number.isFinite(Date.parse(deployed.created_at)),
+    'ROUTINE_WEB_DEPLOYMENT_EVIDENCE_INVALID');
+  requireProof(Date.parse(deployed.created_at) >= Date.parse(receipt.timestamp), 'ROUTINE_WEB_STAGING_BEFORE_TEST');
+  const statuses = await get('/deployments/' + deployed.id + '/statuses?per_page=1');
+  requireProof(Array.isArray(statuses), 'ROUTINE_WEB_DEPLOYMENT_EVIDENCE_INVALID');
+  const status = statuses[0]?.state;
+  requireProof(!['error','failure','inactive'].includes(status), 'ROUTINE_WEB_STAGING_DEPLOYMENT_FAILED');
+  if (status !== 'success') return null;
+  await retrieveCiRun({repository:'Web',workflowId:run.workflow_id,runId:run.id,attempt:run.run_attempt,
+    commit:merged,event:'push',token}, guardedFetch);
+  return {commit:merged, deploymentId:deployed.id, ciRun:run.id};
+}
+
+export async function waitForRoutineWebStaging(pin, receipt, token, fetcher = fetch,
+  {attempts = 60, sleep = () => new Promise(resolve => setTimeout(resolve, 15000))} = {}) {
+  for (let i = 0; i < attempts; i++) {
+    const proof = await inspectRoutineWebStaging(pin, receipt, token, fetcher);
+    if (proof) return proof;
+    if (i + 1 < attempts) await sleep();
+  }
+  throw Error('ROUTINE_WEB_STAGING_NOT_READY');
+}
+
 export async function executeRoutineTest(plan, adapter, { environment = 'FairSwapTest', receipt, context } = {}) {
   requireProof(environment === 'FairSwapTest' || environment === 'FairSwapProd', 'ROUTINE_TARGET_INVALID');
   if (environment === 'FairSwapProd') {
@@ -62,6 +124,12 @@ export async function executeRoutineTest(plan, adapter, { environment = 'FairSwa
   }
   const project = PROJECT_REFS[environment];
   return adapter.withWriter(project, async () => {
+    if (environment === 'FairSwapProd' && plan.webStaging) {
+      requireProof(typeof adapter.verifyWebStaging === 'function', 'ROUTINE_WEB_EVIDENCE_UNAVAILABLE');
+      const proof = await adapter.verifyWebStaging(plan.webStaging, receipt);
+      requireProof(sha(proof?.commit) && Number.isSafeInteger(proof.deploymentId) && proof.deploymentId > 0 &&
+        Number.isSafeInteger(proof.ciRun) && proof.ciRun > 0, 'ROUTINE_WEB_STAGING_NOT_READY');
+    }
     const ledger = await adapter.readLedger();
     const version = plan.filename.slice(0, 14);
     const baseline = ledger.filter(row => row.version !== version);
@@ -282,8 +350,13 @@ async function main(env) {
     const migrations = join(temp, 'supabase/migrations');
     run('supabase', ['init', '--workdir', temp]);
     mkdirSync(migrations, { recursive: true });
+    let webStagingEvidence;
     const result = await executeRoutineTest({ ...plan, statementsSha256 }, {
       withWriter: (_project, task) => task(),
+      verifyWebStaging: async (pin, receipt) => {
+        webStagingEvidence = await waitForRoutineWebStaging(pin, receipt, env.WEB_EVIDENCE_TOKEN);
+        return webStagingEvidence;
+      },
       readLedger: () => JSON.parse(psql(ledgerSql))
         .map(row => ({ version: row.version, name: row.name, statementsSha256: row.statementsSha256 })),
       probe: (relation, scope) => {
@@ -302,9 +375,13 @@ async function main(env) {
       },
       push: async () => {
         await requireCurrentMain();
+        if (environment === 'FairSwapProd' && plan.webStaging) {
+          webStagingEvidence = await inspectRoutineWebStaging(plan.webStaging, priorTest, env.WEB_EVIDENCE_TOKEN);
+          requireProof(webStagingEvidence, 'ROUTINE_WEB_STAGING_NOT_READY');
+        }
         requireProof(psql(defaultAclSql) === defaults && (!functionAclSql || psql(functionAclSql) === functionDefaults),
           'ROUTINE_DEFAULT_PRIVILEGES_CHANGED');
-        run('supabase', ['db', 'push', ...args]);
+        run('supabase', ['db', 'push', '--yes', ...args]);
         return 0;
       },
     }, { environment, receipt: priorTest, context: receiptContext });
@@ -314,13 +391,18 @@ async function main(env) {
       postflightVerified: true, migrationFile: plan.filename, releaseRun: env.GITHUB_RUN_ID,
       releaseAttempt: env.GITHUB_RUN_ATTEMPT, timestamp: new Date().toISOString(),
       ...(plan.postflightScope ? { postflightScope: plan.postflightScope } : {}),
+      ...(webStagingEvidence ? { webStagingEvidence } : {}),
     }));
     if (environment === 'FairSwapTest' && env.GITHUB_OUTPUT) {
-      writeFileSync(env.GITHUB_OUTPUT, `promote=${plan.scope === 'production' && plan.backendOnly === true && !plan.postflightScope}\n`, { flag: 'a' });
+      writeFileSync(env.GITHUB_OUTPUT, `promote=${canPromote(plan)}\nweb_required=${Boolean(plan.webStaging)}\n`, { flag: 'a' });
     }
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { await main(process.env); } catch { console.error('Routine migration release failed closed.'); process.exitCode = 1; }
+  try { await main(process.env); } catch (error) {
+    // Only fixed, sanitized contract error codes are safe for release logs.
+    const code = /^(?:ROUTINE|MIGRATION|CI)_[A-Z0-9_]+$/.test(error?.message ?? '') ? error.message : 'ROUTINE_EXECUTION_FAILED';
+    console.error(code); process.exitCode = 1;
+  }
 }
