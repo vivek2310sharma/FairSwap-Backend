@@ -378,6 +378,8 @@ const RECEIPT_CHAIN = {
   'post-ad-quality-release|test': [],
   [FS01.id + '|test']: [],
   [FS01.id + '|prod']: ['test_catalogue_run_id'],
+  'batch-photo-edits|test': [],
+  'batch-photo-edits|prod': ['test_catalogue_run_id'],
   [FS01_BUDGET.id + '|test']: [],
   [FS01_BUDGET.id + '|prod']: ['test_catalogue_run_id'],
   'specialist-photo-first|test': [],
@@ -401,7 +403,7 @@ const RECEIPT_CHAIN = {
   'wearables-v1-activation|prod': []
 };
 // Candidates whose receipts must carry the installed-statements ledger hash (Test→Production byte identity).
-export const usesLedgerHash = candidate => Boolean(candidate.verifiedSqlPromotion) || ['canonical-family-chooser-v1', 'remaining-categories-launch-v1', 'post-ad-quality-release', FS01.id, FS01_BUDGET.id, 'specialist-photo-first', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'tablets-v2-catalogue', 'wearables-v11-catalogue', 'taxonomy-v2-foundation', 'taxonomy-v2-catalogue', 'unified-auth-v1'].includes(candidate.id) || /^(tablets|wearables)-v1-/.test(candidate.id);
+export const usesLedgerHash = candidate => Boolean(candidate.verifiedSqlPromotion) || Boolean(candidate.coordinatedBatchPhotoEdits) || ['canonical-family-chooser-v1', 'remaining-categories-launch-v1', 'post-ad-quality-release', FS01.id, FS01_BUDGET.id, 'specialist-photo-first', 'post-ad-family-photo-parity', 'post-ad-database-parity-v1', 'tablets-v2-catalogue', 'wearables-v11-catalogue', 'taxonomy-v2-foundation', 'taxonomy-v2-catalogue', 'unified-auth-v1'].includes(candidate.id) || /^(tablets|wearables)-v1-/.test(candidate.id);
 
 // Minimal bounded ZIP reader for the single GitHub artifact archive (stored or deflate entries only).
 export function readZipEntries(buf) {
@@ -470,9 +472,9 @@ export function validateReceipt(p, c, files, {originalChain = false} = {}) {
     commit: r.reviewedCommit === c.GITHUB_SHA,
     run: String(r.releaseWorkflowRun) === p.runId,
     postflight: r.postflightVerified === true && RECEIPT_STATUSES.includes(r.status) &&
-      (![FS01.id, FS01_BUDGET.id].includes(candidate.id) || r.postflightScope === candidate.id),
+      (![FS01.id, FS01_BUDGET.id, 'batch-photo-edits'].includes(candidate.id) || r.postflightScope === candidate.id),
     stage: r.stage === candidate.stage,
-    web: [FS01.id, FS01_BUDGET.id, 'tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id) && p.environment === 'prod'
+    web: [FS01.id, FS01_BUDGET.id, 'batch-photo-edits', 'tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id) && p.environment === 'prod'
       ? SHA40.test(r.webStagingSha ?? '') && r.webStagingSha === c.WEB_STAGING_SHA
       : (r.webStagingSha ?? null) === stagingWeb,
     chain: Array.isArray(r.priorRuns) && r.priorRuns.length === chain.length && chain.every((key, i) => {

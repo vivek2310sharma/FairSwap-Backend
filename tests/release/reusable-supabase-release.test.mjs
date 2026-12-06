@@ -832,7 +832,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -1501,7 +1501,7 @@ test('workflow verifies the deployed Web release before any database step and us
   const v3Web = "startsWith(inputs.candidate, 'v3-books-') || startsWith(inputs.candidate, 'v3-tables-chairs-') || startsWith(inputs.candidate, 'v3-goods-batch-')";
   for (const m of yaml.matchAll(/- name: Execute [^\n]*\n[\s\S]*?(?=\n      - |\n  \w|$)/g)) {
     if (!m[0].includes('WEB_EVIDENCE_TOKEN')) continue;
-    const candidates = m[0].includes('Execute Test') ? v3Web : "inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || " + v3Web;
+    const candidates = m[0].includes('Execute Test') ? v3Web : "inputs.candidate == 'batch-photo-edits' || inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || " + v3Web;
     assert(m[0].includes("WEB_EVIDENCE_TOKEN: ${{ (" + candidates + ") && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}"));
   }
 });
@@ -5878,7 +5878,7 @@ test('completed standalone releases are absent from the menu; recovery and activ
   }
   assert(!options.includes("backend-trigger-acl-v1"));
   assert.equal(getCandidate("backend-trigger-acl-v1").id, "backend-trigger-acl-v1");
-  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1","idv-revocation-read-cleanup-v1","specialist-photo-first","automatic-upload-session-rotation","renewable-upload-session-budget","unified-auth-v1"]);
+  assert.deepEqual(options, ["v3-books-activate","v3-books-deactivate","v3-tables-chairs-activate","v3-tables-chairs-deactivate","v3-goods-batch-activate","v3-goods-batch-deactivate","moderation-v2-retirement-v1","idv-revocation-read-cleanup-v1","specialist-photo-first","automatic-upload-session-rotation","renewable-upload-session-budget","batch-photo-edits","unified-auth-v1"]);
   assert(menu.includes("default: 'v3-goods-batch-activate'"));
   assert.equal(new Set(options).size, options.length);
 });
@@ -7496,5 +7496,191 @@ test('FS-01 Production reuses authenticated Test deployment and requires success
     await assert.rejects(verifyTabletsV2Web(p,context,webFetcher({status:{state:'failure'}}),receipt),/WEB_STAGING_DEPLOYMENT_NOT_READY/);
     await assert.rejects(verifyTabletsV2Web(p,context,webFetcher({deployment:{created_at:'2000-01-01T00:00:00Z'}}),receipt),/STAGING_MUST_FOLLOW_TEST/);
     await assert.rejects(verifyTabletsV2Web(p,context,webFetcher({ci:{conclusion:'failure'}}),receipt),/STAGING_CI_REQUIRED/);
+  }
+});
+
+test('FS-15 batch-photo-edits runner enforces Test-before-Production, Web staging evidence, ledger ordering, and postflight', async () => {
+  const id = 'batch-photo-edits';
+  const candidate = verifyCandidateSha(id).candidate;
+  assert.equal(candidate.coordinatedBatchPhotoEdits, true);
+  assert.equal(candidate.autoPromote, false);
+  assert.deepEqual(candidate.requiredLedgerVersions, ['20261204211000']);
+
+  const workflowYaml = readFileSync(join(process.cwd(), '.github/workflows/reusable-supabase-release.yml'), 'utf8');
+  assert.ok(workflowYaml.includes(`- ${id}`), 'workflow candidate option missing: batch-photo-edits');
+  assert.ok(workflowYaml.includes(`inputs.candidate == '${id}'`), 'workflow WEB_EVIDENCE_TOKEN missing: batch-photo-edits');
+
+  const testDir = mkdtempSync(join(tmpdir(), 'fs15-test-'));
+  const prodDir = mkdtempSync(join(tmpdir(), 'fs15-prod-'));
+  const prereqDigest = 'a'.repeat(64);
+  const candidateDigest = 'b'.repeat(64);
+  const fs15Runner = ({ failPostflight = false, ledgerDigest = candidateDigest, omitPrereq = false } = {}) => {
+    const before = omitPrereq ? [...baseHistory, '20261204180114'] : [...baseHistory, ...candidate.requiredLedgerVersions];
+    const after = [...before, candidate.version];
+    let reads = 0;
+    return makeRunner({
+      before,
+      after,
+      filename: candidate.filename,
+      sql: (sql) => {
+        if (sql.includes('supabase_migrations.schema_migrations')) {
+          const versions = ++reads < 3 ? before : after;
+          return versions.map((v) => ({
+            version: v,
+            name:
+              v === candidate.version
+                ? candidate.filename.slice(15, -4)
+                : v === '20261204211000'
+                  ? 'renewable_upload_session_budget'
+                  : 't',
+            statementCount: 1,
+            hasStatements: true,
+            statementsSha256: v === candidate.version ? ledgerDigest : prereqDigest,
+          }));
+        }
+        return failPostflight
+          ? { authenticated_rpc_only: false, private_tables: true, v1_moderation_triggers_active: true, moderation_v2_retired: true }
+          : { authenticated_rpc_only: true, private_tables: true, v1_moderation_triggers_active: true, moderation_v2_retired: true };
+      },
+    });
+  };
+
+  try {
+    // 1. Missing prerequisite migration 20261204211000 fails closed in FairSwapTest before push
+    await assert.rejects(
+      releaseReusable({
+        environment: 'FairSwapTest',
+        candidateId: id,
+        context: { ...baseEnv, ...ctx, GITHUB_TOKEN: 'synthetic' },
+        runner: fs15Runner({ omitPrereq: true }),
+        receiptDir: testDir,
+      }),
+      /PREREQUISITE|MISSING/i
+    );
+
+    // 2. Failed postflight blocks Test receipt generation
+    await assert.rejects(
+      releaseReusable({
+        environment: 'FairSwapTest',
+        candidateId: id,
+        context: { ...baseEnv, ...ctx, GITHUB_TOKEN: 'synthetic' },
+        runner: fs15Runner({ failPostflight: true }),
+        receiptDir: testDir,
+      }),
+      /POSTFLIGHT/i
+    );
+
+    // 3. FairSwapTest succeeds with prerequisite + postflight and emits receipt
+    const testReceipt = await releaseReusable({
+      environment: 'FairSwapTest',
+      candidateId: id,
+      context: { ...baseEnv, ...ctx, GITHUB_TOKEN: 'synthetic' },
+      runner: fs15Runner(),
+      receiptDir: testDir,
+    });
+    assert.equal(testReceipt.postflightVerified, true);
+    assert.equal(testReceipt.postflightScope, id);
+    assert.equal(testReceipt.ledgerStatementsSha256, candidateDigest);
+
+    // 4. FairSwapProd requires authenticated Test receipt + Web staging evidence
+    const prodContext = {
+      ...baseEnv,
+      ...ctx,
+      GITHUB_TOKEN: 'synthetic',
+      WEB_EVIDENCE_TOKEN: 'synthetic',
+      TEST_CATALOGUE_RUN_ID: '90',
+      WEB_STAGING_SHA: TV2_WEB,
+    };
+    const fs15ProdFetcher = (over = {}) => {
+      const runId = '90';
+      const record = receiptFor(id, 'test', runId, {
+        ledgerStatementsSha256: candidateDigest,
+        postflightScope: id,
+        priorRuns: [],
+        webStagingSha: null,
+        ...over.receipt,
+      });
+      const name = `${id}-fairswaptest.json`;
+      const body = JSON.stringify(record, null, 2) + '\n';
+      const zip = makeZip({
+        [name]: body,
+        SHA256SUMS_fairswaptest: `${createHash('sha256').update(body).digest('hex')}  ${name}\n`,
+      });
+      const url = `https://api.github.com/repos/${GH}/actions/artifacts/9/zip`;
+      const run = {
+        ...goodRun,
+        id: 90,
+        workflow_id: 404601811,
+        head_repository: { full_name: GH },
+        actor: { login: 'vivek2310sharma' },
+        triggering_actor: { login: 'vivek2310sharma' },
+        run_attempt: 1,
+        ...over.run,
+      };
+      const art = [{
+        id: 9,
+        name: `reusable-test-${id}-90-1`,
+        expired: false,
+        workflow_run: { id: 90, head_sha: SHA_C },
+        digest: `sha256:${createHash('sha256').update(zip).digest('hex')}`,
+        archive_download_url: url,
+        ...over.artifact,
+      }];
+      const fetchEvidence = evidenceFetcher({ run, runId, candidateId: id, env: 'test', zip, art });
+      const fetchWeb = tv2WebFetcher(over.web);
+      return (u) => (u.includes(`/repos/${ACCESSORIES_WEB.repository}/`) ? fetchWeb(u) : fetchEvidence(u));
+    };
+
+    const prodReceipt = await releaseReusable({
+      environment: 'FairSwapProd',
+      candidateId: id,
+      context: prodContext,
+      runner: fs15Runner(),
+      receiptDir: prodDir,
+      fetcher: fs15ProdFetcher(),
+    });
+    assert.equal(prodReceipt.postflightVerified, true);
+    assert.equal(prodReceipt.postflightScope, id);
+    assert.equal(prodReceipt.ledgerStatementsSha256, candidateDigest);
+    assert.equal(prodReceipt.webStagingSha, TV2_WEB);
+
+    // 5. Production rejects ledger mismatch between Test and Production
+    await assert.rejects(
+      releaseReusable({
+        environment: 'FairSwapProd',
+        candidateId: id,
+        context: prodContext,
+        runner: fs15Runner({ ledgerDigest: 'c'.repeat(64) }),
+        receiptDir: prodDir,
+        fetcher: fs15ProdFetcher(),
+      }),
+      /FS15_TEST_LEDGER_MISMATCH/
+    );
+
+    // 6. Production rejects tampered Test receipt or failed/stale Web staging before any tool runs
+    for (const over of [
+      { receipt: { postflightVerified: false } },
+      { receipt: { ledgerStatementsSha256: 'not-sha' } },
+      { run: { conclusion: 'failure' } },
+      { web: { run: { conclusion: 'failure' } } },
+      { web: { deployment: { created_at: '2026-11-02T00:00:00Z' } } },
+    ]) {
+      let tools = 0;
+      await assert.rejects(
+        releaseReusable({
+          environment: 'FairSwapProd',
+          candidateId: id,
+          context: prodContext,
+          runner: () => { tools++; },
+          receiptDir: prodDir,
+          fetcher: fs15ProdFetcher(over),
+        }),
+        /EVIDENCE|RECEIPT|STAGING|FS15_TEST_LEDGER_EVIDENCE_REQUIRED/
+      );
+      assert.equal(tools, 0);
+    }
+  } finally {
+    rmSync(testDir, { recursive: true, force: true });
+    rmSync(prodDir, { recursive: true, force: true });
   }
 });

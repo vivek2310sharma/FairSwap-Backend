@@ -116,6 +116,15 @@ const V3_BATCHES = Object.freeze(Object.fromEntries(['activate','deactivate'].ma
 })));
 
 export const CANDIDATES = Object.freeze({
+  'batch-photo-edits': Object.freeze({
+    id: 'batch-photo-edits', version: '20261206120000',
+    filename: '20261206120000_batch_photo_edits.sql',
+    path: 'supabase/forward-migrations/batch-photo-edits/supabase/migrations/20261206120000_batch_photo_edits.sql',
+    sha256: '771c02b834c43c9a1b9e0a4118dc4a78164f2a8e94147040439810addd1e05ce',
+    description: 'FS-15 batch photo edits before moderation (#428)',
+    coordinatedBatchPhotoEdits: true, stage: 'batch-photo-edits', autoPromote: false,
+    requiredLedgerVersions: Object.freeze(['20261204211000']),
+  }),
   [FS01_BUDGET.id]: Object.freeze({
     id: FS01_BUDGET.id, version: '20261204211000', filename: FS01_BUDGET.path.split('/').at(-1),
     path: FS01_BUDGET.path, sha256: FS01_BUDGET.sha256, statementsSha256: FS01_BUDGET.statementsSha256,
@@ -635,7 +644,9 @@ export function candidateFamily(candidate) {
 }
 
 export function webPin(candidate) {
-  if (candidate.id === FS01.id || candidate.id === FS01_BUDGET.id) return { ...ACCESSORIES_WEB, stagingSha: null };
+  if (candidate.id === FS01.id || candidate.id === FS01_BUDGET.id || candidate.id === 'batch-photo-edits') {
+    return { ...ACCESSORIES_WEB, stagingSha: null };
+  }
   const pin = WEB_PINS[candidateFamily(candidate)];
   if (!pin) throw new Error(`REUSABLE_RELEASE_NO_WEB_PIN: ${candidate.id}`);
   return pin;
@@ -839,6 +850,16 @@ export function planDispatch({candidateId, target = 'test', inputs = {}, context
   if (candidate.postAdDatabaseParity) {
     need(target === 'test', 'POST_AD_DATABASE_PARITY_REQUIRES_TEST_DISPATCH');
     return {candidate, target, priorRuns: [], webStagingSha: null, webProductionSha: null};
+  }
+  if (candidate.coordinatedBatchPhotoEdits) {
+    need(target !== 'adopt', 'FS15_INVALID_TARGET');
+    need(target !== 'production' || RUN_ID.test(inputs.test_catalogue_run_id ?? ''), 'FS15_TEST_EVIDENCE_REQUIRED');
+    const priorRuns = target === 'production'
+      ? [{key: 'test_catalogue_run_id', runId: inputs.test_catalogue_run_id, candidateId, environment: 'test'}] : [];
+    const coordinated = target === 'production';
+    need(!coordinated || /^[a-f0-9]{40}$/.test(inputs.web_staging_sha ?? ''), 'FS15_WEB_STAGING_SHA_REQUIRED');
+    return {candidate, target, priorRuns,
+      webStagingSha: coordinated ? inputs.web_staging_sha : null, webProductionSha: null};
   }
   if (candidate.postAdQualityRelease) {
     need(target !== 'adopt', 'POST_AD_QUALITY_INVALID_TARGET');

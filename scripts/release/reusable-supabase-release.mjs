@@ -406,6 +406,13 @@ COMMIT;`,
     if (status !== 'secure') throw new Error('FS01_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
+  if (candidate.id === 'batch-photo-edits') {
+    const sql = readFileSync(new URL('../../supabase/forward-migrations/batch-photo-edits/postflight.readonly.sql', import.meta.url), 'utf8');
+    const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
+    if (!checks || Object.keys(checks).length !== 4 || !Object.values(checks).every(value => value === true))
+      throw new Error('REUSABLE_RELEASE_BATCH_PHOTO_EDITS_POSTFLIGHT_FAILED');
+    return checks;
+  }
   if (candidate.id === 'specialist-photo-first') {
     const sql = readFileSync(new URL('../../supabase/forward-migrations/specialist-photo-first/postflight.readonly.sql', import.meta.url), 'utf8');
     const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
@@ -1746,6 +1753,7 @@ export async function releaseReusable({
   const fs01 = candidate.id === FS01.id;
   const fs01Budget = candidate.id === FS01_BUDGET.id;
   const fs01Any = fs01 || fs01Budget;
+  const coordinatedBatchPhotoEdits = candidate.coordinatedBatchPhotoEdits === true;
   const specialistPhotoFirst = candidate.id === 'specialist-photo-first';
   // Production only runs as automatic promotion of a successful Test dispatch.
   if (accountSecurityEmail && environment === 'FairSwapProd' && context.TARGET !== 'test')
@@ -1795,19 +1803,22 @@ export async function releaseReusable({
   }
   // Accessories evidence (Web SHAs, earlier stages) is re-derived here; no-op for non-strict candidates.
   const stagePlan = (databaseParity || gateway) ? planDispatch({candidateId, target: 'test', context})
-    : (candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity) ? planDispatch({candidateId,
+    : (candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity || coordinatedBatchPhotoEdits) ? planDispatch({candidateId,
     target: environment === 'FairSwapProd' ? 'production' : 'test',
-    inputs: {test_catalogue_run_id: context.TEST_CATALOGUE_RUN_ID, web_staging_sha: context.WEB_STAGING_SHA, test_e2e_run_id: context.TEST_E2E_RUN_ID}, context,
+    inputs: {test_catalogue_run_id: context.TEST_CATALOGUE_RUN_ID, web_staging_sha: context.WEB_STAGING_SHA, test_e2e_run_id: context.TEST_EVIDENCE_RUN_ID ?? context.TEST_E2E_RUN_ID}, context,
   }) : assertStageInputs(candidate, environment, context);
   let familyTestLedger;
-  if ((candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease) && environment === 'FairSwapProd') {
+  let catalogueWebEvidence;
+  if ((candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease || coordinatedBatchPhotoEdits) && environment === 'FairSwapProd') {
     const receipts = await requireStageEvidence(stagePlan.priorRuns, context, fetcher);
     familyTestLedger = receipts.test_catalogue_run_id?.ledgerStatementsSha256;
-    if (fs01Any) await verifyTabletsV2Web(stagePlan, context, fetcher, receipts.test_catalogue_run_id);
-    if (!SHA256.test(familyTestLedger ?? '')) throw new Error(candidate.canonicalFamilyChooser ? 'FAMILY_CHOOSER_TEST_LEDGER_EVIDENCE_REQUIRED' : 'REMAINING_CATEGORIES_TEST_LEDGER_EVIDENCE_REQUIRED');
+    if (fs01Any || coordinatedBatchPhotoEdits) catalogueWebEvidence = await verifyTabletsV2Web(stagePlan, context, fetcher, receipts.test_catalogue_run_id);
+    if (!SHA256.test(familyTestLedger ?? '')) throw new Error(
+      coordinatedBatchPhotoEdits ? 'FS15_TEST_LEDGER_EVIDENCE_REQUIRED' :
+      candidate.canonicalFamilyChooser ? 'FAMILY_CHOOSER_TEST_LEDGER_EVIDENCE_REQUIRED' : 'REMAINING_CATEGORIES_TEST_LEDGER_EVIDENCE_REQUIRED'
+    );
   }
 
-  let catalogueWebEvidence;
   if (['tablets-v2-catalogue','wearables-v11-catalogue'].includes(candidate.id) && environment === 'FairSwapProd') {
     const receipts = await requireStageEvidence(stagePlan.priorRuns, context, fetcher);
     if (receipts.test_catalogue_run_id.ledgerStatementsSha256 !== context.TABLETS_CANDIDATE_LEDGER_SHA) {
@@ -1930,7 +1941,7 @@ export async function releaseReusable({
     const wearables = candidate.id.startsWith('wearables-v1-');
     // Tablets, Wearables and Mobile Catalogue pin the ledger: history is read before apply, must not change, and the installed
     // statements hash is carried Test -> Production through the receipts.
-    const v3 = Boolean(candidate.unifiedPublishingV3) || v3IdentityPrerequisite || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true || candidate.postAdFamilyPhotoParity === true || databaseParity;
+    const v3 = Boolean(candidate.unifiedPublishingV3) || v3IdentityPrerequisite || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true || candidate.postAdFamilyPhotoParity === true || coordinatedBatchPhotoEdits || databaseParity;
     const idv = idvDigilocker || idvDigilockerV2 || idvRequired || idvAcr || idvRequest || idvProd;
     const pinned = sqlPromotion || gateway || v3 || tablets || wearables || mobileCatalogue || listingValidity || taxonomy || catalogueUpdate || idv || unifiedAuth;
     const ordered = sqlPromotion || gateway || v3 || candidate.strict || mobileCatalogue || listingValidity || taxonomy || idv || accountSecurityEmail || unifiedAuth;
@@ -1982,7 +1993,7 @@ export async function releaseReusable({
       idvInstalledAttestation = true;
     } else if (pinned) {
       // Receipt recovery requires independently pinned CLI statements.
-      if (isAlreadyApplied && !sqlPromotion && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !specialistPhotoFirst && !fs01Any)
+      if (isAlreadyApplied && !sqlPromotion && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !specialistPhotoFirst && !fs01Any && !coordinatedBatchPhotoEdits)
         throw new Error(`REUSABLE_RELEASE_${label}_ALREADY_RECORDED`);
       ledgerBefore = readLedger();
       if (fs01Any) {
@@ -2003,13 +2014,15 @@ COMMIT;`,
         // independently verified Test-to-Production statements digest.
         const installed = ledgerBefore.find(row => row.version === candidate.version);
         if (!installed?.hasStatements || installed.name !== candidate.filename.slice(15, -4) ||
-            installed.statementsSha256 !== candidate.statementsSha256 || ledgerBefore.length !== beforeRemote.size ||
+            (candidate.statementsSha256 && installed.statementsSha256 !== candidate.statementsSha256) || ledgerBefore.length !== beforeRemote.size ||
             ledgerBefore.some(row => !beforeRemote.has(row.version)))
           throw new Error(sqlPromotion ? 'REUSABLE_RELEASE_SQL_PROMOTION_RECORDED_LEDGER_MISMATCH' :
+            coordinatedBatchPhotoEdits ? 'FS15_RECORDED_LEDGER_MISMATCH' :
             specialistPhotoFirst ? 'SPECIALIST_PHOTO_FIRST_RECORDED_LEDGER_MISMATCH' : candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_RECORDED_LEDGER_MISMATCH' : 'FAMILY_CHOOSER_RECORDED_LEDGER_MISMATCH');
         ledgerStatementsSha256 = installed.statementsSha256;
         if (environment === 'FairSwapProd' && ledgerStatementsSha256 !== (sqlPromotion ? sqlTestLedger : familyTestLedger))
           throw new Error(sqlPromotion ? 'REUSABLE_RELEASE_SQL_PROMOTION_TEST_LEDGER_MISMATCH' :
+            coordinatedBatchPhotoEdits ? 'FS15_TEST_LEDGER_MISMATCH' :
             specialistPhotoFirst ? 'SPECIALIST_PHOTO_FIRST_TEST_LEDGER_MISMATCH' : candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH' : 'FAMILY_CHOOSER_TEST_LEDGER_MISMATCH');
       } else {
       if (wearables || mobileCatalogue) assertMobilePhonesProvenance(environment, ledgerBefore);
@@ -2078,7 +2091,7 @@ COMMIT;`,
           ledgerBefore.find(row => row.version === foundationVersion)?.statementsSha256 !== context.TABLETS_FOUNDATION_LEDGER_SHA) {
         throw new Error(`REUSABLE_RELEASE_${label}_FOUNDATION_EVIDENCE_MISMATCH`);
       }
-      if (!sqlPromotion && !v3Production && !mobileCatalogue && !listingValidity && !taxonomy && !idv && !accountSecurityEmail && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !candidate.postAdQualityRelease && !databaseParity && !gateway && environment === 'FairSwapProd' && !/^[a-f0-9]{64}$/.test(context.TABLETS_CANDIDATE_LEDGER_SHA ?? '')) {
+      if (!sqlPromotion && !v3Production && !mobileCatalogue && !listingValidity && !taxonomy && !idv && !accountSecurityEmail && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !candidate.postAdQualityRelease && !coordinatedBatchPhotoEdits && !databaseParity && !gateway && environment === 'FairSwapProd' && !/^[a-f0-9]{64}$/.test(context.TABLETS_CANDIDATE_LEDGER_SHA ?? '')) {
         throw new Error(`REUSABLE_RELEASE_${label}_TEST_LEDGER_EVIDENCE_REQUIRED`);
       }
       if (ledgerBefore.length !== beforeRemote.size || ledgerBefore.some(row =>
@@ -2118,7 +2131,7 @@ COMMIT;`,
     if (idvInstalledAttestation) {
       status = 'ALREADY_INSTALLED_VERIFIED';
       dryRunPending = [];
-    } else if ((environment === 'FairSwapTest' || sqlPromotion || candidate.strict || accountSecurityEmail || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || specialistPhotoFirst || fs01Any) && isAlreadyApplied) {
+    } else if ((environment === 'FairSwapTest' || sqlPromotion || candidate.strict || accountSecurityEmail || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || specialistPhotoFirst || fs01Any || coordinatedBatchPhotoEdits) && isAlreadyApplied) {
       // Support resumption for FairSwapTest if already applied: verify ledger, exact SQL hash, and postflight
       phase = 'postflight';
       const postflightResult = await verifyRemotePostflight(environment, candidateId, psqlUrl, env, runner, catalogueBefore);
@@ -2244,8 +2257,8 @@ COMMIT;`,
           throw new Error('SPECIALIST_PHOTO_FIRST_SOURCE_LEDGER_MISMATCH');
         if (candidate.canonicalFamilyChooser && ledgerStatementsSha256 !== candidate.statementsSha256)
           throw new Error('FAMILY_CHOOSER_SOURCE_LEDGER_MISMATCH');
-        if (candidate.remainingCategoriesLaunch && candidate.statementsSha256 && ledgerStatementsSha256 !== candidate.statementsSha256)
-          throw new Error('REMAINING_CATEGORIES_SOURCE_LEDGER_MISMATCH');
+        if ((candidate.remainingCategoriesLaunch || coordinatedBatchPhotoEdits) && candidate.statementsSha256 && ledgerStatementsSha256 !== candidate.statementsSha256)
+          throw new Error(coordinatedBatchPhotoEdits ? 'FS15_SOURCE_LEDGER_MISMATCH' : 'REMAINING_CATEGORIES_SOURCE_LEDGER_MISMATCH');
         // The recorded row must be exactly the pinned CLI split, i.e. the ledger-bound requiredGate state.
         if (idvRequired && ledgerStatementsSha256 !== ENFORCE_VERIFIED_ACTOR_STATES.requiredGate.ledger.statementsSha256) {
           throw new Error('REUSABLE_RELEASE_IDV_DIGILOCKER_REQUIRED_LEDGER_MISMATCH');
@@ -2253,9 +2266,9 @@ COMMIT;`,
         if (idvAcr && ledgerStatementsSha256 !== IDV_DIGILOCKER_ACR_LEDGER.statementsSha256) {
           throw new Error('REUSABLE_RELEASE_IDV_DIGILOCKER_ACR_LEDGER_MISMATCH');
         }
-        const testLedger = (sqlPromotion || databaseParity || gateway) ? sqlTestLedger : candidate.canonicalFamilyChooser ? familyTestLedger : candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease ? familyTestLedger : idv ? idvTestLedger : taxonomy ? taxonomyTestLedger : listingValidity ? validityTestLedger : mobileCatalogue ? mobileTestLedger : context.TABLETS_CANDIDATE_LEDGER_SHA;
+        const testLedger = (sqlPromotion || databaseParity || gateway) ? sqlTestLedger : candidate.canonicalFamilyChooser ? familyTestLedger : (candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease || coordinatedBatchPhotoEdits) ? familyTestLedger : idv ? idvTestLedger : taxonomy ? taxonomyTestLedger : listingValidity ? validityTestLedger : mobileCatalogue ? mobileTestLedger : context.TABLETS_CANDIDATE_LEDGER_SHA;
         if (environment === 'FairSwapProd' && !v3IdentityPrerequisite && ledgerStatementsSha256 !== (v3Production ? testV3Ledger : testLedger)) {
-          throw new Error(candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH' : `REUSABLE_RELEASE_${label}_TEST_LEDGER_MISMATCH`);
+          throw new Error(coordinatedBatchPhotoEdits ? 'FS15_TEST_LEDGER_MISMATCH' : candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH' : `REUSABLE_RELEASE_${label}_TEST_LEDGER_MISMATCH`);
         }
       }
 
@@ -2285,7 +2298,7 @@ COMMIT;`,
       status,
       dryRunPending,
       postflightVerified: true,
-      ...(fs01Any ? {postflightScope: candidate.id, releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT} : {}),
+      ...((fs01Any || coordinatedBatchPhotoEdits) ? {postflightScope: candidate.id, releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT} : {}),
       ...(accountSecurityEmail ? {postflightScope:'confirmed-signup-security-email-rls-and-queue'} : {}),
       ...(sqlPromotion ? {
         postflightScope: sqlPromotion,
@@ -2305,6 +2318,7 @@ COMMIT;`,
         ...(testV3Ledger ? {testLedgerStatementsSha256: testV3Ledger} : {})
       } : {}),
       ...(catalogue || catalogueUpdate ? {webStagingEvidence: catalogueWebEvidence ?? null} : {}),
+      ...(coordinatedBatchPhotoEdits && environment === 'FairSwapProd' ? {webStagingSha: stagePlan.webStagingSha, webStagingEvidence: catalogueWebEvidence ?? null} : {}),
       ...(taxonomy ? {
         postflightScope: taxonomyCatalogue ? CATALOGUE_SCOPE : TAXONOMY_SCOPE,
         releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT,

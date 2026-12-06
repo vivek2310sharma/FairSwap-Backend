@@ -22,7 +22,7 @@ for(let batch=0;batch<20;batch++){
  for(const s of sessions){
   if(!uuid.test(s.id)||!uuid.test(s.owner_id)||!uuid.test(s.listing_id)||typeof s.submitted!=='boolean'||!Array.isArray(s.media)||!Array.isArray(s.attached)||!s.attached.every(id=>uuid.test(id)))throw new Error('Invalid cleanup scope');
   await removeTree(`${s.owner_id}/${s.id}`);
-  for(const m of s.media){if(!uuid.test(m.id))throw new Error('Invalid media identifier');if(s.submitted&&s.attached.includes(m.id))continue;const base=`${s.listing_id}/${m.id}`;await checked(client.storage.from('listing-originals').remove([`${base}/original.webp`]));await checked(client.storage.from('listing-derivatives').remove(['thumb','medium','large'].map(n=>`${base}/${n}.webp`)));}
+  for(const m of s.media){if(!uuid.test(m.id))throw new Error('Invalid media identifier');if(s.attached.includes(m.id))continue;const base=`${s.listing_id}/${m.id}`;await checked(client.storage.from('listing-originals').remove([`${base}/original.webp`]));await checked(client.storage.from('listing-derivatives').remove(['thumb','medium','large'].map(n=>`${base}/${n}.webp`)));}
   await checked(client.rpc('posting_v2_cleanup',{operation:'ack',session_id:s.id}));cleaned++;
  }
 }
