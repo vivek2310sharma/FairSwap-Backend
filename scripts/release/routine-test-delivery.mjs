@@ -26,7 +26,10 @@ export function selectRoutineTest({ commit, readGit }) {
   const { path: migration, filename, bytes, sha256: approvedSha, postflightScope } =
     selectForwardSource({ base, commit, changes, readGit, intent });
   const authorization = JSON.parse(readGit(['show', commit + ':' + intent]).toString());
-  requireProof(authorization.scope === 'staging-only' && (authorization.migration === undefined || authorization.migration === migration) &&
+  const scope = authorization.scope ?? 'production';
+  requireProof((scope === 'staging-only' || (scope === 'production' && authorization.backendOnly === true && !postflightScope)) &&
+    (authorization.productionBaselineSha256 === undefined || (scope === 'production' && digest(authorization.productionBaselineSha256))) &&
+    (authorization.migration === undefined || authorization.migration === migration) &&
     (Array.isArray(authorization.testLedger) || digest(authorization.baselineSha256)) &&
     (authorization.statementsSha256 === undefined || digest(authorization.statementsSha256)) &&
     /^(?:public|app_security)\.[a-z_][a-z0-9_]{0,62}$/.test(authorization.newRelation ?? ''),
@@ -34,17 +37,38 @@ export function selectRoutineTest({ commit, readGit }) {
   const fs01Meta = postflightScope === FS01_BUDGET.id ? FS01_BUDGET : postflightScope === FS01.id ? FS01 : null;
   requireProof(!postflightScope || (fs01Meta !== null && authorization.migration === fs01Meta.path && authorization.newRelation === fs01Meta.relation),
     'ROUTINE_BAD_AUTHORIZATION');
-  return { ...authorization, filename, bytes, approvedSha, postflightScope };
+  return { ...authorization, scope, filename, bytes, approvedSha, postflightScope };
 }
 
-export async function executeRoutineTest(plan, adapter) {
-  const environment = 'FairSwapTest';
+export function requireRoutineProductionReceipt(plan, receipt, context) {
+  requireProof(plan.scope === 'production' && plan.backendOnly === true && !plan.postflightScope &&
+    receipt?.environment === 'FairSwapTest' && receipt.project === PROJECT_REFS.FairSwapTest &&
+    receipt.commit === context.commit && receipt.releaseRun === context.run && receipt.releaseAttempt === context.attempt &&
+    receipt.ciRun === context.ciRun && receipt.ciAttempt === context.ciAttempt &&
+    receipt.migrationFile === plan.filename && receipt.candidateSha256 === plan.approvedSha &&
+    digest(receipt.statementsSha256) && (plan.statementsSha256 === undefined || receipt.statementsSha256 === plan.statementsSha256) &&
+    receipt.postflightVerified === true && ['apply-pending', 'verify-installed'].includes(receipt.cliDecision),
+  'ROUTINE_PRODUCTION_TEST_RECEIPT_INVALID');
+  return receipt.statementsSha256;
+}
+
+// Production is only the second step of the same reviewed Backend-only run.
+// A coordinated application release remains on the existing protected path.
+export async function executeRoutineTest(plan, adapter, { environment = 'FairSwapTest', receipt, context } = {}) {
+  requireProof(environment === 'FairSwapTest' || environment === 'FairSwapProd', 'ROUTINE_TARGET_INVALID');
+  if (environment === 'FairSwapProd') {
+    requireProof(requireRoutineProductionReceipt(plan, receipt, context) === plan.statementsSha256,
+      'ROUTINE_PRODUCTION_STATEMENTS_MISMATCH');
+  }
   const project = PROJECT_REFS[environment];
   return adapter.withWriter(project, async () => {
     const ledger = await adapter.readLedger();
     const version = plan.filename.slice(0, 14);
     const baseline = ledger.filter(row => row.version !== version);
-    const approvedBaseline = plan.testLedger ?? baseline;
+    const productionBaseline = environment === 'FairSwapProd' ? plan.productionBaselineSha256 : undefined;
+    const expectedLedger = productionBaseline === undefined ? plan.testLedger : undefined;
+    const expectedBaselineSha = productionBaseline ?? plan.baselineSha256;
+    const approvedBaseline = expectedLedger ?? baseline;
     if (plan.postflightScope === FS01.id) {
       requireProof(baseline.some(row =>
         row.version === FS01.prerequisite && row.name === 'specialist_photo_first' &&
@@ -55,7 +79,7 @@ export async function executeRoutineTest(plan, adapter) {
         row.statementsSha256 === FS01_BUDGET.prerequisiteStatementsSha256), 'ROUTINE_FS01_PREREQUISITE_MISSING');
     }
     requireProof(Array.isArray(approvedBaseline) && exactLedger(approvedBaseline, baseline) &&
-      (plan.testLedger !== undefined || hash(JSON.stringify(baseline)) === plan.baselineSha256),
+      (expectedLedger !== undefined || hash(JSON.stringify(baseline)) === expectedBaselineSha),
     'ROUTINE_BASELINE_MISMATCH');
     return executePreparedMigration({
       environment, project, baseline, filename: plan.filename, bytes: plan.bytes,
@@ -199,6 +223,12 @@ async function main(env) {
   'ROUTINE_WORKFLOW_CONTEXT_INVALID');
   const plan = selectRoutineTest({ commit: env.GITHUB_SHA, readGit: git });
   if (!plan) return;
+  const environment = env.ROUTINE_ENVIRONMENT ?? 'FairSwapTest';
+  requireProof(['FairSwapTest', 'FairSwapProd'].includes(environment), 'ROUTINE_TARGET_INVALID');
+  const receiptContext = { commit: env.GITHUB_SHA, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
+    ciRun: event.id, ciAttempt: event.run_attempt };
+  const priorTest = environment === 'FairSwapProd' ? JSON.parse(readFileSync('routine-test-receipt.json', 'utf8')) : undefined;
+  if (environment === 'FairSwapProd') requireRoutineProductionReceipt(plan, priorTest, receiptContext);
   await retrieveCiRun({
     repository: 'Backend', workflowId: event.workflow_id, runId: event.id, attempt: event.run_attempt,
     commit: env.GITHUB_SHA, event: 'push', token: env.GITHUB_TOKEN,
@@ -223,10 +253,10 @@ async function main(env) {
   try {
     requireProof(env.SUPABASE_ACCESS_TOKEN && env.CHAT_DATABASE_PASSWORD &&
       /^aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(env.CHAT_DB_POOLER_HOST ?? ''),
-    'ROUTINE_TEST_CREDENTIALS_MISSING');
+    'ROUTINE_TARGET_CREDENTIALS_MISSING');
     const cert = join(temp, 'ca.pem');
     writeFileSync(cert, validateRootCertificate(env.CHAT_DB_SSL_ROOT_CERT_PEM), { mode: 0o600 });
-    const target = PROJECT_REFS.FairSwapTest;
+    const target = PROJECT_REFS[environment];
     const url = `postgresql://postgres.${target}@${env.CHAT_DB_POOLER_HOST}:5432/postgres?sslmode=verify-full&sslrootcert=${encodeURIComponent(cert)}&connect_timeout=10`;
     const commandEnv = { PATH: env.PATH, HOME: temp, PGPASSWORD: env.CHAT_DATABASE_PASSWORD,
       SUPABASE_DB_PASSWORD: env.CHAT_DATABASE_PASSWORD, SUPABASE_ACCESS_TOKEN: env.SUPABASE_ACCESS_TOKEN };
@@ -246,6 +276,8 @@ async function main(env) {
     requireProof(!plan.postflightScope || statementsSha256 === (plan.postflightScope === FS01_BUDGET.id ? FS01_BUDGET.statementsSha256 : FS01.statementsSha256), 'ROUTINE_FS01_STATEMENTS_MISMATCH');
     requireProof(plan.statementsSha256 === undefined || plan.statementsSha256 === statementsSha256,
       'ROUTINE_REHEARSAL_STATEMENTS_MISMATCH');
+    if (environment === 'FairSwapProd') requireProof(priorTest.statementsSha256 === statementsSha256,
+      'ROUTINE_PRODUCTION_STATEMENTS_MISMATCH');
     const args = ['--db-url', url, '--workdir', temp];
     const migrations = join(temp, 'supabase/migrations');
     run('supabase', ['init', '--workdir', temp]);
@@ -275,19 +307,20 @@ async function main(env) {
         run('supabase', ['db', 'push', ...args]);
         return 0;
       },
-    });
-    writeFileSync('routine-test-receipt.json', JSON.stringify({
-      environment: 'FairSwapTest', project: target, commit: env.GITHUB_SHA, cliDecision: result,
+    }, { environment, receipt: priorTest, context: receiptContext });
+    writeFileSync(environment === 'FairSwapTest' ? 'routine-test-receipt.json' : 'routine-prod-receipt.json', JSON.stringify({
+      environment, project: target, commit: env.GITHUB_SHA, cliDecision: result,
       candidateSha256: plan.approvedSha, statementsSha256, ciRun: event.id, ciAttempt: event.run_attempt,
-      ...(plan.postflightScope ? {
-        postflightScope: plan.postflightScope, postflightVerified: true,
-        migrationFile: plan.filename, releaseRun: env.GITHUB_RUN_ID, releaseAttempt: env.GITHUB_RUN_ATTEMPT,
-        timestamp: new Date().toISOString(),
-      } : {}),
+      postflightVerified: true, migrationFile: plan.filename, releaseRun: env.GITHUB_RUN_ID,
+      releaseAttempt: env.GITHUB_RUN_ATTEMPT, timestamp: new Date().toISOString(),
+      ...(plan.postflightScope ? { postflightScope: plan.postflightScope } : {}),
     }));
+    if (environment === 'FairSwapTest' && env.GITHUB_OUTPUT) {
+      writeFileSync(env.GITHUB_OUTPUT, `promote=${plan.scope === 'production' && plan.backendOnly === true && !plan.postflightScope}\n`, { flag: 'a' });
+    }
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { await main(process.env); } catch { console.error('Routine Test release failed closed.'); process.exitCode = 1; }
+  try { await main(process.env); } catch { console.error('Routine migration release failed closed.'); process.exitCode = 1; }
 }

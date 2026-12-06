@@ -954,7 +954,7 @@ jobs:
       github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       actions: read
       contents: read
@@ -965,7 +965,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Find reviewed Test-only release intent
+      - name: Find reviewed routine release intent
         id: intent
         run: |
           if ! git diff --quiet HEAD^1 HEAD -- releases/routine-test.json; then
@@ -979,8 +979,10 @@ jobs:
         if: steps.intent.outputs.present == 'true'
         run: bash scripts/ci/install-prebuilt-pg17.sh "$RUNNER_TEMP/routine-pg17"
       - name: Apply exact reviewed forward SQL to Test and verify
+        id: apply_test
         if: steps.intent.outputs.present == 'true'
         env:
+          ROUTINE_ENVIRONMENT: FairSwapTest
           ROUTINE_PG_BIN: ${{ runner.temp }}/routine-pg17/install/bin
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
@@ -994,4 +996,22 @@ jobs:
         with:
           name: routine-test-${{ github.run_id }}-${{ github.run_attempt }}
           path: routine-test-receipt.json
+          if-no-files-found: error
+      - name: Apply the same reviewed Backend-only SQL to Production
+        if: success() && steps.apply_test.outputs.promote == 'true'
+        env:
+          ROUTINE_ENVIRONMENT: FairSwapProd
+          ROUTINE_PG_BIN: ${{ runner.temp }}/routine-pg17/install/bin
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_PROD_SUPABASE_ACCESS_TOKEN }}
+          CHAT_DATABASE_PASSWORD: ${{ secrets.FAIRSWAP_PROD_DB_PASSWORD }}
+          CHAT_DB_SSL_ROOT_CERT_PEM: ${{ secrets.FAIRSWAP_PROD_DB_SSL_ROOT_CERT_PEM }}
+          CHAT_DB_POOLER_HOST: ${{ vars.FAIRSWAP_PROD_DB_POOLER_HOST }}
+        run: ROUTINE_SUPABASE_CLI="$(command -v supabase)" node scripts/release/routine-test-delivery.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: success() && steps.apply_test.outputs.promote == 'true'
+        with:
+          name: routine-prod-${{ github.run_id }}-${{ github.run_attempt }}
+          path: routine-prod-receipt.json
           if-no-files-found: error
