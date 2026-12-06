@@ -25,6 +25,7 @@ on:
           - specialist-photo-first
           - automatic-upload-session-rotation
           - renewable-upload-session-budget
+          - batch-photo-edits
           - unified-auth-v1
       v3_batch:
         description: 'V3 Goods Batch (max 5 leaves per dispatch): JSON array of [{candidateId, testActivationRunId?, testE2eRunId?, booksAcceptanceRunId?}]'
@@ -901,7 +902,7 @@ jobs:
           V3_CORRECTION_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.correction_ledger_sha }}
           MOBILE_CATALOGUE_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.mobile_catalogue_ledger_sha }}
           IDV_DIGILOCKER_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.idv_digilocker_ledger_sha }}
-          WEB_EVIDENCE_TOKEN: ${{ (inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || startsWith(inputs.candidate, 'v3-books-') || startsWith(inputs.candidate, 'v3-tables-chairs-') || startsWith(inputs.candidate, 'v3-goods-batch-')) && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}
+          WEB_EVIDENCE_TOKEN: ${{ (inputs.candidate == 'batch-photo-edits' || inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || startsWith(inputs.candidate, 'v3-books-') || startsWith(inputs.candidate, 'v3-tables-chairs-') || startsWith(inputs.candidate, 'v3-goods-batch-')) && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}
           V3_BATCH_JSON: ${{ inputs.v3_batch }}
           ACCESSORIES_RECHECK_PROD_FOUNDATION: ${{ needs.verify.outputs.accessories_recheck_prod_foundation }}
           ACCESSORIES_RECOVERED_FOUNDATION_SHA: ${{ needs.verify.outputs.accessories_recovered_foundation_sha }}

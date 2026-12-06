@@ -434,7 +434,7 @@ jobs:
         env:
           REQUIRE_REAL_PG: '1'
           FSW_TEST_PG_BIN: ${{ github.workspace }}/artifacts/ratings/pg17-source/install/bin
-        run: node --test tests/release/reusable-supabase-release.test.mjs
+        run: node --test tests/release/reusable-supabase-release.test.mjs tests/release/batch-photo-edits-release.test.mjs
 
       - name: Ratings independent-session PostgreSQL regression (DTO contract and tsc run once in unit-integrity)
         run: |
