@@ -957,6 +957,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       promote: ${{ steps.apply_test.outputs.promote }}
+      web_required: ${{ steps.apply_test.outputs.web_required }}
       artifact_id: ${{ steps.routine_receipt.outputs.artifact-id }}
       receipt_sha: ${{ steps.routine_proof.outputs.sha256 }}
     permissions:
@@ -1017,7 +1018,7 @@ jobs:
       github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -1059,9 +1060,10 @@ jobs:
       - run: bash scripts/release/install-inbox-cli.sh
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
       - run: bash scripts/ci/install-prebuilt-pg17.sh "$RUNNER_TEMP/routine-pg17"
-      - name: Apply the same reviewed Backend-only SQL to Production
+      - name: Apply reviewed SQL to Production after required staging deployment
         env:
           ROUTINE_ENVIRONMENT: FairSwapProd
+          WEB_EVIDENCE_TOKEN: ${{ needs.routine-test.outputs.web_required == 'true' && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}
           ROUTINE_PG_BIN: ${{ runner.temp }}/routine-pg17/install/bin
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}

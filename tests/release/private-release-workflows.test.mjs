@@ -46,7 +46,9 @@ test('the visibility-independent reusable release gates credentials by reviewed 
     'FAIRSWAP_TEST_DB_PASSWORD', 'FAIRSWAP_TEST_DB_SSL_ROOT_CERT_PEM', 'FAIRSWAP_TEST_SUPABASE_ACCESS_TOKEN',
   ]);
   const prodSecrets = [...new Set([...routineProd.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(match => match[1]))].sort();
-  assert.deepEqual(prodSecrets, ['FAIRSWAP_PROD_DB_PASSWORD', 'FAIRSWAP_PROD_DB_SSL_ROOT_CERT_PEM', 'FAIRSWAP_PROD_SUPABASE_ACCESS_TOKEN']);
+  assert.deepEqual(prodSecrets, ['FAIRSWAP_PROD_DB_PASSWORD', 'FAIRSWAP_PROD_DB_SSL_ROOT_CERT_PEM', 'FAIRSWAP_PROD_SUPABASE_ACCESS_TOKEN', 'FAIRSWAP_WEB_EVIDENCE_TOKEN']);
+  assert.ok(routineProd.includes("needs.routine-test.outputs.web_required == 'true' && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || ''"));
+  assert.doesNotMatch(routineTest, /FAIRSWAP_WEB_EVIDENCE_TOKEN/);
   assert.match(routineProd, /^    needs: routine-test$/m);
   const routineCondition = routineTest.match(/^    if: >-\n([\s\S]*?)^    runs-on:/m)?.[1];
   assert.ok(routineCondition);
