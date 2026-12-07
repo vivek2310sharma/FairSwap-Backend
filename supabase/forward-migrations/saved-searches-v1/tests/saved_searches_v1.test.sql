@@ -256,6 +256,9 @@ RESET ROLE;
 CREATE TEMP TABLE ss_export_req (id uuid NOT NULL);
 GRANT SELECT ON TABLE ss_export_req TO authenticated;
 
+-- The production trigger takes request ownership from auth.uid(), not the supplied user_id.
+SELECT set_config('request.jwt.claims', json_build_object('sub', (SELECT user_b FROM ss_ids), 'role', 'authenticated')::text, true);
+
 WITH ins AS (
   INSERT INTO public.privacy_requests (user_id, request_type, status)
   VALUES ((SELECT user_b FROM ss_ids), 'export_data', 'pending')

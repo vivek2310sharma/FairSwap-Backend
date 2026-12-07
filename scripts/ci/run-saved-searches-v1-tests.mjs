@@ -195,14 +195,14 @@ async function execute() {
   }
 
   // Verify postflight readonly SQL returns all true
-  const pf = psql(['-t', '-A', '-f', join(dir, 'postflight.readonly.sql')]);
+  const pf = psql(['-q', '-t', '-A', '-f', join(dir, 'postflight.readonly.sql')]);
   if (pf.status !== 0) {
     fail(`postflight failed: ${pf.stderr}`);
   } else {
     try {
-      const jsonLine = pf.stdout.trim().split('\n').pop();
+      const jsonLine = pf.stdout.trim();
       const obj = JSON.parse(jsonLine);
-      if (!Object.values(obj).every((v) => v === true)) {
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj) || Object.keys(obj).length !== 4 || !['table_rls_forced', 'minimal_grants', 'save_search_rpc_acl', 'export_wrapper_acl'].every((k) => obj[k] === true)) {
         fail(`postflight had false values: ${jsonLine}`);
       }
     } catch (e) {
