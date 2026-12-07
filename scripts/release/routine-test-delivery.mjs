@@ -285,7 +285,7 @@ async function main(env) {
     env.GITHUB_ACTOR === owner && env.GITHUB_TRIGGERING_ACTOR === owner &&
     event?.event === 'push' && event.head_branch === 'main' && event.conclusion === 'success' &&
     event.path === '.github/workflows/backend-ci.yml' && event.actor?.login === owner &&
-    /^FairSwap-Routine-Test: yes$/m.test(event.head_commit?.message ?? '') &&
+    (env.ROUTINE_CONSOLIDATED === 'true' || /^FairSwap-Routine-Test: yes$/m.test(event.head_commit?.message ?? '')) &&
     event.triggering_actor?.login === owner && event.head_repository?.full_name === env.GITHUB_REPOSITORY &&
     event.head_sha === env.GITHUB_SHA && git(['rev-parse', 'HEAD']).toString().trim() === env.GITHUB_SHA,
   'ROUTINE_WORKFLOW_CONTEXT_INVALID');

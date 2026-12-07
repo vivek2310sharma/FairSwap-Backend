@@ -1,7 +1,245 @@
-import {planDispatch} from './reusable-candidates.mjs';
-import {verifyWebDeployments} from './accessories-v1-release.mjs';
+import {createHash} from 'node:crypto';
+import {FS01, FS01_BUDGET} from './fs01-delivery.mjs';
+import {CANDIDATES, planDispatch, verifyCandidateSha} from './reusable-candidates.mjs';
+import {validateReceipt, verifyWebDeployments} from './accessories-v1-release.mjs';
+import {retrieveCiRun} from './migration-delivery.mjs';
+import {inspectRoutineWebStaging, selectRoutineTest} from './routine-test-delivery.mjs';
 import {verifyTabletsV2Web} from './tablets-v2-release.mjs';
 import {verifyE2eEvidence} from './wearables-v1-release.mjs';
+
+const OWNER = 'vivek2310sharma';
+const BACKEND_REPO = `${OWNER}/FairSwap-Backend`;
+const WEB_REPO = `${OWNER}/FairSwap-Web`;
+const WORKFLOW_REF = `${BACKEND_REPO}/.github/workflows/reusable-supabase-release.yml@refs/heads/main`;
+const SHA40 = /^[a-f0-9]{40}$/;
+
+function requireGuard(condition, code) {
+  if (!condition) throw new Error(code);
+}
+
+const isNormalCandidate = candidate => Boolean(
+  candidate &&
+  candidate.path &&
+  !candidate.strict &&
+  !candidate.edgeWorker &&
+  !candidate.v3Operation &&
+  !candidate.v3Batch &&
+  !candidate.productionBatchOnly &&
+  !candidate.accountSecurityEmail &&
+  candidate.stage !== 'activation' &&
+  !candidate.id.endsWith('-activation') &&
+  candidate.id !== 'v3-provider-neutral-activation' &&
+  candidate.id !== 'idv-digilocker-prod-parity'
+);
+
+const requiresMandatoryCoordination = candidate => Boolean(
+  candidate.coordinatedBatchPhotoEdits ||
+  [FS01.id, FS01_BUDGET.id, 'tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id)
+);
+
+const validWebPin = pin => Boolean(
+  pin && typeof pin === 'object' && !Array.isArray(pin) &&
+  Object.keys(pin).length === 3 &&
+  [pin.base, pin.head, pin.tree].every(v => SHA40.test(v ?? '')) &&
+  pin.base !== pin.head
+);
+
+function requireImmutableTreeEntry(readGit, commit, file) {
+  const tree = readGit(['ls-tree', '-z', commit, '--', file]).toString('utf8');
+  requireGuard(
+    /^100644 blob [a-f0-9]{40}\t/.test(tree) && tree.split('\t')[1] === file + '\0',
+    'NORMAL_RELEASE_TREE_ENTRY_INVALID'
+  );
+}
+
+export function deriveNormalReleasePlan({commit, readGit, repoRoot = process.cwd()}) {
+  requireGuard(SHA40.test(commit ?? ''), 'NORMAL_RELEASE_BAD_COMMIT');
+  const base = readGit(['rev-parse', `${commit}^1`]).toString().trim();
+  requireGuard(SHA40.test(base), 'NORMAL_RELEASE_BAD_BASE');
+  const changes = readGit(['diff', '--name-status', '--no-renames', '-z', base, commit]);
+  const fields = changes.toString('utf8').split('\0');
+  if (fields.length > 0 && fields[fields.length - 1] === '') fields.pop();
+  requireGuard(fields.length % 2 === 0, 'NORMAL_RELEASE_BAD_DIFF');
+  const files = new Map();
+  for (let i = 0; i < fields.length; i += 2) {
+    files.set(fields[i + 1], fields[i]);
+  }
+
+  requireGuard(
+    ![...files.keys()].some(path => path.startsWith('supabase/migrations/')),
+    'NORMAL_RELEASE_HISTORICAL_MIGRATION_FORBIDDEN'
+  );
+
+  const intentPath = 'releases/routine-test.json';
+  const allMatched = Object.values(CANDIDATES).filter(
+    candidate => candidate.path && ['A', 'M'].includes(files.get(candidate.path))
+  );
+  requireGuard(allMatched.length <= 1, 'NORMAL_RELEASE_AMBIGUOUS_CANDIDATE');
+  if (allMatched.length === 1) {
+    const candidate = allMatched[0];
+    requireGuard(files.get(candidate.path) === 'A', 'NORMAL_RELEASE_MODIFIED_CANDIDATE_FORBIDDEN');
+    requireGuard(
+      ![...files.keys()].some(path => path !== candidate.path &&
+        /^supabase\/forward-migrations\/.*\/\d{14}_[^/]+\.sql$/.test(path)),
+      'NORMAL_RELEASE_UNPLANNED_MIGRATION'
+    );
+    requireGuard(isNormalCandidate(candidate), 'NORMAL_RELEASE_RESTRICTED_CANDIDATE');
+    if (!['A', 'M'].includes(files.get(intentPath))) return null;
+    requireImmutableTreeEntry(readGit, commit, candidate.path);
+    requireImmutableTreeEntry(readGit, commit, intentPath);
+    const {sha256} = verifyCandidateSha(candidate.id, repoRoot);
+    const intent = JSON.parse(readGit(['show', `${commit}:${intentPath}`]).toString('utf8'));
+    requireGuard(intent && typeof intent === 'object' && !Array.isArray(intent), 'NORMAL_RELEASE_INVALID_INTENT');
+    requireGuard(intent.candidate === undefined || intent.candidate === candidate.id, 'NORMAL_RELEASE_CANDIDATE_MISMATCH');
+    requireGuard(intent.scope === undefined || ['staging-only', 'production'].includes(intent.scope), 'NORMAL_RELEASE_INVALID_SCOPE');
+    requireGuard(intent.backendOnly === undefined || typeof intent.backendOnly === 'boolean', 'NORMAL_RELEASE_INVALID_INTENT');
+    requireGuard(!(intent.backendOnly === true && intent.webStaging !== undefined), 'NORMAL_RELEASE_CONTRADICTORY_INTENT');
+    requireGuard(!(candidate.testOnly === true && intent.scope === 'production'), 'NORMAL_RELEASE_TEST_ONLY_CANNOT_PROMOTE');
+    if (intent.webStaging !== undefined) {
+      requireGuard(validWebPin(intent.webStaging), 'NORMAL_RELEASE_WEB_PIN_INVALID');
+    }
+    const scope = candidate.testOnly === true || intent.scope === 'staging-only' ? 'staging-only' : 'production';
+    const mandatoryWeb = requiresMandatoryCoordination(candidate);
+    if (mandatoryWeb) {
+      requireGuard(intent.backendOnly !== true, 'NORMAL_RELEASE_COORDINATION_REQUIRED');
+    }
+    if (scope === 'production') {
+      requireGuard(
+        intent.backendOnly === true || validWebPin(intent.webStaging),
+        mandatoryWeb ? 'NORMAL_RELEASE_WEB_PIN_REQUIRED' : 'NORMAL_RELEASE_DEPENDENCY_REQUIRED'
+      );
+    }
+    const coordinatedWeb = Boolean(intent.webStaging);
+    return {
+      kind: 'candidate',
+      candidateId: candidate.id,
+      expectedSha: sha256,
+      scope,
+      autoPromote: scope === 'production',
+      coordinatedWeb,
+      backendOnly: intent.backendOnly === true,
+      webStaging: intent.webStaging ?? null,
+      candidate,
+    };
+  }
+
+  const routinePlan = selectRoutineTest({commit, readGit});
+  if (routinePlan) {
+    return {
+      kind: 'routine',
+      candidateId: null,
+      expectedSha: routinePlan.approvedSha,
+      scope: routinePlan.scope,
+      autoPromote: routinePlan.scope === 'production',
+      coordinatedWeb: Boolean(routinePlan.webStaging),
+      webStaging: routinePlan.webStaging ?? null,
+      routinePlan,
+    };
+  }
+
+  return null;
+}
+
+export async function requireReviewedMainMerge(env, fetcher = fetch) {
+  requireGuard(typeof env.GITHUB_TOKEN === 'string' && env.GITHUB_TOKEN.length > 0, 'NORMAL_RELEASE_TOKEN_MISSING');
+  requireGuard(SHA40.test(env.GITHUB_SHA ?? ''), 'NORMAL_RELEASE_BAD_COMMIT');
+  const response = await fetcher(`https://api.github.com/repos/${BACKEND_REPO}/commits/${env.GITHUB_SHA}/pulls?per_page=100`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(8000),
+    headers: {authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json'},
+  });
+  requireGuard(response.ok, 'NORMAL_RELEASE_GITHUB_EVIDENCE_UNAVAILABLE');
+  const pulls = await response.json();
+  requireGuard(
+    Array.isArray(pulls) &&
+    pulls.filter(pr => pr.base?.ref === 'main' &&
+      pr.base?.repo?.full_name === BACKEND_REPO &&
+      pr.head?.repo?.full_name === BACKEND_REPO &&
+      pr.merge_commit_sha === env.GITHUB_SHA &&
+      pr.merged_at).length === 1,
+    'NORMAL_RELEASE_REVIEWED_MERGE_REQUIRED'
+  );
+}
+
+export async function verifyNormalWorkflowRunContext(env, event, fetcher = fetch) {
+  requireGuard(
+    env.GITHUB_EVENT_NAME === 'workflow_run' &&
+    env.GITHUB_REPOSITORY === BACKEND_REPO &&
+    env.GITHUB_REF === 'refs/heads/main' &&
+    env.GITHUB_WORKFLOW_REF === WORKFLOW_REF &&
+    env.GITHUB_ACTOR === OWNER &&
+    env.GITHUB_TRIGGERING_ACTOR === OWNER &&
+    event?.event === 'push' &&
+    event.head_branch === 'main' &&
+    event.conclusion === 'success' &&
+    event.path === '.github/workflows/backend-ci.yml' &&
+    event.head_repository?.full_name === BACKEND_REPO &&
+    event.head_sha === env.GITHUB_SHA &&
+    event.actor?.login === OWNER &&
+    event.triggering_actor?.login === OWNER,
+    'NORMAL_RELEASE_WORKFLOW_CONTEXT_INVALID'
+  );
+  await retrieveCiRun({
+    repository: 'Backend',
+    workflowId: event.workflow_id,
+    runId: event.id,
+    attempt: event.run_attempt,
+    commit: env.GITHUB_SHA,
+    event: 'push',
+    token: env.GITHUB_TOKEN,
+  }, fetcher);
+  await requireReviewedMainMerge(env, fetcher);
+}
+
+export async function requireCurrentMain(env, fetcher = fetch) {
+  requireGuard(typeof env.GITHUB_TOKEN === 'string' && env.GITHUB_TOKEN.length > 0, 'NORMAL_RELEASE_TOKEN_MISSING');
+  requireGuard(SHA40.test(env.GITHUB_SHA ?? ''), 'NORMAL_RELEASE_BAD_COMMIT');
+  const response = await fetcher(`https://api.github.com/repos/${BACKEND_REPO}/git/ref/heads/main`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(8000),
+    headers: {authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json'},
+  });
+  requireGuard(response.ok, 'NORMAL_RELEASE_MAIN_LOOKUP_FAILED');
+  const data = await response.json();
+  requireGuard(data.object?.sha === env.GITHUB_SHA, 'NORMAL_RELEASE_STALE_MAIN');
+}
+
+export async function inspectCoordinatedWebStaging({pin, testReceipt, token}, fetcher = fetch) {
+  requireGuard(validWebPin(pin), 'COORDINATED_WEB_PIN_REQUIRED');
+  requireGuard(Number.isFinite(Date.parse(testReceipt?.timestamp)), 'COORDINATED_WEB_TEST_RECEIPT_INVALID');
+  requireGuard(typeof token === 'string' && token.length > 0, 'COORDINATED_WEB_EVIDENCE_UNAVAILABLE');
+  const proof = await inspectRoutineWebStaging(pin, testReceipt, token, fetcher);
+  return proof ? {webStagingSha: proof.commit, stagingDeploymentId: proof.deploymentId, stagingCiRunId: proof.ciRun} : null;
+}
+
+export async function waitForCoordinatedWebStaging({pin, testReceipt, token}, fetcher = fetch,
+  {attempts = 60, sleep = () => new Promise(resolve => setTimeout(resolve, 15000))} = {}) {
+  requireGuard(validWebPin(pin), 'COORDINATED_WEB_PIN_REQUIRED');
+  for (let i = 0; i < attempts; i++) {
+    const proof = await inspectCoordinatedWebStaging({pin, testReceipt, token}, fetcher);
+    if (proof) return proof;
+    if (i + 1 < attempts) await sleep();
+  }
+  throw new Error('COORDINATED_WEB_STAGING_NOT_READY');
+}
+
+export function verifyCatalogueTestReceiptForWorkflow(candidateId, receiptBody, env) {
+  const jsonName = `${candidateId}-fairswaptest.json`;
+  const digest = createHash('sha256').update(receiptBody).digest('hex');
+  const files = new Map([
+    [jsonName, receiptBody],
+    ['SHA256SUMS_fairswaptest', Buffer.from(`${digest}  ${jsonName}\n`)],
+  ]);
+  const validated = validateReceipt(
+    {key: 'test_catalogue_run_id', candidateId, environment: 'test', runId: String(env.GITHUB_RUN_ID ?? '')},
+    env,
+    files
+  );
+  if (validated.releaseWorkflowAttempt !== undefined && String(validated.releaseWorkflowAttempt) !== String(env.GITHUB_RUN_ATTEMPT ?? '')) {
+    throw new Error('RECEIPT_CONTENT_INVALID');
+  }
+  return validated.ledgerStatementsSha256;
+}
 
 export function planWorkflowDispatch(env) {
   return planDispatch({
@@ -21,8 +259,26 @@ export function planWorkflowDispatch(env) {
   });
 }
 
+export async function verifyCoordinatedWebForProduction({pin, webStagingSha, testReceipt, token}, fetcher = fetch) {
+  requireGuard(validWebPin(pin), 'COORDINATED_WEB_PIN_REQUIRED');
+  requireGuard(SHA40.test(webStagingSha ?? ''), 'WEB_STAGING_DEPLOYMENT_NOT_READY');
+  const proof = await inspectCoordinatedWebStaging({pin, testReceipt, token}, fetcher);
+  requireGuard(proof && proof.webStagingSha === webStagingSha, 'ROUTINE_WEB_STAGING_SOURCE_MISMATCH');
+  return {
+    webStagingSha: proof.webStagingSha,
+    stagingDeploymentId: proof.stagingDeploymentId,
+    stagingCiRunId: proof.stagingCiRunId,
+  };
+}
+
 export async function verifyWorkflowWeb(env, {logWaiver = false} = {}) {
   const plan = planWorkflowDispatch(env);
+  if (env.REQUIRES_WEB_STAGING === 'true' && (env.GITHUB_EVENT_NAME === 'workflow_run' || env.TARGET === 'production')) {
+    let pin = null;
+    try { pin = JSON.parse(env.WEB_STAGING_PIN || 'null'); } catch { pin = null; }
+    requireGuard(validWebPin(pin), 'COORDINATED_WEB_PIN_REQUIRED');
+    requireGuard(SHA40.test(env.WEB_STAGING_SHA ?? ''), 'WEB_STAGING_DEPLOYMENT_NOT_READY');
+  }
   if (plan.candidate.v3Operation === 'activate' || plan.candidate.v3Batch === 'activate') {
     const {verifyLeafWeb} = await import('./v3-leaf-release.mjs');
     await verifyLeafWeb(plan, env);

@@ -12,6 +12,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {validateRootCertificate} from './fsw-sec-003-prelaunch.mjs';
 import {V3_ACTIVATION_CORRECTION, CANDIDATES, adoptionAttestation, getAdoption, getCandidate, planDispatch, verifyCandidateSha, PROJECT_REFS, MOBILE_CATALOGUE_CANDIDATE, V3_TEST_DIAGNOSTIC_LEDGER, V3_PRODUCTION_BATCH, V3_PRODUCTION_SEQUENCE, V3_IDENTITY_PREREQUISITE} from './reusable-candidates.mjs';
+import {verifyCoordinatedWebForProduction} from './reusable-workflow-guards.mjs';
 import {
   assertLedgerOrdering, parseLedgerVersions, assertStageInputs, requireStageEvidence, postflightQuery, runAccessoriesPostflight, runLivePreflight, verifyHistoryPreserved, verifyAccessoriesLedger
 } from './accessories-v1-release.mjs';
@@ -1809,8 +1810,10 @@ export async function releaseReusable({
   }) : assertStageInputs(candidate, environment, context);
   let familyTestLedger;
   let catalogueWebEvidence;
+  let coordinatedTestReceipt;
   if ((candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || candidate.postAdQualityRelease || coordinatedBatchPhotoEdits) && environment === 'FairSwapProd') {
     const receipts = await requireStageEvidence(stagePlan.priorRuns, context, fetcher);
+    coordinatedTestReceipt = receipts.test_catalogue_run_id;
     familyTestLedger = receipts.test_catalogue_run_id?.ledgerStatementsSha256;
     if (fs01Any || coordinatedBatchPhotoEdits) catalogueWebEvidence = await verifyTabletsV2Web(stagePlan, context, fetcher, receipts.test_catalogue_run_id);
     if (!SHA256.test(familyTestLedger ?? '')) throw new Error(
@@ -1821,10 +1824,35 @@ export async function releaseReusable({
 
   if (['tablets-v2-catalogue','wearables-v11-catalogue'].includes(candidate.id) && environment === 'FairSwapProd') {
     const receipts = await requireStageEvidence(stagePlan.priorRuns, context, fetcher);
+    coordinatedTestReceipt = receipts.test_catalogue_run_id;
     if (receipts.test_catalogue_run_id.ledgerStatementsSha256 !== context.TABLETS_CANDIDATE_LEDGER_SHA) {
       throw new Error('REUSABLE_RELEASE_TABLETS_TEST_LEDGER_EVIDENCE_REQUIRED');
     }
     catalogueWebEvidence = await verifyTabletsV2Web(stagePlan, context, fetcher, receipts.test_catalogue_run_id);
+  }
+
+  let coordinatedWebEvidence = null;
+  if (environment === 'FairSwapProd' && context.REQUIRES_WEB_STAGING === 'true') {
+    let pin = null;
+    try { pin = JSON.parse(context.WEB_STAGING_PIN || 'null'); } catch { pin = null; }
+    let testReceipt = coordinatedTestReceipt;
+    if (!testReceipt) {
+      const receiptPath = context.TEST_RECEIPT_PATH || join('test-evidence', `${candidateId}-fairswaptest.json`);
+      const raw = context.TEST_RECEIPT_JSON ?? readFileSync(receiptPath, 'utf8');
+      testReceipt = JSON.parse(raw);
+      if (testReceipt?.environment !== 'FairSwapTest' || testReceipt.candidateId !== candidateId ||
+          testReceipt.reviewedCommit !== context.GITHUB_SHA ||
+          String(testReceipt.releaseWorkflowRun) !== String(context.GITHUB_RUN_ID ?? '') ||
+          testReceipt.postflightVerified !== true || !Number.isFinite(Date.parse(testReceipt.timestamp))) {
+        throw new Error('COORDINATED_WEB_TEST_RECEIPT_INVALID');
+      }
+    }
+    coordinatedWebEvidence = await verifyCoordinatedWebForProduction({
+      pin,
+      webStagingSha: context.WEB_STAGING_SHA,
+      testReceipt,
+      token: context.WEB_EVIDENCE_TOKEN,
+    }, fetcher);
   }
 
   const recoveredCommit = context.ACCESSORIES_RECOVERED_FOUNDATION_SHA || '';
@@ -2319,6 +2347,13 @@ COMMIT;`,
       } : {}),
       ...(catalogue || catalogueUpdate ? {webStagingEvidence: catalogueWebEvidence ?? null} : {}),
       ...(coordinatedBatchPhotoEdits && environment === 'FairSwapProd' ? {webStagingSha: stagePlan.webStagingSha, webStagingEvidence: catalogueWebEvidence ?? null} : {}),
+      ...(coordinatedWebEvidence ? {
+        webStagingSha: coordinatedWebEvidence.webStagingSha,
+        webStagingEvidence: {
+          stagingDeploymentId: coordinatedWebEvidence.stagingDeploymentId,
+          stagingCiRunId: coordinatedWebEvidence.stagingCiRunId,
+        },
+      } : {}),
       ...(taxonomy ? {
         postflightScope: taxonomyCatalogue ? CATALOGUE_SCOPE : TAXONOMY_SCOPE,
         releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT,

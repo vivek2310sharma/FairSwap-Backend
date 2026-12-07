@@ -599,13 +599,28 @@ export async function requireStageEvidence(priorRuns, c, fetcher = fetch, {allow
       && p.key === `${p.environment}_foundation_run_id` && ['test', 'prod'].includes(p.environment))
       || isWearablesTestFoundation || policyAncestor;
     const fs01Routine = (candidate.id === FS01.id || candidate.id === FS01_BUDGET.id) && p.environment === 'test' &&
-      p.key === 'test_catalogue_run_id' && run.event === 'workflow_run';
-    if (run.path !== WORKFLOW_PATH || run.head_branch !== 'main' || (run.event !== 'workflow_dispatch' && !fs01Routine)
-      || run.status !== 'completed' || run.conclusion !== 'success'
+      p.key === 'test_catalogue_run_id' && run.event === 'workflow_run' && String(p.runId) !== String(c.GITHUB_RUN_ID ?? '');
+    const sameRunTest = p.environment === 'test' && ID.test(String(c.GITHUB_RUN_ID ?? '')) &&
+      ID.test(String(c.GITHUB_RUN_ATTEMPT ?? '')) &&
+      String(p.runId) === String(c.GITHUB_RUN_ID) && !historical &&
+      String(run.run_attempt) === String(c.GITHUB_RUN_ATTEMPT);
+    const allowedEvent = run.event === 'workflow_dispatch' || fs01Routine || (sameRunTest && run.event === 'workflow_run');
+    const runStatusOk = (run.status === 'completed' && run.conclusion === 'success') ||
+      (sameRunTest && run.status === 'in_progress');
+    if (run.path !== WORKFLOW_PATH || run.head_branch !== 'main' || !allowedEvent || !runStatusOk
       || (historical && !allowAncestor)) {
       fail('EVIDENCE_RUN_NOT_VERIFIED', p.key);
     }
-    const immutable = candidate.coordinatedBatchPhotoEdits === true || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true || candidate.postAdFamilyPhotoParity === true || allowFoundationAncestors || isWearablesTestFoundation || policyAncestor || ['tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id);
+    if (sameRunTest && run.status !== 'completed') {
+      const jobsData = await getJson(`${base}/attempts/${run.run_attempt}/jobs?per_page=100`, c.GITHUB_TOKEN, fetcher);
+      const jobs = Array.isArray(jobsData.jobs) ? jobsData.jobs : [];
+      const testOk = jobs.filter(j => j.name === 'test' && j.run_id === run.id && j.status === 'completed' && j.conclusion === 'success').length === 1;
+      const verifyTestOk = jobs.filter(j => j.name === 'verify_test' && j.run_id === run.id && j.status === 'completed' && j.conclusion === 'success').length === 1;
+      if (!testOk || !verifyTestOk) {
+        fail('EVIDENCE_RUN_NOT_VERIFIED', p.key);
+      }
+    }
+    const immutable = sameRunTest || candidate.coordinatedBatchPhotoEdits === true || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true || candidate.postAdFamilyPhotoParity === true || allowFoundationAncestors || isWearablesTestFoundation || policyAncestor || ['tablets-v2-catalogue', 'wearables-v11-catalogue'].includes(candidate.id);
     if (immutable && (c.GITHUB_REPOSITORY !== BACKEND || !c.GITHUB_TOKEN || !ID.test(p.runId)
         || !SHA40.test(run.head_sha) || !SHA40.test(c.GITHUB_SHA)
         || String(run.id) !== p.runId || run.workflow_id !== WORKFLOW_ID
