@@ -40,7 +40,7 @@ jobs:
   changes:
     needs: reuse-pr
     if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' && github.event.pull_request.head.repo.full_name == github.repository && format('codebuild-fairswap-backend-ci-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     permissions:
       contents: read
