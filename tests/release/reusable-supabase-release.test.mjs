@@ -7820,6 +7820,52 @@ test('saved-searches-v1 registers exact hash, env prerequisites, normal delivery
   assert.match(postflightSql, /export_wrapper_acl/);
 });
 
+test('saved-searches-v1 retry is bound to the exact failed reviewed merge, unchanged SQL and Web pin', async () => {
+  const {deriveNormalReleasePlan} = await import('../../scripts/release/reusable-workflow-guards.mjs');
+  const base = '21019269ffabde0d2a16da07a7f3c287db3d38e9';
+  const commit = 'a'.repeat(40);
+  const candidate = CANDIDATES['saved-searches-v1'];
+  const intentPath = 'releases/routine-test.json';
+  const original = {
+    candidate: candidate.id, scope: 'production',
+    webStaging: {base: '1'.repeat(40), head: '2'.repeat(40), tree: '3'.repeat(40)},
+  };
+  const retry = {...original, sourceCommit: base};
+  const files = [intentPath, 'scripts/release/reusable-supabase-release.mjs',
+    'scripts/release/reusable-workflow-guards.mjs', 'tests/release/reusable-supabase-release.test.mjs'];
+  const sql = readFileSync(candidate.path);
+  const run = ({parent = base, next = retry, changes = files.map(path => ['M', path]),
+    candidateBytes = sql, unsafeTree = false} = {}) => deriveNormalReleasePlan({
+    commit,
+    readGit: args => {
+      if (args[0] === 'rev-parse') return Buffer.from(parent + '\n');
+      if (args[0] === 'diff') return Buffer.from(changes.flat().join('\0') + '\0');
+      if (args[0] === 'ls-tree') return Buffer.from(`${unsafeTree && args[4] === candidate.path ? '120000' : '100644'} blob ${'c'.repeat(40)}\t${args[4]}\0`);
+      if (args[0] === 'show' && args[1] === `${parent}:${intentPath}`) return Buffer.from(JSON.stringify(original));
+      if (args[0] === 'show' && args[1] === `${commit}:${intentPath}`) return Buffer.from(JSON.stringify(next));
+      if (args[0] === 'show' && args[1] === `${parent}:${candidate.path}`) return sql;
+      if (args[0] === 'show' && args[1] === `${commit}:${candidate.path}`) return candidateBytes;
+      throw new Error(`Unexpected git call: ${args.join(' ')}`);
+    },
+  });
+  const plan = run();
+  assert.equal(plan.candidateId, candidate.id);
+  assert.equal(plan.expectedSha, candidate.sha256);
+  assert.equal(plan.scope, 'production');
+  assert.equal(plan.autoPromote, true);
+  assert.equal(plan.coordinatedWeb, true);
+  assert.deepEqual(plan.webStaging, original.webStaging);
+  assert.throws(() => run({parent: 'b'.repeat(40)}), /MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH/);
+  assert.throws(() => run({next: original}), /RETRY_INTENT_MISMATCH/);
+  assert.throws(() => run({next: {...retry, scope: 'staging-only'}}), /RETRY_INTENT_MISMATCH/);
+  assert.throws(() => run({next: {...retry, webStaging: {...original.webStaging, head: '4'.repeat(40)}}}), /RETRY_INTENT_MISMATCH/);
+  assert.throws(() => run({next: {...retry, backendOnly: true}}), /RETRY_INTENT_MISMATCH/);
+  assert.throws(() => run({candidateBytes: Buffer.from('changed')}), /RETRY_BYTES_MISMATCH/);
+  assert.throws(() => run({unsafeTree: true}), /NORMAL_RELEASE_TREE_ENTRY_INVALID/);
+  assert.throws(() => run({changes: [...files.map(path => ['M', path]), ['M', candidate.path]]}), /NORMAL_RELEASE_MODIFIED_CANDIDATE_FORBIDDEN/);
+  assert.throws(() => run({changes: [...files.map(path => ['M', path]), ['A', 'unexpected.txt']]}), /MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH/);
+});
+
 test('saved-searches-v1 releaseReusable enforces env prerequisites, Test-to-Prod ledger evidence, and postflight', async () => {
   const candidate = CANDIDATES['saved-searches-v1'];
   const baseRows = [
@@ -7845,11 +7891,16 @@ test('saved-searches-v1 releaseReusable enforces env prerequisites, Test-to-Prod
       if (cmd === 'supabase' && args[0] === '--help') return 'supabase help';
       if (cmd === 'supabase' && args[0] === 'db' && args[1] === 'push' && args.includes('--help')) return '--yes --include-all';
       if (cmd === 'supabase' && args.includes('init')) return '';
-      if (cmd === 'supabase' && args.includes('link')) {
-        const ws = args[args.indexOf('--workdir') + 1];
-        mkdirSync(join(ws, 'supabase/.temp'), {recursive: true});
-        writeFileSync(join(ws, 'supabase/.temp/project-ref'), `${ref}\n`);
-        return '';
+      if (cmd === 'supabase' && args[0] === 'link') assert.fail('Saved Searches must not require Management API link');
+      if (cmd === 'supabase' && ['migration', 'db'].includes(args[0])) {
+        assert.ok(args.includes('--db-url'));
+        assert.ok(!args.includes('--linked'));
+        const url = new URL(args[args.indexOf('--db-url') + 1]);
+        assert.equal(url.username, `postgres.${ref}`);
+        assert.equal(url.hostname, 'aws-0-ap-south-1.pooler.supabase.com');
+        assert.equal(url.port, '5432');
+        assert.equal(url.pathname, '/postgres');
+        assert.equal(url.searchParams.get('sslmode'), 'verify-full');
       }
       if (cmd === 'supabase' && args.includes('migration') && args.includes('fetch')) {
         const ws = args[args.indexOf('--workdir') + 1];
@@ -7867,6 +7918,7 @@ test('saved-searches-v1 releaseReusable enforces env prerequisites, Test-to-Prod
       }
       if (cmd === 'psql') {
         const sql = args.at(-1);
+        if (sql.includes('current_database(), current_user')) return 'postgres|postgres';
         if (sql.includes('schema_migrations')) {
           const list = pushed
             ? [...rows, {version: candidate.version, name: 'saved_searches_v1', statementCount: 1, hasStatements: true, statementsSha256: environment === 'FairSwapTest' ? testDigest : prodLedgerDigest}]
