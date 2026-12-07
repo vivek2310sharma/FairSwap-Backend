@@ -1941,7 +1941,7 @@ export async function releaseReusable({
     // 2. Post Ad uses one project-bound, verify-full Session pooler URL for
     // history, dry run, apply and postflight. No unrelated Management API
     // link permissions are needed. New SQL-only candidates reuse the same path.
-    const directDatabase = candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity || databaseParity || gateway || sqlPromotion || unifiedAuth;
+    const directDatabase = candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity || databaseParity || gateway || sqlPromotion || unifiedAuth || candidateId === 'saved-searches-v1';
     const historyTarget = directDatabase ? ['--db-url', psqlUrl] : ['--linked'];
     if (directDatabase) {
       phase = 'connection_preflight';

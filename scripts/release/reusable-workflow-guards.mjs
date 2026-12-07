@@ -75,9 +75,35 @@ export function deriveNormalReleasePlan({commit, readGit, repoRoot = process.cwd
     candidate => candidate.path && ['A', 'M'].includes(files.get(candidate.path))
   );
   requireGuard(allMatched.length <= 1, 'NORMAL_RELEASE_AMBIGUOUS_CANDIDATE');
+  // One-time retry of reviewed #225: its Test release stopped at CLI link,
+  // before migration fetch or apply. The corrected PR must be the immediate
+  // successor, with no changed SQL, no changed scope/pins, and only the
+  // reviewed release integration files. Do not generalize this to old releases.
+  const recoveryBase = '21019269ffabde0d2a16da07a7f3c287db3d38e9';
+  const recoveryFiles = [
+    intentPath,
+    'scripts/release/reusable-supabase-release.mjs',
+    'scripts/release/reusable-workflow-guards.mjs',
+    'tests/release/reusable-supabase-release.test.mjs',
+  ];
+  const retrySavedSearches = allMatched.length === 0 && base === recoveryBase &&
+    files.size === recoveryFiles.length && recoveryFiles.every(path => files.get(path) === 'M');
+  if (retrySavedSearches) {
+    const prior = JSON.parse(readGit(['show', `${base}:${intentPath}`]).toString('utf8'));
+    const {sourceCommit, ...retryIntent} = JSON.parse(readGit(['show', `${commit}:${intentPath}`]).toString('utf8'));
+    requireGuard(sourceCommit === base && prior.candidate === 'saved-searches-v1' &&
+      prior.scope === 'production' && validWebPin(prior.webStaging) &&
+      JSON.stringify(retryIntent) === JSON.stringify(prior), 'NORMAL_RELEASE_SAVED_SEARCHES_RETRY_INTENT_MISMATCH');
+    const candidate = CANDIDATES['saved-searches-v1'];
+    requireImmutableTreeEntry(readGit, base, candidate.path);
+    requireImmutableTreeEntry(readGit, base, intentPath);
+    requireGuard(readGit(['show', `${base}:${candidate.path}`]).equals(
+      readGit(['show', `${commit}:${candidate.path}`])), 'NORMAL_RELEASE_SAVED_SEARCHES_RETRY_BYTES_MISMATCH');
+    allMatched.push(candidate);
+  }
   if (allMatched.length === 1) {
     const candidate = allMatched[0];
-    requireGuard(files.get(candidate.path) === 'A', 'NORMAL_RELEASE_MODIFIED_CANDIDATE_FORBIDDEN');
+    requireGuard(retrySavedSearches || files.get(candidate.path) === 'A', 'NORMAL_RELEASE_MODIFIED_CANDIDATE_FORBIDDEN');
     requireGuard(
       ![...files.keys()].some(path => path !== candidate.path &&
         /^supabase\/forward-migrations\/.*\/\d{14}_[^/]+\.sql$/.test(path)),
