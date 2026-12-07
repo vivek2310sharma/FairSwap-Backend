@@ -89,15 +89,17 @@ permissions:
   contents: read
   actions: read
 
-concurrency:
-  group: >-
-    ${{ (github.event_name == 'workflow_dispatch' || contains(github.event.workflow_run.head_commit.message || '', 'FairSwap-Routine-Test: yes')) && 'backend-reusable-supabase-release' || format('backend-release-inactive-{0}', github.run_id) }}
-  cancel-in-progress: false
-
 jobs:
   verify:
     outputs:
-      auto_promote: ${{ steps.plan.outputs.auto_promote }}
+      has_release: ${{ steps.derive.outputs.has_release }}
+      release_kind: ${{ steps.derive.outputs.release_kind }}
+      candidate_id: ${{ steps.derive.outputs.candidate_id }}
+      expected_sha: ${{ steps.derive.outputs.expected_sha }}
+      scope: ${{ steps.derive.outputs.scope }}
+      requires_web_staging: ${{ steps.derive.outputs.requires_web_staging }}
+      web_staging_pin: ${{ steps.derive.outputs.web_staging_pin }}
+      auto_promote: ${{ github.event_name == 'workflow_run' && steps.derive.outputs.auto_promote || steps.plan.outputs.auto_promote }}
       accessories_recovered_foundation_sha: ${{ steps.plan.outputs.accessories_recovered_foundation_sha }}
       accessories_recheck_prod_foundation: ${{ steps.plan.outputs.accessories_recheck_prod_foundation }}
       foundation_ledger_sha: ${{ steps.plan.outputs.foundation_ledger_sha }}
@@ -110,8 +112,23 @@ jobs:
       (inputs.test_e2e_run_id != 'OWNER_APPROVED_WEARABLES_V1_E2E_WAIVER' ||
         (github.actor_id == '59019804' && github.repository_owner_id == '59019804')) &&
       github.triggering_actor == 'vivek2310sharma' &&
-      inputs.approved_sha == github.sha
+      inputs.approved_sha == github.sha ||
+      (github.event_name == 'workflow_run' &&
+      github.repository == 'vivek2310sharma/FairSwap-Backend' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'vivek2310sharma' &&
+      github.triggering_actor == 'vivek2310sharma' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_sha == github.sha &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      !contains(github.event.workflow_run.head_commit.message || '', 'FairSwap-Routine-Test: yes'))
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     timeout-minutes: 15
     defaults:
       run:
@@ -121,6 +138,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.sha }}
+          fetch-depth: ${{ github.event_name == 'workflow_run' && 2 || 1 }}
           persist-credentials: false
 
       - name: Set up Node.js
@@ -132,19 +150,54 @@ jobs:
       - name: Install dependencies
         run: corepack pnpm install --frozen-lockfile --ignore-scripts --engine-strict
 
+      - name: Derive normal release plan from reviewed merge
+        id: derive
+        if: ${{ github.event_name == 'workflow_run' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync, readFileSync} from 'node:fs';
+          import {deriveNormalReleasePlan, requireCurrentMain, verifyNormalWorkflowRunContext} from './scripts/release/reusable-workflow-guards.mjs';
+          const e = process.env;
+          const event = JSON.parse(readFileSync(e.GITHUB_EVENT_PATH, 'utf8')).workflow_run;
+          await verifyNormalWorkflowRunContext(e, event);
+          await requireCurrentMain(e);
+          const readGit = args => execFileSync('git', args, {stdio: ['ignore', 'pipe', 'ignore']});
+          const plan = deriveNormalReleasePlan({commit: e.GITHUB_SHA, readGit});
+          if (!plan) {
+            appendFileSync(e.GITHUB_OUTPUT, 'has_release=false\nauto_promote=false\n');
+            process.exit(0);
+          }
+          appendFileSync(e.GITHUB_OUTPUT, [
+            'has_release=true',
+            `release_kind=${plan.kind}`,
+            `candidate_id=${plan.candidateId ?? ''}`,
+            `expected_sha=${plan.expectedSha}`,
+            `scope=${plan.scope}`,
+            `auto_promote=${plan.autoPromote}`,
+            `requires_web_staging=${plan.coordinatedWeb}`,
+            `web_staging_pin=${plan.webStaging ? JSON.stringify(plan.webStaging) : ''}`,
+          ].join('\n') + '\n');
+          NODE
+
       - name: Verify 58 historical baseline migrations
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: node scripts/verify-migration-manifest.mjs
 
       - name: Install isolated Ratings V1 PGlite dependencies
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: npm ci --prefix tests/ratings --ignore-scripts --no-audit --no-fund
 
       - name: Install pinned FS-01 rehearsal tools
-        if: ${{ inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && (inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget')) || steps.derive.outputs.candidate_id == 'automatic-upload-session-rotation' || steps.derive.outputs.candidate_id == 'renewable-upload-session-budget' }}
         run: |
           bash scripts/ci/install-prebuilt-pg17.sh "$RUNNER_TEMP/routine-pg17"
           bash scripts/release/install-inbox-cli.sh
 
       - name: Run pipeline unit & release guard tests (real PostgreSQL preflight required)
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           REQUIRE_REAL_PG: '1'
           FSW_TEST_PG_BIN: ${{ (inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget') && format('{0}/routine-pg17/install/bin', runner.temp) || '' }}
@@ -180,10 +233,11 @@ jobs:
           corepack pnpm test:unit
 
       - name: Verify candidate registry and candidate SHA-256
+        if: ${{ github.event_name == 'workflow_dispatch' || steps.derive.outputs.release_kind == 'candidate' }}
         env:
-          CANDIDATE: ${{ inputs.candidate }}
-          EXPECTED_SHA: ${{ inputs.expected_candidate_sha256 }}
-          TARGET: ${{ inputs.target }}
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && steps.derive.outputs.candidate_id || inputs.candidate }}
+          EXPECTED_SHA: ${{ github.event_name == 'workflow_run' && steps.derive.outputs.expected_sha || inputs.expected_candidate_sha256 }}
+          TARGET: ${{ github.event_name == 'workflow_run' && 'test' || inputs.target }}
         run: |
           node --input-type=module - <<'NODE'
           import {verifyCandidateSha, getCandidate} from './scripts/release/reusable-candidates.mjs';
@@ -207,13 +261,13 @@ jobs:
           NODE
 
       - name: Exercise Post Ad migration on isolated PostgreSQL fixtures
-        if: ${{ inputs.candidate == 'post-ad-quality-release' || inputs.candidate == 'specialist-photo-first' || inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && (inputs.candidate == 'post-ad-quality-release' || inputs.candidate == 'specialist-photo-first' || inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget')) || steps.derive.outputs.candidate_id == 'post-ad-quality-release' || steps.derive.outputs.candidate_id == 'specialist-photo-first' || steps.derive.outputs.candidate_id == 'automatic-upload-session-rotation' || steps.derive.outputs.candidate_id == 'renewable-upload-session-budget' }}
         run: node tests/ordinary-goods/run.mjs
 
       - name: Rehearse FS-01 with checksum-pinned PostgreSQL and Supabase CLI
-        if: ${{ inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && (inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget')) || steps.derive.outputs.candidate_id == 'automatic-upload-session-rotation' || steps.derive.outputs.candidate_id == 'renewable-upload-session-budget' }}
         env:
-          CANDIDATE: ${{ inputs.candidate }}
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && steps.derive.outputs.candidate_id || inputs.candidate }}
         run: |
           ROUTINE_PG_BIN="$RUNNER_TEMP/routine-pg17/install/bin" ROUTINE_SUPABASE_CLI="$(command -v supabase)" \
             node --input-type=module - <<'NODE'
@@ -231,6 +285,7 @@ jobs:
 
       # Retain exact push CI while checkout evidence and migration compatibility are validated.
       - name: Require successful push CI on exact commit
+        if: ${{ github.event_name == 'workflow_dispatch' || steps.derive.outputs.has_release == 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -250,13 +305,14 @@ jobs:
           NODE
 
       - name: Plan stage and require Web and earlier-stage evidence
-        if: ${{ inputs.candidate != 'v3-test-remaining-batch' && inputs.candidate != 'v3-production-disabled-batch' }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.candidate != 'v3-test-remaining-batch' && inputs.candidate != 'v3-production-disabled-batch') || steps.derive.outputs.release_kind == 'candidate' }}
         id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
           WEB_EVIDENCE_TOKEN: ${{ secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN }}
-          CANDIDATE: ${{ inputs.candidate }}
-          TARGET: ${{ inputs.target }}
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && steps.derive.outputs.candidate_id || inputs.candidate }}
+          TARGET: ${{ github.event_name == 'workflow_run' && 'test' || inputs.target }}
+          DERIVED_AUTO_PROMOTE: ${{ steps.derive.outputs.auto_promote }}
           WEB_STAGING_SHA: ${{ inputs.web_staging_sha }}
           WEB_PRODUCTION_SHA: ${{ inputs.web_production_sha }}
           TEST_CATALOGUE_RUN_ID: ${{ inputs.test_catalogue_run_id }}
@@ -302,20 +358,28 @@ jobs:
             if (stage === 'activation') appendFileSync(e.GITHUB_OUTPUT, `foundation_ledger_sha=${foundation.ledgerStatementsSha256}\n`);
             if (plan.target === 'production') appendFileSync(e.GITHUB_OUTPUT, `candidate_ledger_sha=${testCandidate.ledgerStatementsSha256}\n`);
           }
-          appendFileSync(e.GITHUB_OUTPUT, `auto_promote=${plan.candidate.autoPromote === true}\n`);
+          const autoPromote = e.GITHUB_EVENT_NAME === 'workflow_run' ? e.DERIVED_AUTO_PROMOTE === 'true' : plan.candidate.autoPromote === true;
+          appendFileSync(e.GITHUB_OUTPUT, `auto_promote=${autoPromote}\n`);
           NODE
 
   test:
     needs: verify
-    if: ${{ needs.verify.result == 'success' && inputs.target == 'test' && github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' }}
+    if: ${{ needs.verify.result == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.target == 'test') || (github.event_name == 'workflow_run' && needs.verify.outputs.has_release == 'true')) && github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' }}
+    concurrency:
+      group: backend-reusable-supabase-release
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.candidate == 'v3-test-remaining-batch' && 45 || startsWith(inputs.candidate, 'v3-goods-batch-') && 30 || 20 }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    timeout-minutes: ${{ (github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate) == 'v3-test-remaining-batch' && 45 || startsWith((github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate), 'v3-goods-batch-') && 30 || 20 }}
     defaults:
       run:
         shell: bash --noprofile --norc -euo pipefail {0}
     outputs:
-      artifact_id: ${{ steps.receipt.outputs.artifact-id }}
-      receipt_sha: ${{ steps.proof.outputs.sha256 }}
+      artifact_id: ${{ steps.receipt.outputs.artifact-id || steps.routine_receipt.outputs.artifact-id }}
+      receipt_sha: ${{ steps.proof.outputs.sha256 || steps.routine_proof.outputs.sha256 }}
     steps:
       - name: Check required release configuration (names only)
         env:
@@ -340,6 +404,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.sha }}
+          fetch-depth: ${{ github.event_name == 'workflow_run' && 2 || 1 }}
           persist-credentials: false
 
       - name: Set up Node.js
@@ -349,10 +414,10 @@ jobs:
           check-latest: false
 
       - name: Verify deployed Web release before any database change (fail closed)
-        if: ${{ inputs.candidate != 'v3-test-remaining-batch' }}
+        if: ${{ inputs.candidate != 'v3-test-remaining-batch' && needs.verify.outputs.release_kind != 'routine' }}
         env:
-          CANDIDATE: ${{ inputs.candidate }}
-          TARGET: ${{ inputs.target }}
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
+          TARGET: ${{ github.event_name == 'workflow_run' && 'test' || inputs.target }}
           WEB_STAGING_SHA: ${{ inputs.web_staging_sha }}
           WEB_PRODUCTION_SHA: ${{ inputs.web_production_sha }}
           TEST_CATALOGUE_RUN_ID: ${{ inputs.test_catalogue_run_id }}
@@ -374,21 +439,63 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
 
       - name: Install pinned Supabase CLI
-        if: ${{ inputs.candidate != 'listing-moderation-worker-v1' }}
+        if: ${{ (github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate) != 'listing-moderation-worker-v1' }}
         run: bash scripts/release/install-inbox-cli.sh
 
+      - name: Verify current main before Test database writes
+        if: ${{ github.event_name == 'workflow_run' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import {requireCurrentMain} from './scripts/release/reusable-workflow-guards.mjs';
+          await requireCurrentMain(process.env);
+          NODE
+
+      - name: Install checksum-pinned PostgreSQL for simple routine Test rehearsal
+        if: ${{ needs.verify.outputs.release_kind == 'routine' }}
+        run: bash scripts/ci/install-prebuilt-pg17.sh "$RUNNER_TEMP/routine-pg17"
+
+      - name: Execute simple routine Test release and automated read-only verification
+        if: ${{ needs.verify.outputs.release_kind == 'routine' }}
+        env:
+          ROUTINE_CONSOLIDATED: 'true'
+          ROUTINE_ENVIRONMENT: FairSwapTest
+          ROUTINE_PG_BIN: ${{ runner.temp }}/routine-pg17/install/bin
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_TEST_SUPABASE_ACCESS_TOKEN }}
+          CHAT_DATABASE_PASSWORD: ${{ secrets.FAIRSWAP_TEST_DB_PASSWORD }}
+          CHAT_DB_SSL_ROOT_CERT_PEM: ${{ secrets.FAIRSWAP_TEST_DB_SSL_ROOT_CERT_PEM }}
+          CHAT_DB_POOLER_HOST: ${{ vars.FAIRSWAP_TEST_DB_POOLER_HOST }}
+        run: ROUTINE_SUPABASE_CLI="$(command -v supabase)" node scripts/release/routine-test-delivery.mjs
+
+      - id: routine_proof
+        if: ${{ needs.verify.outputs.release_kind == 'routine' }}
+        run: echo "sha256=$(sha256sum routine-test-receipt.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - id: routine_receipt
+        if: ${{ always() && needs.verify.outputs.release_kind == 'routine' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: routine-test-${{ github.run_id }}-${{ github.run_attempt }}
+          path: routine-test-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: false
+
       - name: Execute Test release and automated read-only verification
-        if: ${{ inputs.candidate != 'v3-test-remaining-batch' }}
+        if: ${{ inputs.candidate != 'v3-test-remaining-batch' && needs.verify.outputs.release_kind != 'routine' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           WEB_EVIDENCE_TOKEN: ${{ (startsWith(inputs.candidate, 'v3-books-') || startsWith(inputs.candidate, 'v3-tables-chairs-') || startsWith(inputs.candidate, 'v3-goods-batch-')) && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}
-          TARGET: ${{ inputs.target }}
+          TARGET: ${{ github.event_name == 'workflow_run' && 'test' || inputs.target }}
           ACCESSORIES_RECOVERED_FOUNDATION_SHA: ${{ needs.verify.outputs.accessories_recovered_foundation_sha }}
           TABLETS_FOUNDATION_LEDGER_SHA: ${{ needs.verify.outputs.foundation_ledger_sha }}
           TABLETS_CANDIDATE_LEDGER_SHA: ${{ needs.verify.outputs.candidate_ledger_sha }}
-          CANDIDATE: ${{ inputs.candidate }}
-          APPROVED_SHA: ${{ inputs.approved_sha }}
-          EXPECTED_SHA: ${{ inputs.expected_candidate_sha256 }}
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
+          APPROVED_SHA: ${{ github.event_name == 'workflow_run' && github.sha || inputs.approved_sha }}
+          EXPECTED_SHA: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.expected_sha || inputs.expected_candidate_sha256 }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_TEST_SUPABASE_ACCESS_TOKEN }}
           CHAT_DATABASE_PASSWORD: ${{ secrets.FAIRSWAP_TEST_DB_PASSWORD }}
           CHAT_DB_SSL_ROOT_CERT_PEM: ${{ secrets.FAIRSWAP_TEST_DB_SSL_ROOT_CERT_PEM }}
@@ -458,8 +565,9 @@ jobs:
           NODE
 
       - id: proof
+        if: ${{ needs.verify.outputs.release_kind != 'routine' }}
         env:
-          CANDIDATE: ${{ inputs.candidate }}
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
         run: |
           if [[ "$CANDIDATE" == 'v3-test-remaining-batch' ]]; then
             file='release-receipts/SHA256SUMS_fairswaptest'
@@ -469,10 +577,10 @@ jobs:
           echo "sha256=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - id: receipt
-        if: ${{ always() }}
+        if: ${{ always() && needs.verify.outputs.release_kind != 'routine' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: reusable-test-${{ inputs.candidate }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: reusable-test-${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: release-receipts/
           if-no-files-found: error
           retention-days: 90
@@ -485,6 +593,7 @@ jobs:
       moderation_bundle_sha: ${{ steps.moderation_proof.outputs.bundle_sha }}
       email_worker_bundle_sha: ${{ steps.email_worker_proof.outputs.bundle_sha }}
       sql_promotion_ledger_sha: ${{ steps.sql_promotion_proof.outputs.ledger_sha }}
+      catalogue_ledger_sha: ${{ steps.catalogue_proof.outputs.ledger_sha }}
       taxonomy_ledger_sha: ${{ steps.taxonomy_proof.outputs.ledger_sha }}
       listing_validity_ledger_sha: ${{ steps.listing_validity_proof.outputs.ledger_sha }}
       correction_ledger_sha: ${{ steps.correction_proof.outputs.ledger_sha }}
@@ -508,16 +617,22 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.test.outputs.artifact_id }}
-          CANDIDATE: ${{ inputs.candidate }}
+          RELEASE_KIND: ${{ needs.verify.outputs.release_kind }}
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
         run: |
           node --input-type=module - <<'NODE'
           import { appendFileSync } from 'node:fs';
-          import { authenticateProtectedTestArtifact } from './scripts/release/migration-delivery.mjs';
+          import { authenticateProtectedTestArtifact, authenticateRoutineTestArtifact } from './scripts/release/migration-delivery.mjs';
           const e = process.env;
-          const id = await authenticateProtectedTestArtifact({
-            repository: e.GITHUB_REPOSITORY, commit: e.GITHUB_SHA, runId: e.GITHUB_RUN_ID,
-            attempt: e.GITHUB_RUN_ATTEMPT, artifactId: e.ARTIFACT_ID, candidate: e.CANDIDATE, token: e.GITHUB_TOKEN,
-          });
+          const id = e.RELEASE_KIND === 'routine'
+            ? await authenticateRoutineTestArtifact({
+                repository: e.GITHUB_REPOSITORY, commit: e.GITHUB_SHA, runId: e.GITHUB_RUN_ID,
+                attempt: e.GITHUB_RUN_ATTEMPT, artifactId: e.ARTIFACT_ID, token: e.GITHUB_TOKEN,
+              })
+            : await authenticateProtectedTestArtifact({
+                repository: e.GITHUB_REPOSITORY, commit: e.GITHUB_SHA, runId: e.GITHUB_RUN_ID,
+                attempt: e.GITHUB_RUN_ATTEMPT, artifactId: e.ARTIFACT_ID, candidate: e.CANDIDATE, token: e.GITHUB_TOKEN,
+              });
           appendFileSync(e.GITHUB_OUTPUT, `id=${id}\n`);
           NODE
 
@@ -530,14 +645,19 @@ jobs:
       - name: Verify Test receipt integrity
         env:
           EXPECTED_SHA: ${{ needs.test.outputs.receipt_sha }}
-          CANDIDATE: ${{ inputs.candidate }}
+          RELEASE_KIND: ${{ needs.verify.outputs.release_kind }}
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
         run: |
           cd test-evidence
-          sha256sum --check SHA256SUMS_fairswaptest
-          if [[ "$CANDIDATE" == 'v3-test-remaining-batch' ]]; then
-            printf '%s  SHA256SUMS_fairswaptest\n' "$EXPECTED_SHA" | sha256sum --check --status
+          if [[ "$RELEASE_KIND" == 'routine' ]]; then
+            printf '%s  routine-test-receipt.json\n' "$EXPECTED_SHA" | sha256sum --check --status
           else
-            printf '%s  %s-fairswaptest.json\n' "$EXPECTED_SHA" "$CANDIDATE" | sha256sum --check --status
+            sha256sum --check SHA256SUMS_fairswaptest
+            if [[ "$CANDIDATE" == 'v3-test-remaining-batch' ]]; then
+              printf '%s  SHA256SUMS_fairswaptest\n' "$EXPECTED_SHA" | sha256sum --check --status
+            else
+              printf '%s  %s-fairswaptest.json\n' "$EXPECTED_SHA" "$CANDIDATE" | sha256sum --check --status
+            fi
           fi
 
       - name: Verify same-attempt Test worker receipt
@@ -614,9 +734,9 @@ jobs:
 
       - name: Verify SQL candidate Test postflight receipt
         id: sql_promotion_proof
-        if: ${{ inputs.candidate == 'backend-cleanup-v1' || inputs.candidate == 'post-ad-database-parity-v1' || inputs.candidate == 'communication-gateway-v1' || inputs.candidate == 'communication-gateway-v2' || inputs.candidate == 'backend-trigger-acl-v1' || inputs.candidate == 'idv-revocation-read-cleanup-v1' || inputs.candidate == 'moderation-v2-retirement-v1' || inputs.candidate == 'unified-auth-v1' }}
+        if: ${{ (github.event_name == 'workflow_run' && (needs.verify.outputs.candidate_id == 'backend-cleanup-v1' || needs.verify.outputs.candidate_id == 'post-ad-database-parity-v1' || needs.verify.outputs.candidate_id == 'communication-gateway-v1' || needs.verify.outputs.candidate_id == 'communication-gateway-v2' || needs.verify.outputs.candidate_id == 'backend-trigger-acl-v1' || needs.verify.outputs.candidate_id == 'idv-revocation-read-cleanup-v1' || needs.verify.outputs.candidate_id == 'moderation-v2-retirement-v1' || needs.verify.outputs.candidate_id == 'unified-auth-v1')) || inputs.candidate == 'backend-cleanup-v1' || inputs.candidate == 'post-ad-database-parity-v1' || inputs.candidate == 'communication-gateway-v1' || inputs.candidate == 'communication-gateway-v2' || inputs.candidate == 'backend-trigger-acl-v1' || inputs.candidate == 'idv-revocation-read-cleanup-v1' || inputs.candidate == 'moderation-v2-retirement-v1' || inputs.candidate == 'unified-auth-v1' }}
         env:
-          CANDIDATE: ${{ inputs.candidate }}
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
         run: |
           node --input-type=module - <<'NODE'
           import {appendFileSync, readFileSync} from 'node:fs';
@@ -633,11 +753,26 @@ jobs:
           appendFileSync(process.env.GITHUB_OUTPUT, `ledger_sha=${digest}\n`);
           NODE
 
+      - name: Verify coordinated or catalogue Test postflight receipt
+        id: catalogue_proof
+        if: ${{ (github.event_name == 'workflow_run' && (needs.verify.outputs.candidate_id == 'batch-photo-edits' || needs.verify.outputs.candidate_id == 'automatic-upload-session-rotation' || needs.verify.outputs.candidate_id == 'renewable-upload-session-budget' || needs.verify.outputs.candidate_id == 'specialist-photo-first' || needs.verify.outputs.candidate_id == 'post-ad-quality-release' || needs.verify.outputs.candidate_id == 'canonical-family-chooser-v1' || needs.verify.outputs.candidate_id == 'remaining-categories-launch-v1' || needs.verify.outputs.candidate_id == 'tablets-v2-catalogue' || needs.verify.outputs.candidate_id == 'wearables-v11-catalogue')) || inputs.candidate == 'batch-photo-edits' || inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' || inputs.candidate == 'specialist-photo-first' || inputs.candidate == 'post-ad-quality-release' || inputs.candidate == 'canonical-family-chooser-v1' || inputs.candidate == 'remaining-categories-launch-v1' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' }}
+        env:
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import {appendFileSync, readFileSync} from 'node:fs';
+          import {verifyCatalogueTestReceiptForWorkflow} from './scripts/release/reusable-workflow-guards.mjs';
+          const id = process.env.CANDIDATE;
+          const body = readFileSync(`test-evidence/${id}-fairswaptest.json`);
+          const digest = verifyCatalogueTestReceiptForWorkflow(id, body, process.env);
+          appendFileSync(process.env.GITHUB_OUTPUT, `ledger_sha=${digest}\n`);
+          NODE
+
       - name: Verify Taxonomy V2 Test postflight receipt
         id: taxonomy_proof
         env:
-          TAXONOMY_CANDIDATE: ${{ inputs.candidate }}
-        if: ${{ inputs.candidate == 'taxonomy-v2-foundation' || inputs.candidate == 'taxonomy-v2-catalogue' }}
+          TAXONOMY_CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
+        if: ${{ (github.event_name == 'workflow_run' && (needs.verify.outputs.candidate_id == 'taxonomy-v2-foundation' || needs.verify.outputs.candidate_id == 'taxonomy-v2-catalogue')) || inputs.candidate == 'taxonomy-v2-foundation' || inputs.candidate == 'taxonomy-v2-catalogue' }}
         run: |
           node --input-type=module - <<'NODE'
           import {appendFileSync, readFileSync} from 'node:fs';
@@ -652,7 +787,7 @@ jobs:
 
       - name: Verify listing validity Test postflight receipt
         id: listing_validity_proof
-        if: ${{ inputs.candidate == 'listing-validity-365' }}
+        if: ${{ (github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id == 'listing-validity-365') || inputs.candidate == 'listing-validity-365' }}
         run: |
           node --input-type=module - <<'NODE'
           import {appendFileSync, readFileSync} from 'node:fs';
@@ -664,7 +799,7 @@ jobs:
 
       - name: Verify Mobile Catalogue Test postflight receipt
         id: mobile_catalogue_proof
-        if: ${{ inputs.candidate == 'mobile-catalogue-india-v1' }}
+        if: ${{ (github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id == 'mobile-catalogue-india-v1') || inputs.candidate == 'mobile-catalogue-india-v1' }}
         run: |
           node --input-type=module - <<'NODE'
           import {appendFileSync, readFileSync} from 'node:fs';
@@ -688,9 +823,9 @@ jobs:
 
       - name: Verify IDV DigiLocker V1 Test postflight receipt
         id: idv_digilocker_proof
-        if: ${{ inputs.candidate == 'idv-digilocker-v1' || inputs.candidate == 'idv-digilocker-oidc-v2' }}
+        if: ${{ (github.event_name == 'workflow_run' && (needs.verify.outputs.candidate_id == 'idv-digilocker-v1' || needs.verify.outputs.candidate_id == 'idv-digilocker-oidc-v2')) || inputs.candidate == 'idv-digilocker-v1' || inputs.candidate == 'idv-digilocker-oidc-v2' }}
         env:
-          CANDIDATE: ${{ inputs.candidate }}
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
         run: |
           node --input-type=module - <<'NODE'
           import {appendFileSync, readFileSync} from 'node:fs';
@@ -753,7 +888,36 @@ jobs:
     if: >-
       ${{ always() && needs.verify.result == 'success' && github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' &&
       inputs.candidate != 'v3-test-remaining-batch' && inputs.candidate != 'idv-digilocker-required-gate' && inputs.candidate != 'idv-digilocker-aadhaar-acr' && inputs.candidate != 'idv-digilocker-acr-request-only' && inputs.candidate != 'post-ad-family-photo-parity' &&
-      ((inputs.target == 'test' && needs.verify.outputs.auto_promote == 'true' && needs.test.result == 'success' && needs.verify_test.result == 'success' &&
+      ((github.event_name == 'workflow_run' && needs.verify.outputs.has_release == 'true' && needs.verify.outputs.auto_promote == 'true' && needs.test.result == 'success' && needs.verify_test.result == 'success' &&
+      needs.verify_test.outputs.authenticated_artifact_id != '' &&
+      needs.verify.outputs.candidate_id != 'v3-test-remaining-batch' &&
+      ((needs.verify.outputs.release_kind == 'routine') ||
+      ((needs.verify.outputs.candidate_id != 'batch-photo-edits' || needs.verify_test.outputs.catalogue_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'automatic-upload-session-rotation' || needs.verify_test.outputs.catalogue_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'renewable-upload-session-budget' || needs.verify_test.outputs.catalogue_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'specialist-photo-first' || needs.verify_test.outputs.catalogue_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'post-ad-quality-release' || needs.verify_test.outputs.catalogue_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'canonical-family-chooser-v1' || needs.verify_test.outputs.catalogue_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'remaining-categories-launch-v1' || needs.verify_test.outputs.catalogue_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'tablets-v2-catalogue' || needs.verify_test.outputs.catalogue_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'wearables-v11-catalogue' || needs.verify_test.outputs.catalogue_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'backend-cleanup-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'post-ad-database-parity-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'communication-gateway-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'communication-gateway-v2' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'backend-trigger-acl-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'moderation-v2-retirement-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'unified-auth-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'idv-revocation-read-cleanup-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'v3-provider-neutral-activation' || needs.verify_test.outputs.correction_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'mobile-catalogue-india-v1' || needs.verify_test.outputs.mobile_catalogue_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'idv-digilocker-v1' || needs.verify_test.outputs.idv_digilocker_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'idv-digilocker-oidc-v2' || needs.verify_test.outputs.idv_digilocker_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'idv-digilocker-prod-parity' || needs.verify_test.outputs.idv_digilocker_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'listing-validity-365' || needs.verify_test.outputs.listing_validity_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'taxonomy-v2-foundation' || needs.verify_test.outputs.taxonomy_ledger_sha != '') &&
+      (needs.verify.outputs.candidate_id != 'taxonomy-v2-catalogue' || needs.verify_test.outputs.taxonomy_ledger_sha != '')))) ||
+      (inputs.target == 'test' && needs.verify.outputs.auto_promote == 'true' && needs.test.result == 'success' && needs.verify_test.result == 'success' &&
       needs.verify_test.outputs.authenticated_artifact_id != '' &&
       (inputs.candidate != 'listing-moderation-worker-v1' || needs.verify_test.outputs.moderation_bundle_sha != '') &&
       (inputs.candidate != 'communication-gateway-worker-v1' || needs.verify_test.outputs.email_worker_bundle_sha != '') &&
@@ -776,7 +940,14 @@ jobs:
       (inputs.target == 'production' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped' && inputs.candidate != 'v3-provider-neutral-activation' && inputs.candidate != 'mobile-catalogue-india-v1' && inputs.candidate != 'idv-digilocker-v1' && inputs.candidate != 'idv-digilocker-oidc-v2' && inputs.candidate != 'idv-digilocker-prod-parity' && inputs.candidate != 'backend-cleanup-v1' && inputs.candidate != 'backend-trigger-acl-v1' && inputs.candidate != 'moderation-v2-retirement-v1' && inputs.candidate != 'unified-auth-v1' && inputs.candidate != 'idv-revocation-read-cleanup-v1' && inputs.candidate != 'listing-moderation-worker-v1' && inputs.candidate != 'communication-gateway-worker-v1' && inputs.candidate != 'post-ad-database-parity-v1' && inputs.candidate != 'communication-gateway-v1' && inputs.candidate != 'communication-gateway-v2' && inputs.candidate != 'listing-validity-365' && inputs.candidate != 'taxonomy-v2-foundation' && inputs.candidate != 'taxonomy-v2-catalogue') ||
       (inputs.target == 'adopt' && inputs.candidate == 'accessories-v1-foundation' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.candidate == 'v3-production-disabled-batch' && 45 || startsWith(inputs.candidate, 'v3-goods-batch-') && 30 || 20 }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    concurrency:
+      group: backend-reusable-supabase-release
+      cancel-in-progress: false
+    timeout-minutes: ${{ (github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate) == 'v3-production-disabled-batch' && 45 || startsWith((github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate), 'v3-goods-batch-') && 30 || 20 }}
     defaults:
       run:
         shell: bash --noprofile --norc -euo pipefail {0}
@@ -807,6 +978,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.sha }}
+          fetch-depth: ${{ github.event_name == 'workflow_run' && 2 || 1 }}
           persist-credentials: false
 
       - name: Set up Node.js
@@ -815,14 +987,54 @@ jobs:
           node-version: '24.15.0'
           check-latest: false
 
-      - name: Verify deployed Web release before any database change (fail closed)
-        if: ${{ inputs.candidate != 'v3-production-disabled-batch' }}
+      - name: Download authenticated same-run Test receipt for coordinated promotion
+        if: ${{ github.event_name == 'workflow_run' && (needs.verify.outputs.requires_web_staging == 'true' || needs.verify.outputs.release_kind == 'routine') }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.verify_test.outputs.authenticated_artifact_id }}
+          path: test-evidence
+          merge-multiple: true
+
+      - name: Wait for coordinated Web staging deployment and CI after Test
+        if: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.release_kind == 'candidate' && needs.verify.outputs.requires_web_staging == 'true' }}
         env:
-          CANDIDATE: ${{ inputs.candidate }}
-          TARGET: ${{ inputs.target }}
-          WEB_STAGING_SHA: ${{ inputs.web_staging_sha }}
+          CANDIDATE: ${{ needs.verify.outputs.candidate_id }}
+          WEB_STAGING_PIN: ${{ needs.verify.outputs.web_staging_pin }}
+          WEB_EVIDENCE_TOKEN: ${{ secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import {appendFileSync, readFileSync} from 'node:fs';
+          import {waitForCoordinatedWebStaging} from './scripts/release/reusable-workflow-guards.mjs';
+          const receipt = JSON.parse(readFileSync(`test-evidence/${process.env.CANDIDATE}-fairswaptest.json`, 'utf8'));
+          const pin = JSON.parse(process.env.WEB_STAGING_PIN || 'null');
+          const proof = await waitForCoordinatedWebStaging({
+            pin,
+            testReceipt: receipt,
+            token: process.env.WEB_EVIDENCE_TOKEN,
+          });
+          appendFileSync(process.env.GITHUB_ENV, `WEB_STAGING_SHA=${proof.webStagingSha}\n`);
+          NODE
+
+      - name: Verify current main before Production database writes
+        if: ${{ github.event_name == 'workflow_run' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import {requireCurrentMain} from './scripts/release/reusable-workflow-guards.mjs';
+          await requireCurrentMain(process.env);
+          NODE
+
+      - name: Verify deployed Web release before any database change (fail closed)
+        if: ${{ (github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate) != 'v3-production-disabled-batch' && needs.verify.outputs.release_kind != 'routine' }}
+        env:
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
+          TARGET: ${{ github.event_name == 'workflow_run' && 'test' || inputs.target }}
+          REQUIRES_WEB_STAGING: ${{ needs.verify.outputs.requires_web_staging }}
+          WEB_STAGING_PIN: ${{ needs.verify.outputs.web_staging_pin }}
+          WEB_STAGING_SHA: ${{ env.WEB_STAGING_SHA || inputs.web_staging_sha }}
           WEB_PRODUCTION_SHA: ${{ inputs.web_production_sha }}
-          TEST_CATALOGUE_RUN_ID: ${{ inputs.test_catalogue_run_id }}
+          TEST_CATALOGUE_RUN_ID: ${{ github.event_name == 'workflow_run' && github.run_id || inputs.test_catalogue_run_id }}
           TEST_FOUNDATION_RUN_ID: ${{ inputs.test_foundation_run_id }}
           TEST_ACTIVATION_RUN_ID: ${{ inputs.test_activation_run_id }}
           PROD_FOUNDATION_RUN_ID: ${{ inputs.prod_foundation_run_id }}
@@ -856,8 +1068,18 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
 
       - name: Install pinned Supabase CLI
-        if: ${{ inputs.candidate != 'listing-moderation-worker-v1' }}
+        if: ${{ (github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate) != 'listing-moderation-worker-v1' }}
         run: bash scripts/release/install-inbox-cli.sh
+
+      - name: Verify current main before Test database writes
+        if: ${{ github.event_name == 'workflow_run' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import {requireCurrentMain} from './scripts/release/reusable-workflow-guards.mjs';
+          await requireCurrentMain(process.env);
+          NODE
 
       - name: Verify DigiLocker Production Web and provider secret names before gate activation
         if: ${{ inputs.candidate == 'idv-digilocker-prod-parity' }}
@@ -891,7 +1113,39 @@ jobs:
           verifyIdvDeployedFunctions(JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/idv-prod-functions.json','utf8')));
           NODE
 
+      - name: Install checksum-pinned PostgreSQL for simple routine Production rehearsal
+        if: ${{ needs.verify.outputs.release_kind == 'routine' }}
+        run: bash scripts/ci/install-prebuilt-pg17.sh "$RUNNER_TEMP/routine-pg17"
+
+      - name: Execute simple routine Production release after required staging deployment
+        if: ${{ needs.verify.outputs.release_kind == 'routine' }}
+        env:
+          ROUTINE_CONSOLIDATED: 'true'
+          ROUTINE_ENVIRONMENT: FairSwapProd
+          WEB_EVIDENCE_TOKEN: ${{ needs.verify.outputs.requires_web_staging == 'true' && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}
+          ROUTINE_PG_BIN: ${{ runner.temp }}/routine-pg17/install/bin
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_PROD_SUPABASE_ACCESS_TOKEN }}
+          CHAT_DATABASE_PASSWORD: ${{ secrets.FAIRSWAP_PROD_DB_PASSWORD }}
+          CHAT_DB_SSL_ROOT_CERT_PEM: ${{ secrets.FAIRSWAP_PROD_DB_SSL_ROOT_CERT_PEM }}
+          CHAT_DB_POOLER_HOST: ${{ vars.FAIRSWAP_PROD_DB_POOLER_HOST }}
+        run: |
+          cp test-evidence/routine-test-receipt.json routine-test-receipt.json
+          ROUTINE_SUPABASE_CLI="$(command -v supabase)" node scripts/release/routine-test-delivery.mjs
+
+      - name: Upload sanitized, immutable routine Production migration receipt
+        if: ${{ always() && needs.verify.outputs.release_kind == 'routine' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: routine-prod-${{ github.run_id }}-${{ github.run_attempt }}
+          path: routine-prod-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: false
+
       - name: Execute Production release and automated read-only verification
+        if: ${{ needs.verify.outputs.release_kind != 'routine' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           MODERATION_TEST_BUNDLE_SHA: ${{ needs.verify_test.outputs.moderation_bundle_sha }}
@@ -902,23 +1156,25 @@ jobs:
           V3_CORRECTION_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.correction_ledger_sha }}
           MOBILE_CATALOGUE_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.mobile_catalogue_ledger_sha }}
           IDV_DIGILOCKER_TEST_LEDGER_SHA: ${{ needs.verify_test.outputs.idv_digilocker_ledger_sha }}
-          WEB_EVIDENCE_TOKEN: ${{ (inputs.candidate == 'batch-photo-edits' || inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || startsWith(inputs.candidate, 'v3-books-') || startsWith(inputs.candidate, 'v3-tables-chairs-') || startsWith(inputs.candidate, 'v3-goods-batch-')) && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}
+          WEB_EVIDENCE_TOKEN: ${{ (needs.verify.outputs.requires_web_staging == 'true' || inputs.candidate == 'batch-photo-edits' || inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || startsWith(inputs.candidate, 'v3-books-') || startsWith(inputs.candidate, 'v3-tables-chairs-') || startsWith(inputs.candidate, 'v3-goods-batch-')) && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}
           V3_BATCH_JSON: ${{ inputs.v3_batch }}
           ACCESSORIES_RECHECK_PROD_FOUNDATION: ${{ needs.verify.outputs.accessories_recheck_prod_foundation }}
           ACCESSORIES_RECOVERED_FOUNDATION_SHA: ${{ needs.verify.outputs.accessories_recovered_foundation_sha }}
-          TARGET: ${{ inputs.target }}
+          TARGET: ${{ github.event_name == 'workflow_run' && 'test' || inputs.target }}
           TABLETS_FOUNDATION_LEDGER_SHA: ${{ needs.verify.outputs.foundation_ledger_sha }}
           TABLETS_CANDIDATE_LEDGER_SHA: ${{ needs.verify.outputs.candidate_ledger_sha }}
-          CANDIDATE: ${{ inputs.candidate }}
-          APPROVED_SHA: ${{ inputs.approved_sha }}
-          EXPECTED_SHA: ${{ inputs.expected_candidate_sha256 }}
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
+          APPROVED_SHA: ${{ github.event_name == 'workflow_run' && github.sha || inputs.approved_sha }}
+          EXPECTED_SHA: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.expected_sha || inputs.expected_candidate_sha256 }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_PROD_SUPABASE_ACCESS_TOKEN }}
           CHAT_DATABASE_PASSWORD: ${{ secrets.FAIRSWAP_PROD_DB_PASSWORD }}
           CHAT_DB_SSL_ROOT_CERT_PEM: ${{ secrets.FAIRSWAP_PROD_DB_SSL_ROOT_CERT_PEM }}
           CHAT_DB_POOLER_HOST: ${{ vars.FAIRSWAP_PROD_DB_POOLER_HOST }}
-          WEB_STAGING_SHA: ${{ inputs.web_staging_sha }}
+          REQUIRES_WEB_STAGING: ${{ needs.verify.outputs.requires_web_staging }}
+          WEB_STAGING_PIN: ${{ needs.verify.outputs.web_staging_pin }}
+          WEB_STAGING_SHA: ${{ env.WEB_STAGING_SHA || inputs.web_staging_sha }}
           WEB_PRODUCTION_SHA: ${{ inputs.web_production_sha }}
-          TEST_CATALOGUE_RUN_ID: ${{ inputs.test_catalogue_run_id }}
+          TEST_CATALOGUE_RUN_ID: ${{ github.event_name == 'workflow_run' && github.run_id || inputs.test_catalogue_run_id }}
           TEST_FOUNDATION_RUN_ID: ${{ inputs.test_foundation_run_id }}
           TEST_ACTIVATION_RUN_ID: ${{ inputs.test_activation_run_id }}
           PROD_FOUNDATION_RUN_ID: ${{ inputs.prod_foundation_run_id }}
@@ -936,10 +1192,10 @@ jobs:
           NODE
 
       - name: Upload sanitized, immutable Production migration receipt
-        if: ${{ always() }}
+        if: ${{ always() && needs.verify.outputs.release_kind != 'routine' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: reusable-prod-${{ inputs.candidate }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: reusable-prod-${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: release-receipts/
           if-no-files-found: error
           retention-days: 90
@@ -955,6 +1211,9 @@ jobs:
       github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
+    concurrency:
+      group: backend-reusable-supabase-release
+      cancel-in-progress: false
     timeout-minutes: 15
     outputs:
       promote: ${{ steps.apply_test.outputs.promote }}
@@ -1019,6 +1278,9 @@ jobs:
       github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
+    concurrency:
+      group: backend-reusable-supabase-release
+      cancel-in-progress: false
     timeout-minutes: 30
     permissions:
       actions: read

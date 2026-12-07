@@ -1501,7 +1501,11 @@ test('workflow verifies the deployed Web release before any database step and us
   const v3Web = "startsWith(inputs.candidate, 'v3-books-') || startsWith(inputs.candidate, 'v3-tables-chairs-') || startsWith(inputs.candidate, 'v3-goods-batch-')";
   for (const m of yaml.matchAll(/- name: Execute [^\n]*\n[\s\S]*?(?=\n      - |\n  \w|$)/g)) {
     if (!m[0].includes('WEB_EVIDENCE_TOKEN')) continue;
-    const candidates = m[0].includes('Execute Test') ? v3Web : "inputs.candidate == 'batch-photo-edits' || inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || " + v3Web;
+    if (m[0].includes('Execute simple routine Production')) {
+      assert(m[0].includes("WEB_EVIDENCE_TOKEN: ${{ needs.verify.outputs.requires_web_staging == 'true' && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}"));
+      continue;
+    }
+    const candidates = m[0].includes('Execute Test') ? v3Web : "needs.verify.outputs.requires_web_staging == 'true' || inputs.candidate == 'batch-photo-edits' || inputs.candidate == 'automatic-upload-session-rotation' || inputs.candidate == 'renewable-upload-session-budget' || inputs.candidate == 'tablets-v2-catalogue' || inputs.candidate == 'wearables-v11-catalogue' || " + v3Web;
     assert(m[0].includes("WEB_EVIDENCE_TOKEN: ${{ (" + candidates + ") && secrets.FAIRSWAP_WEB_EVIDENCE_TOKEN || '' }}"));
   }
 });
@@ -3928,8 +3932,8 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
   assert.equal(productionJobRuns(yaml, {candidate: 'tablets-v1-foundation', target: 'production', autoPromote: false, test: 'skipped', verifyTest: 'skipped'}), true);
   assert.equal(productionJobRuns(yaml, {candidate: 'accessories-v1-foundation', target: 'adopt', autoPromote: false, test: 'skipped', verifyTest: 'skipped'}), true);
   assert.equal(productionJobRuns(yaml, {candidate: 'v3-test-remaining-batch', target: 'test', autoPromote: true}), false);
-  assert.match(yaml, /\n  test:\n    needs: verify\n    if: \$\{\{ needs\.verify\.result == 'success' && inputs\.target == 'test'/);
-  assert.ok(yaml.includes("if: ${{ inputs.candidate == 'idv-digilocker-v1' || inputs.candidate == 'idv-digilocker-oidc-v2' }}"));
+  assert.match(yaml, /\n  test:\n    needs: verify\n    if: \$\{\{ needs\.verify\.result == 'success' && \(\(github\.event_name == 'workflow_dispatch' && inputs\.target == 'test'\)/);
+  assert.ok(yaml.includes("if: ${{ (github.event_name == 'workflow_run' && (needs.verify.outputs.candidate_id == 'idv-digilocker-v1' || needs.verify.outputs.candidate_id == 'idv-digilocker-oidc-v2')) || inputs.candidate == 'idv-digilocker-v1' || inputs.candidate == 'idv-digilocker-oidc-v2' }}"));
   // Photo parity is strictly Test-only, like the existing DigiLocker Test experiments.
   assert.deepEqual(Object.values(CANDIDATES).filter(c => c.testOnly && !c.unifiedPublishingV3).map(c => c.id).sort(), ['idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-required-gate', 'post-ad-family-photo-parity']);
   for (const target of ['test', 'production', 'adopt']) {
@@ -5389,7 +5393,7 @@ function wfRun({job, name, inputs}) {
   try {
     const resolved = {};
     for (const [k, v] of Object.entries(env)) {
-      const m = /^\$\{\{ inputs\.([a-z0-9_]+) \}\}$/.exec(v);
+      const m = /^\$\{\{ (?:.*\|\| )?inputs\.([a-z0-9_]+) \}\}$/.exec(v);
       if (m) resolved[k] = inputs[m[1]] ?? '';       // propagation exactly as the workflow declares it
       else if (/secrets\.|github\.token|needs\./.test(v)) resolved[k] = '';
     }
@@ -5442,7 +5446,7 @@ test('workflow rejects an over-sized V3 batch and bounds the batch job timeout',
     v3_batch: JSON.stringify(ids.map(candidateId => ({candidateId})))}});
   assert.match(r.stderr, /V3_BATCH_SIZE_INVALID/);
   const yaml = wfRead('.github/workflows/reusable-supabase-release.yml', 'utf8');
-  assert.equal(yaml.match(/startsWith\(inputs\.candidate, 'v3-goods-batch-'\) && 30 \|\| 20/g)?.length, 2);
+  assert.equal(yaml.match(/startsWith\((?:inputs\.candidate|\(github\.event_name == 'workflow_run' && needs\.verify\.outputs\.candidate_id \|\| inputs\.candidate\)), 'v3-goods-batch-'\) && 30 \|\| 20/g)?.length, 2);
 });
 
 function V3_GOODS_FOR_WORKFLOW_TEST() {
@@ -6404,7 +6408,7 @@ test('communication gateway worker promotes only verified source, prerequisites 
   assert.equal(productionJobRuns(yaml, {...dispatch, outputs, verifyTest: 'failure'}), false);
   assert.equal(productionJobRuns(yaml, {...dispatch, target: 'production', test: 'skipped', verifyTest: 'skipped'}), false);
   assert.equal(yaml.match(/Install pinned Supabase CLI/g)?.length, 2);
-  assert.equal(yaml.match(/if: \$\{\{ inputs\.candidate != 'listing-moderation-worker-v1' \}\}/g)?.length, 2);
+  assert.equal(yaml.match(/if: \$\{\{ \(github\.event_name == 'workflow_run' && needs\.verify\.outputs\.candidate_id \|\| inputs\.candidate\) != 'listing-moderation-worker-v1' \}\}/g)?.length, 2);
 
   const validRootPem = rootCertificates.find(p => {
     const c = new X509Certificate(p);
