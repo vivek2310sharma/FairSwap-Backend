@@ -17,7 +17,7 @@ concurrency:
 jobs:
   reuse-pr:
     if: github.event_name == 'push' && github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON((github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && format('["codebuild-fairswap-backend-ci-{0}-{1}","reuse-pr"]', github.run_id, github.run_attempt) || '["ubuntu-24.04"]') }}
     timeout-minutes: 2
     permissions:
       contents: read
@@ -40,7 +40,7 @@ jobs:
   changes:
     needs: reuse-pr
     if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') }}
-    runs-on: ${{ github.event_name == 'pull_request' && github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' && github.event.pull_request.head.repo.full_name == github.repository && format('codebuild-fairswap-backend-ci-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON((github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && format('["codebuild-fairswap-backend-ci-{0}-{1}","changes"]', github.run_id, github.run_attempt) || '["ubuntu-24.04"]') }}
     timeout-minutes: 3
     permissions:
       contents: read
@@ -65,7 +65,7 @@ jobs:
   unit-integrity:
     needs: reuse-pr
     if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON((github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && format('["codebuild-fairswap-backend-ci-{0}-{1}","unit-integrity"]', github.run_id, github.run_attempt) || '["ubuntu-24.04"]') }}
     timeout-minutes: 15
     defaults:
       run:
@@ -76,6 +76,12 @@ jobs:
         timeout-minutes: 2
         with:
           persist-credentials: false
+
+      - name: Select pinned Node before enabling its bundled Corepack
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.15.0'
+          check-latest: false
 
       - name: Enable Corepack for the pnpm dependency cache
         run: corepack enable
@@ -260,7 +266,7 @@ jobs:
   database-pg15:
     needs: [reuse-pr, changes]
     if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') && (needs.changes.outputs.pg15 == 'true') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON((github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && format('["codebuild-fairswap-backend-ci-{0}-{1}","database-pg15"]', github.run_id, github.run_attempt) || '["ubuntu-24.04"]') }}
     timeout-minutes: 30
     defaults:
       run:
@@ -314,7 +320,7 @@ jobs:
   forward-db-pg15:
     needs: [reuse-pr, changes]
     if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') && (needs.changes.outputs.forward == 'true') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON((github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && format('["codebuild-fairswap-backend-ci-{0}-{1}","forward-db-pg15"]', github.run_id, github.run_attempt) || '["ubuntu-24.04"]') }}
     timeout-minutes: 30
     defaults:
       run:
@@ -362,7 +368,7 @@ jobs:
   ratings-native-pg17:
     needs: reuse-pr
     if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON((github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && format('["codebuild-fairswap-backend-ci-{0}-{1}","ratings-native-pg17"]', github.run_id, github.run_attempt) || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
     outputs:
       ratings-readiness: ${{ steps.ratings-readiness.outcome }}
@@ -376,6 +382,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Select pinned Node before enabling its bundled Corepack
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.15.0'
+          check-latest: false
+
       - run: corepack enable
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -389,11 +401,63 @@ jobs:
       - name: Install checksum-pinned native PostgreSQL 17.6
         timeout-minutes: 10
         run: bash scripts/ci/install-prebuilt-pg17.sh "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source"
+      - name: Prepare disposable non-root native PostgreSQL test identity
+        run: |
+          set -euo pipefail
+          base=/tmp/fairswap-native-shell
+          mkdir -m 0711 "$base"
+          cat > "$base/run" <<'NATIVE_SHELL'
+          #!/bin/bash
+          set -euo pipefail
+          [[ $# == 1 ]]
+          if [[ $(id -u) != 0 ]]; then
+            exec /bin/bash --noprofile --norc -euo pipefail "$1"
+          fi
+          base=$(dirname -- "$0")
+          uid=$(id -u codebuild-user)
+          gid=$(id -g codebuild-user)
+          [[ $uid != 0 && $gid != 0 ]]
+          if cli=$(command -v supabase) && [[ "$cli" == "$RUNNER_TEMP"/chat-inbox-cli.*/supabase ]]; then
+            install -m 755 "$cli" "$base/bin/supabase"
+          fi
+          script=$(mktemp "$base/step.XXXXXXXX")
+          trap 'rm -f -- "$script"' EXIT
+          install -m 644 "$1" "$script"
+          setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs \
+            env -i PATH="$base/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            HOME="$base/home" RUNNER_TEMP="$base/tmp" TMPDIR="$base/tmp" \
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" CI=true \
+            REQUIRE_REAL_PG="${REQUIRE_REAL_PG:-}" FSW_TEST_PG_BIN="${FSW_TEST_PG_BIN:-}" \
+            /bin/bash --noprofile --norc -euo pipefail "$script"
+          NATIVE_SHELL
+          bash -n "$base/run"
+          if [[ $(id -u) == 0 ]]; then
+            # Only the positively identified ephemeral Backend CodeBuild checkout.
+            [[ "${CODEBUILD_BUILD_ID:-}" == fairswap-backend-ci:* ]]
+            [[ "$GITHUB_WORKSPACE" == /codebuild/output/*/src/actions-runner/_work/FairSwap-Backend/FairSwap-Backend ]]
+            [[ "$(realpath -- "$GITHUB_WORKSPACE")" == "$GITHUB_WORKSPACE" ]]
+            uid=$(id -u codebuild-user)
+            gid=$(id -g codebuild-user)
+            [[ $uid != 0 && $gid != 0 ]]
+            install -d -m 755 "$base/bin"
+            install -d -m 700 -o "$uid" -g "$gid" "$base/home" "$base/tmp"
+            install -m 755 "$(command -v node)" "$base/bin/node"
+            chown -R --no-dereference "$uid:$gid" "$GITHUB_WORKSPACE"
+            cat > "$base/probe" <<'NATIVE_PROBE'
+            [[ $(id -u) != 0 && $(node --version) == v24.15.0 ]]
+            [[ -w "$GITHUB_WORKSPACE" && -w "$HOME" && -w "$RUNNER_TEMP" ]]
+            [[ -z "${AWS_SESSION_TOKEN:-}${GITHUB_TOKEN:-}${SUPABASE_ACCESS_TOKEN:-}" ]]
+          NATIVE_PROBE
+            bash "$base/run" "$base/probe"
+            rm -f -- "$base/probe"
+          fi
+
       - name: Verify fail-closed release and mandatory CI contracts
         run: |
           node --test releases/candidates/ratings-v1-final-release/ci-contract.test.mjs
           bash -n releases/candidates/ratings-v1-final-release/run-pg17.sh
       - name: Require both hosted-readiness suites and HDR-03 negative regressions
+        shell: bash /tmp/fairswap-native-shell/run {0}
         id: ratings-readiness
         timeout-minutes: 8
         run: |
@@ -402,10 +466,12 @@ jobs:
             "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
 
       - name: Require communication gateway PostgreSQL 17 outbox and concurrency regressions
+        shell: bash /tmp/fairswap-native-shell/run {0}
         timeout-minutes: 3
         run: bash tests/email-gateway-pg17/run-native.sh "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
 
       - name: Require Posting V2.1.2 native PG17 multi-connection regressions
+        shell: bash /tmp/fairswap-native-shell/run {0}
         timeout-minutes: 7
         run: |
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" \
@@ -416,12 +482,14 @@ jobs:
             bash tests/tablets-v1/run-native.sh "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
 
       - name: Require Wearables V1 native PG17 ownership, concurrency and Tablet race regressions
+        shell: bash /tmp/fairswap-native-shell/run {0}
         timeout-minutes: 7
         run: |
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" \
             bash tests/wearables-v1/run-native.sh "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin" --web="$GITHUB_WORKSPACE/tests/wearables-v1/web-fixture"
 
       - name: Require Taxonomy V2 native PG17 SQL and independent-connection races
+        shell: bash /tmp/fairswap-native-shell/run {0}
         timeout-minutes: 4
         run: |
           node tests/taxonomy-v2/run.mjs --category-count=53 --native-bin="$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
@@ -430,6 +498,7 @@ jobs:
           node tests/taxonomy-v2/run.mjs --category-count=55 --package=2 --native-bin="$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
 
       - name: Require reusable release guards, including native PostgreSQL 17 cases
+        shell: bash /tmp/fairswap-native-shell/run {0}
         timeout-minutes: 4
         env:
           REQUIRE_REAL_PG: '1'
@@ -437,13 +506,16 @@ jobs:
         run: node --test tests/release/reusable-supabase-release.test.mjs tests/release/batch-photo-edits-release.test.mjs
 
       - name: Ratings independent-session PostgreSQL regression (DTO contract and tsc run once in unit-integrity)
+        shell: bash /tmp/fairswap-native-shell/run {0}
         run: |
           bash tests/ratings/run-native.sh "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
 
       - name: Install checksum-pinned disposable PostgREST
+        shell: bash /tmp/fairswap-native-shell/run {0}
         timeout-minutes: 2
         run: node tests/fsw-sec-003/install-postgrest.mjs
       - name: Require native PostgreSQL 17.6 public search regression
+        shell: bash /tmp/fairswap-native-shell/run {0}
         timeout-minutes: 4
         run: |
           bash tests/fsw-sec-003/run-native.sh "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
@@ -452,6 +524,7 @@ jobs:
         timeout-minutes: 2
         run: bash scripts/release/install-inbox-cli.sh
       - name: Require authentic CLI ledger, fetch, dry-run and capture contract
+        shell: bash /tmp/fairswap-native-shell/run {0}
         timeout-minutes: 3
         run: |
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" \
@@ -459,10 +532,12 @@ jobs:
             "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin" "$(command -v supabase)"
 
       - name: Require IDV native PG17 migration, RLS and Production v3-to-v1 assertions
+        shell: bash /tmp/fairswap-native-shell/run {0}
         timeout-minutes: 10
         run: bash scripts/ci/run-idv-pg17.sh "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
 
       - name: Require HDR-03 role, RLS, count and signal assertions on native PG17
+        shell: bash /tmp/fairswap-native-shell/run {0}
         timeout-minutes: 3
         run: bash scripts/ci/run-hdr03-pg17.sh "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
 
@@ -478,12 +553,14 @@ jobs:
           corepack pnpm --dir tests/chat-v2-inbox-only install --frozen-lockfile --ignore-scripts --engine-strict
 
       - name: Require all inbox-only PostgreSQL security and compatibility checks
+        shell: bash /tmp/fairswap-native-shell/run {0}
         run: |
           env -i PATH="$PATH" HOME="$HOME" CI=true TMPDIR="$RUNNER_TEMP" \
             node scripts/ci/test-chat-v2-inbox-only.mjs | tee "$RUNNER_TEMP/chat-v2-inbox-only-tests.log"
           grep -Fq "PASS 34 independent Chat V2 inbox-only PostgreSQL checks." "$RUNNER_TEMP/chat-v2-inbox-only-tests.log"
 
       - name: Require all four isolated release renderer tests
+        shell: bash /tmp/fairswap-native-shell/run {0}
         id: inbox-contracts
         run: |
           env -i PATH="$PATH" HOME="$HOME" CI=true TMPDIR="$RUNNER_TEMP" \
@@ -494,12 +571,13 @@ jobs:
           grep -Eq '^# skipped 0$' "$RUNNER_TEMP/chat-v2-renderer-tests.log"
       - run: node --test tests/chat-v2-inbox-only/protected-release.test.mjs tests/chat-v2-inbox-only/readonly-audit.test.mjs
       - name: Run native inbox and CLI fixtures on the shared pinned PostgreSQL 17.6 install
+        shell: bash /tmp/fairswap-native-shell/run {0}
         run: bash scripts/ci/run-chat-inbox-pg17.sh --pg-bin "$GITHUB_WORKSPACE/artifacts/ratings/pg17-source/install/bin"
 
   ratings-hosted-readiness-pg17:
     needs: [reuse-pr, ratings-native-pg17]
     if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') && (always()) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON((github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && format('["codebuild-fairswap-backend-ci-{0}-{1}","ratings-hosted-readiness-pg17"]', github.run_id, github.run_attempt) || '["ubuntu-24.04"]') }}
     permissions: {}
     timeout-minutes: 2
     steps:
@@ -514,7 +592,7 @@ jobs:
   chat-inbox-native-pg17:
     needs: [reuse-pr, ratings-native-pg17]
     if: ${{ !cancelled() && !(needs.reuse-pr.result == 'success' && needs.reuse-pr.outputs.reuse == 'true') && (always()) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON((github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && format('["codebuild-fairswap-backend-ci-{0}-{1}","chat-inbox-native-pg17"]', github.run_id, github.run_attempt) || '["ubuntu-24.04"]') }}
     permissions: {}
     timeout-minutes: 2
     steps:
@@ -528,7 +606,7 @@ jobs:
   backend-ci-success:
     needs: [reuse-pr, changes, unit-integrity, database-pg15, forward-db-pg15, ratings-native-pg17, chat-inbox-native-pg17, ratings-hosted-readiness-pg17]
     if: ${{ always() }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON((github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && format('["codebuild-fairswap-backend-ci-{0}-{1}","backend-ci-success"]', github.run_id, github.run_attempt) || '["ubuntu-24.04"]') }}
     permissions: {}
     timeout-minutes: 2
     steps:
@@ -561,7 +639,7 @@ jobs:
   reviewed-checkout-evidence:
     needs: backend-ci-success
     if: ${{ !cancelled() && needs.backend-ci-success.result == 'success' && github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'staging') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON((github.actor == 'vivek2310sharma' && github.triggering_actor == 'vivek2310sharma' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && format('["codebuild-fairswap-backend-ci-{0}-{1}","reviewed-checkout-evidence"]', github.run_id, github.run_attempt) || '["ubuntu-24.04"]') }}
     permissions:
       contents: read
     steps:
