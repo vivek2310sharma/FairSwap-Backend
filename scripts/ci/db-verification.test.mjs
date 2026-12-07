@@ -354,14 +354,14 @@ test("workflow and executor preserve the local-only fail-closed boundaries", () 
 test("forward-package suites each run on their own clean baseline stack", () => {
   const script = readFileSync(path.join(root, "scripts/ci/run-forward-packages-db.sh"), "utf8");
   const calls = script.match(/^run_suite \S+ \S+_DB_URL run-\S+\.mjs$/gm);
-  assert.deepEqual(calls?.map(call => call.split(" ")[1]), ["moderation-analytics", "profile-onboarding", "unified-auth-v1"]);
+  assert.deepEqual(calls?.map(call => call.split(" ")[1]), ["moderation-analytics", "profile-onboarding", "unified-auth-v1", "saved-searches-v1"]);
   // The stack, ports, project id and baseline migration are created inside run_suite, once per package.
   const body = script.slice(script.indexOf("run_suite() {"), script.indexOf("\nrun_suite moderation-analytics"));
   for (const needle of ["db start", "migration up --local", "project_id=", "stop_stack", "unset \"$url_var\"",
     "supabase_migrations.schema_migrations", "does not match the baseline ledger"]) assert.ok(body.includes(needle), needle);
   assert.equal(script.split("cli_local db start").length - 1, 1, "db start only inside run_suite");
   assert.ok(body.indexOf("does not match the baseline ledger") < body.indexOf("--execute"), "baseline proof precedes the suite");
-  assert.doesNotMatch(script, /export (?:MODERATION_ANALYTICS|PROFILE_ONBOARDING|UNIFIED_AUTH_V1)_DB_URL=/);
+  assert.doesNotMatch(script, /export (?:MODERATION_ANALYTICS|PROFILE_ONBOARDING|UNIFIED_AUTH_V1|SAVED_SEARCHES_V1)_DB_URL=/);
 });
 
 test("the operational aggregate accepts reuse only with every full job skipped", () => {

@@ -116,6 +116,22 @@ const V3_BATCHES = Object.freeze(Object.fromEntries(['activate','deactivate'].ma
 })));
 
 export const CANDIDATES = Object.freeze({
+  'saved-searches-v1': Object.freeze({
+    id: 'saved-searches-v1', version: '20261207120000',
+    filename: '20261207120000_saved_searches_v1.sql',
+    path: 'supabase/forward-migrations/saved-searches-v1/supabase/migrations/20261207120000_saved_searches_v1.sql',
+    sha256: 'efe89579408fd84e59f25b5ce75191629b9d0780d79392c5d795d88b4d0b8d35',
+    description: 'Saved Searches V1 private storage, quota, and privacy export/deletion (#438)',
+    stage: 'saved-searches-v1', autoPromote: false,
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: Object.freeze([
+        ['20261025132618', 'profile_onboarding_20261025100006_privacy_export_and_deletion'],
+      ].map(Object.freeze)),
+      FairSwapProd: Object.freeze([
+        ['20261025134059', 'profile_onboarding_20261025100006_privacy_export_and_deletion'],
+      ].map(Object.freeze)),
+    }),
+  }),
   'batch-photo-edits': Object.freeze({
     id: 'batch-photo-edits', version: '20261206120000',
     filename: '20261206120000_batch_photo_edits.sql',
