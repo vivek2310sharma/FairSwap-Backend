@@ -240,7 +240,7 @@ const gateChanges = {
   "OR bypass": w => w.replace('&& "$PG17_RESULT"', '|| "$PG17_RESULT"'),
   "unconditional success bypass": w => w.replace('skip_proven "$FORWARD_RESULT" "$FORWARD_RELEVANT" || exit 1', 'skip_proven "$FORWARD_RESULT" "$FORWARD_RELEVANT" || true'),
   "unenforced strict check": w => w.replace('"$CHAT_INBOX_RESULT" == success ]] || exit 1', '"$CHAT_INBOX_RESULT" == success ]]'),
-  "missing always condition": w => w.replace("    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    permissions: {}\n    timeout-minutes: 2\n    steps:\n      - name: Require every verification job", "    runs-on: ubuntu-24.04\n    permissions: {}\n    timeout-minutes: 2\n    steps:\n      - name: Require every verification job"),
+  "missing always condition": w => w.replace(/(^  backend-ci-success:\r?\n    needs: [^\r\n]+\r?\n)    if: \$\{\{ always\(\) \}\}\r?\n/m, "$1"),
   "missing readiness dependency": w => w.replace(", ratings-hosted-readiness-pg17]", "]"),
   "extra unreviewed dependency": w => w.replace("ratings-hosted-readiness-pg17]\n", "ratings-hosted-readiness-pg17, unchecked]\n"),
   "missing readiness job": w => w.replace("  ratings-hosted-readiness-pg17:\n    needs: ratings-native-pg17\n    if: ${{ always() }}\n", ""),
