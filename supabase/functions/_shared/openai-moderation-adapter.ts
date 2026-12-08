@@ -1,7 +1,9 @@
 // supabase/functions/_shared/openai-moderation-adapter.ts
 // Direct OpenAI Moderation API adapter for Supabase Edge worker.
 // Evaluates bounded listing text chunks and individual images against omni-moderation-latest
-// with conservative 5,000 TPM / RPM estimation, header parsing, and sanitized diagnostics.
+// with conservative local 5,000 TPM / RPM pacing, header parsing, and sanitized diagnostics.
+// Note: Local token estimates are conservative pacing heuristics, not OpenAI-guaranteed upper
+// bounds; HTTP 429 and response rate-limit headers remain authoritative.
 
 import { z } from "zod";
 import { createHash } from "node:crypto";
@@ -12,9 +14,9 @@ export const DEFAULT_OPENAI_TPM_LIMIT = 4000;
 export const DEFAULT_OPENAI_RPM_LIMIT = 12;
 export const MAX_OPENAI_IMAGE_BYTES = 20 * 1024 * 1024;
 export const CONSERVATIVE_IMAGE_TOKENS = 1500;
-export const COMPACT_SINGLE_PHOTO_MAX_TEXT_TOKENS = 400;
-export const MAX_TEXT_CHARS_PER_CHUNK = 4500;
-export const TEXT_CHUNK_OVERLAP_CHARS = 200;
+export const COMPACT_SINGLE_PHOTO_MAX_TEXT_TOKENS = 300;
+export const MAX_TEXT_CHARS_PER_CHUNK = 1200;
+export const TEXT_CHUNK_OVERLAP_CHARS = 150;
 
 const responseSchema = z.object({
   id: z.string().optional(),
@@ -108,11 +110,50 @@ export function parseRetryAfterSeconds(
 }
 
 export function estimateTextTokensConservative(text: string): number {
-  return Math.max(1, Math.ceil(text.length / 3) + 24);
+  let ascii = 0;
+  let nonAscii = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) <= 0x7f) ascii++;
+    else nonAscii++;
+  }
+  return Math.max(1, Math.ceil(ascii / 2.5) + nonAscii * 2 + 32);
 }
 
 export function estimateImageTokensConservative(): number {
   return CONSERVATIVE_IMAGE_TOKENS;
+}
+
+/**
+ * Computes conservative cooldown duration from HTTP 429 or remaining/reset headers.
+ * Returns null when no reactive or proactive cooldown is warranted.
+ */
+export function resolveCooldownSeconds(
+  diagnostics: OpenAiCallDiagnostics,
+  minNextTaskTokens: number = CONSERVATIVE_IMAGE_TOKENS
+): number | null {
+  const headerReset = Math.max(
+    diagnostics.retryAfterSeconds ?? 0,
+    diagnostics.rateLimitResetTokensSeconds ?? 0,
+    diagnostics.rateLimitResetRequestsSeconds ?? 0
+  );
+
+  if (diagnostics.rateLimited) {
+    return headerReset > 0 ? Math.max(5, headerReset) : 60;
+  }
+
+  const tokensExhausted =
+    diagnostics.rateLimitRemainingTokens !== undefined &&
+    diagnostics.rateLimitRemainingTokens < Math.max(1, minNextTaskTokens) &&
+    (diagnostics.rateLimitResetTokensSeconds ?? 0) > 0;
+  const requestsExhausted =
+    diagnostics.rateLimitRemainingRequests === 0 &&
+    (diagnostics.rateLimitResetRequestsSeconds ?? 0) > 0;
+
+  if (tokensExhausted || requestsExhausted) {
+    return Math.max(5, headerReset);
+  }
+
+  return null;
 }
 
 /**

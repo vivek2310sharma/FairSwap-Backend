@@ -222,6 +222,7 @@ export async function processListingModerationHandler(req: Request): Promise<Res
             p_next_attempt_at: nextAttemptIso,
             p_reason: reason,
             p_diagnostics: { batchDeferred: true },
+            p_release_on_limit: true,
           }
         );
 
@@ -246,6 +247,8 @@ export async function processListingModerationHandler(req: Request): Promise<Res
         } else {
           results.push({
             success: false,
+            decision: typeof (deferData as any).decision === "string" ? (deferData as any).decision : undefined,
+            reason: String((deferData as any).reason ?? "BUDGET_DEFER_LIMIT_EXCEEDED"),
             error: String((deferData as any).reason ?? "BUDGET_DEFER_LIMIT_EXCEEDED"),
           });
         }

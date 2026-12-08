@@ -220,7 +220,7 @@ jobs:
         run: node tests/ordinary-goods/run.mjs
 
       - name: Check moderation worker on Deno and run network-blocked fixtures
-        if: ${{ inputs.candidate == 'listing-moderation-worker-v1' }}
+        if: ${{ inputs.candidate == 'listing-moderation-worker-v1' || inputs.candidate == 'openai-moderation-budget' || steps.derive.outputs.candidate_id == 'openai-moderation-budget' }}
         run: |
           npm exec --yes --package=deno@2.5.6 -- deno check --no-lock --config supabase/functions/process-listing-moderation/deno.json supabase/functions/process-listing-moderation/index.ts
           corepack pnpm exec vitest run --config vitest.moderation-azure.config.ts
@@ -520,6 +520,45 @@ jobs:
           });
           NODE
 
+      - name: Deploy coordinated moderation worker to FairSwapTest
+        if: ${{ (github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate) == 'openai-moderation-budget' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.event_name == 'workflow_run' && 'test' || inputs.target }}
+          APPROVED_SHA: ${{ github.event_name == 'workflow_run' && github.sha || inputs.approved_sha }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_TEST_SUPABASE_ACCESS_TOKEN }}
+          CHAT_DATABASE_PASSWORD: ${{ secrets.FAIRSWAP_TEST_DB_PASSWORD }}
+          CHAT_DB_SSL_ROOT_CERT_PEM: ${{ secrets.FAIRSWAP_TEST_DB_SSL_ROOT_CERT_PEM }}
+          CHAT_DB_POOLER_HOST: ${{ vars.FAIRSWAP_TEST_DB_POOLER_HOST }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import {createHash} from 'node:crypto';
+          import {readFileSync, writeFileSync} from 'node:fs';
+          import {MODERATION_WORKER_CANDIDATE, verifyCandidateSha} from './scripts/release/reusable-candidates.mjs';
+          import {releaseReusable} from './scripts/release/reusable-supabase-release.mjs';
+          const {sha256} = verifyCandidateSha(MODERATION_WORKER_CANDIDATE);
+          await releaseReusable({
+            environment: 'FairSwapTest',
+            candidateId: MODERATION_WORKER_CANDIDATE,
+            context: {
+              ...process.env,
+              CANDIDATE: MODERATION_WORKER_CANDIDATE,
+              EXPECTED_SHA: sha256,
+              TARGET: 'test',
+            },
+            receiptDir: 'release-receipts',
+          });
+          const files = [
+            'openai-moderation-budget-fairswaptest.json',
+            `${MODERATION_WORKER_CANDIDATE}-fairswaptest.json`,
+          ];
+          const sums = files.map(name => {
+            const bytes = readFileSync(`release-receipts/${name}`);
+            return `${createHash('sha256').update(bytes).digest('hex')}  ${name}`;
+          });
+          writeFileSync('release-receipts/SHA256SUMS_fairswaptest', sums.join('\n') + '\n', {mode: 0o600});
+          NODE
+
       - name: Run remaining four V3 migrations sequentially (Test only)
         if: ${{ inputs.candidate == 'v3-test-remaining-batch' && inputs.target == 'test' }}
         env:
@@ -662,15 +701,20 @@ jobs:
 
       - name: Verify same-attempt Test worker receipt
         id: moderation_proof
-        if: ${{ inputs.candidate == 'listing-moderation-worker-v1' }}
+        if: ${{ (github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate) == 'listing-moderation-worker-v1' || (github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate) == 'openai-moderation-budget' }}
         env:
+          CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
           EXPECTED_SHA: ${{ inputs.expected_candidate_sha256 }}
         run: |
           node --input-type=module - <<'NODE'
           import {appendFileSync, readFileSync} from 'node:fs';
+          import {MODERATION_WORKER_CANDIDATE, verifyCandidateSha} from './scripts/release/reusable-candidates.mjs';
           import {verifyModerationTestReceipt} from './scripts/release/reusable-supabase-release.mjs';
           const receipt = JSON.parse(readFileSync('test-evidence/listing-moderation-worker-v1-fairswaptest.json','utf8'));
-          const digest = verifyModerationTestReceipt(receipt, process.env);
+          const context = process.env.CANDIDATE === 'openai-moderation-budget'
+            ? {...process.env, EXPECTED_SHA: verifyCandidateSha(MODERATION_WORKER_CANDIDATE).sha256}
+            : process.env;
+          const digest = verifyModerationTestReceipt(receipt, context);
           appendFileSync(process.env.GITHUB_OUTPUT, 'bundle_sha=' + digest + '\n');
           NODE
 

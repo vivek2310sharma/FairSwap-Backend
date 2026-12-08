@@ -8282,3 +8282,127 @@ test('openai-moderation-budget enforces FairSwapTest-only apply, prerequisites, 
     rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('coordinated moderation worker workflow_run deploy is restricted to FairSwapTest and wired after migration (#229)', async t => {
+  const {files, sha256} = verifyCandidateSha(MODERATION_WORKER_CANDIDATE);
+  const validRootPem = rootCertificates.find(p => {
+    const c = new X509Certificate(p);
+    return c.ca && Date.parse(c.validFrom) <= Date.now() && Date.parse(c.validTo) > Date.now();
+  });
+  const baseContext = {
+    GITHUB_ACTIONS: 'true',
+    GITHUB_EVENT_NAME: 'workflow_run',
+    GITHUB_REF: 'refs/heads/main',
+    GITHUB_WORKFLOW_REF: 'vivek2310sharma/FairSwap-Backend/.github/workflows/reusable-supabase-release.yml@refs/heads/main',
+    GITHUB_REPOSITORY: 'vivek2310sharma/FairSwap-Backend',
+    GITHUB_ACTOR: 'vivek2310sharma',
+    GITHUB_TRIGGERING_ACTOR: 'vivek2310sharma',
+    GITHUB_SHA: 'a'.repeat(40),
+    APPROVED_SHA: 'a'.repeat(40),
+    GITHUB_RUN_ID: '456',
+    GITHUB_RUN_ATTEMPT: '1',
+    EXPECTED_SHA: sha256,
+    TARGET: 'test',
+    SUPABASE_ACCESS_TOKEN: 'test-management-token',
+    CHAT_DATABASE_PASSWORD: 'test-db-password',
+    CHAT_DB_SSL_ROOT_CERT_PEM: validRootPem,
+    CHAT_DB_POOLER_HOST: 'aws-0-test.pooler.supabase.com',
+  };
+
+  const receiptDir = mkdtempSync(join(tmpdir(), 'fs-worker-wfrun-'));
+  t.after(() => rmSync(receiptDir, {recursive: true, force: true}));
+
+  let deployed = false;
+  const fetcher = async (url, options) => {
+    if (url === `https://${REFS.FairSwapTest}.supabase.co/functions/v1/${MODERATION_WORKER}`) {
+      return Response.json({error: 'Unauthorized'}, {status: 401});
+    }
+    const urlPath = new URL(url).pathname;
+    if (urlPath.endsWith('/deploy')) {
+      deployed = true;
+      return Response.json({}, {status: 201});
+    }
+    const prefix = '/tmp/user_fn_fixture/source/';
+    if (urlPath.endsWith('/body')) {
+      const form = new FormData();
+      form.append('metadata', JSON.stringify({deno2_entrypoint_path: prefix + MODERATION_ENTRY}));
+      for (const [path, bytes] of files) {
+        form.append('file', new Blob([deployed ? bytes : 'drifted']), prefix + path);
+      }
+      return new Response(form);
+    }
+    return Response.json({
+      slug: MODERATION_WORKER,
+      status: 'ACTIVE',
+      version: deployed ? 52 : 51,
+      verify_jwt: false,
+      import_map: true,
+      entrypoint_path: prefix + MODERATION_ENTRY,
+      import_map_path: prefix + MODERATION_IMPORT_MAP,
+      ezbr_sha256: deployed ? 'b'.repeat(64) : 'a1007e9d6c9286cbcf7d9caa75e9fdaa62e3273e3414df4d2b7016e5583cffdd',
+    });
+  };
+  const runner = () => 't\n';
+
+  const receipt = await releaseReusable({
+    candidateId: MODERATION_WORKER_CANDIDATE,
+    environment: 'FairSwapTest',
+    context: baseContext,
+    receiptDir,
+    fetcher,
+    runner,
+  });
+  assert.equal(deployed, true);
+  assert.equal(verifyModerationTestReceipt(receipt, baseContext), sha256);
+
+  // Production must reject workflow_run moderation worker deploy
+  await assert.rejects(
+    releaseReusable({
+      candidateId: MODERATION_WORKER_CANDIDATE,
+      environment: 'FairSwapProd',
+      context: baseContext,
+      receiptDir,
+      fetcher,
+      runner,
+    }),
+    /MODERATION_WORKER_TEST_ONLY_CANNOT_DEPLOY_TO_PRODUCTION/
+  );
+
+  // Other edge workers (e.g. communication-gateway-worker-v1) must NOT accept workflow_run
+  const {sha256: emailSha} = verifyCandidateSha(EMAIL_WORKER_CANDIDATE);
+  await assert.rejects(
+    releaseReusable({
+      candidateId: EMAIL_WORKER_CANDIDATE,
+      environment: 'FairSwapTest',
+      context: {...baseContext, EXPECTED_SHA: emailSha},
+      receiptDir,
+      fetcher,
+      runner,
+    }),
+    /EMAIL_WORKER_RELEASE_CONTEXT_INVALID/
+  );
+
+  // Verify release workflow coordinates SQL migration BEFORE worker deploy, rewrites dual SHA256SUMS, and checks both proofs in verify_test
+  const releaseYaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  assert.doesNotMatch(releaseYaml, /^ {10}- listing-moderation-worker-v1$/m);
+  const testApplyIdx = releaseYaml.indexOf('- name: Execute Test release and automated read-only verification');
+  const workerDeployIdx = releaseYaml.indexOf('- name: Deploy coordinated moderation worker to FairSwapTest');
+  const proofIdx = releaseYaml.indexOf('- id: proof');
+  assert.ok(testApplyIdx > 0 && workerDeployIdx > testApplyIdx && proofIdx > workerDeployIdx);
+  const deployStep = releaseYaml.slice(workerDeployIdx, proofIdx);
+  assert.ok(deployStep.includes("'openai-moderation-budget'"));
+  assert.ok(deployStep.includes('MODERATION_WORKER_CANDIDATE'));
+  assert.ok(deployStep.includes('openai-moderation-budget-fairswaptest.json'));
+  assert.ok(deployStep.includes('SHA256SUMS_fairswaptest'));
+  const verifyTestSection = releaseYaml.slice(releaseYaml.indexOf('verify_test:'), releaseYaml.indexOf('production:'));
+  assert.ok(verifyTestSection.includes('moderation_proof') && verifyTestSection.includes("'openai-moderation-budget'"));
+  assert.ok(verifyTestSection.includes('sql_promotion_proof') && verifyTestSection.includes("'openai-moderation-budget'"));
+
+  // Verify backend-ci.yml executes openai-moderation-budget-pglite.test.mjs in both unit-integrity (PGlite) and ratings-native-pg17 (real PG17)
+  const ciYaml = readFileSync('.github/workflows/backend-ci.yml', 'utf8');
+  const unitIntegritySection = ciYaml.slice(ciYaml.indexOf('unit-integrity:'), ciYaml.indexOf('ratings-native-pg17:'));
+  const pg17Section = ciYaml.slice(ciYaml.indexOf('ratings-native-pg17:'));
+  assert.ok(unitIntegritySection.includes('tests/release/openai-moderation-budget-pglite.test.mjs'));
+  assert.ok(pg17Section.includes('tests/release/openai-moderation-budget-pglite.test.mjs'));
+  assert.ok(pg17Section.includes("REQUIRE_REAL_PG: '1'"));
+});

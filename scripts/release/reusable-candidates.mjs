@@ -126,7 +126,7 @@ export const CANDIDATES = Object.freeze({
     id: 'openai-moderation-budget', version: '20261208180000',
     filename: '20261208180000_openai_moderation_budget.sql',
     path: 'supabase/forward-migrations/openai-moderation-budget/supabase/migrations/20261208180000_openai_moderation_budget.sql',
-    sha256: '2c54e171919b78b287fa89b413839724b3dde917c39a680f860ce141b21b8d7f',
+    sha256: '1d21a42b51b1d8458ee52a8a9d1cc72f1acdfa89679d538e781d4511a2ca07de',
     description: 'OpenAI moderation 5,000 TPM budget, resumable sub-check progress, and clean queue deferral (#229, STAGING ONLY)',
     stage: 'openai-moderation-budget', autoPromote: false, testOnly: true,
     allowedProjectRef: 'wpppxlnbzqynvhpeuavd', orderedSql: true,

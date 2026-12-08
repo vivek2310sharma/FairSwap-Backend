@@ -16,11 +16,13 @@ import { evaluateListingText } from "../../../src/lib/moderation/checker";
 import { evaluateIndiaRules } from "../../../src/lib/moderation/india/checker.ts";
 import {
   buildOpenAiModerationPlan,
+  CONSERVATIVE_IMAGE_TOKENS,
   DEFAULT_OPENAI_RPM_LIMIT,
   DEFAULT_OPENAI_TIMEOUT_MS,
   DEFAULT_OPENAI_TPM_LIMIT,
   evaluateOpenAiModeration,
   OPENAI_MODERATION_MODEL,
+  resolveCooldownSeconds,
   sanitizeToken,
   type ModerationMediaInput,
   type OpenAiCallDiagnostics,
@@ -107,6 +109,7 @@ export interface ModerationJobOptions {
   openAiTpmLimit?: number;
   openAiRpmLimit?: number;
   leaseSeconds?: number;
+  claimExpiresAtMs?: number;
   invocationDeadlineMs?: number;
 }
 
@@ -309,6 +312,7 @@ async function runBudgetedOpenAiModeration(
         p_next_attempt_at: nextAttemptAtIso,
         p_reason: reason,
         p_diagnostics: diagnostics ?? {},
+        p_release_on_limit: false,
       }
     );
 
@@ -346,11 +350,29 @@ async function runBudgetedOpenAiModeration(
     };
   };
 
-  let leaseExpiresAtMs = jobStartTime + leaseSeconds * 1000;
+  const parsedDbExpiryMs =
+    typeof (progressData as any).claim_expires_at === "string"
+      ? Date.parse((progressData as any).claim_expires_at)
+      : Number.NaN;
+  let leaseExpiresAtMs = Number.isFinite(parsedDbExpiryMs)
+    ? parsedDbExpiryMs
+    : (options.claimExpiresAtMs ?? (jobStartTime + leaseSeconds * 1000));
+
+  if (leaseExpiresAtMs <= Date.now()) {
+    return { status: "abort_job", error: "LEASE_EXPIRED_DURING_SCAN" };
+  }
+
   const tpmLimit = Math.max(500, Math.min(options.openAiTpmLimit ?? DEFAULT_OPENAI_TPM_LIMIT, 4500));
   const rpmLimit = Math.max(1, Math.min(options.openAiRpmLimit ?? DEFAULT_OPENAI_RPM_LIMIT, 30));
 
-  for (const task of pendingTasks) {
+  for (let idx = 0; idx < pendingTasks.length; idx++) {
+    const task = pendingTasks[idx]!;
+    const nextTaskTokens = pendingTasks[idx + 1]?.estimatedTokens ?? CONSERVATIVE_IMAGE_TOKENS;
+
+    if (leaseExpiresAtMs <= Date.now()) {
+      return { status: "abort_job", error: "LEASE_EXPIRED_DURING_SCAN" };
+    }
+
     const remainingInvocationMs = invocationDeadlineMs - Date.now();
     if (remainingInvocationMs < 8000) {
       return await deferForBudget(
@@ -360,34 +382,7 @@ async function runBudgetedOpenAiModeration(
       );
     }
 
-    if (leaseExpiresAtMs - Date.now() < 20000) {
-      const { data: renewData, error: renewErr } = await supabase.rpc(
-        "renew_moderation_request_lease",
-        {
-          p_request_id: job.request_id,
-          p_claim_token: job.claim_token,
-          p_lease_seconds: leaseSeconds,
-        }
-      );
-
-      if (renewErr || !(renewData as any)?.renewed) {
-        const msg = renewErr?.message ?? "LEASE_RENEW_FAILED";
-        if (msg.includes("CLAIM_NOT_ACTIVE_OR_EXPIRED") || msg.includes("LEASE_EXPIRED")) {
-          return { status: "abort_job", error: "LEASE_EXPIRED_DURING_SCAN" };
-        }
-        if (msg.includes("LISTING_STATE_STALE")) {
-          return { status: "abort_job", error: "LISTING_STATE_STALE_DURING_SCAN" };
-        }
-        return {
-          status: "failed",
-          flags: collectedFlags,
-          reason: "LEASE_RENEWAL_FAILED",
-          diagnostics: lastDiagnostics,
-        };
-      }
-      leaseExpiresAtMs = Date.now() + leaseSeconds * 1000;
-    }
-
+    const needsLeaseExtend = leaseExpiresAtMs - Date.now() < 25000;
     const { data: budgetData, error: budgetErr } = await supabase.rpc(
       "acquire_openai_moderation_budget",
       {
@@ -397,6 +392,7 @@ async function runBudgetedOpenAiModeration(
         p_request_count: 1,
         p_tpm_limit: tpmLimit,
         p_rpm_limit: rpmLimit,
+        p_extend_lease_seconds: needsLeaseExtend ? leaseSeconds : null,
       }
     );
 
@@ -414,6 +410,16 @@ async function runBudgetedOpenAiModeration(
         reason: "OPENAI_BUDGET_ACQUIRE_FAILED",
         diagnostics: lastDiagnostics,
       };
+    }
+
+    const nextExpiryMs =
+      typeof (budgetData as any).claim_expires_at === "string"
+        ? Date.parse((budgetData as any).claim_expires_at)
+        : Number.NaN;
+    if (Number.isFinite(nextExpiryMs)) {
+      leaseExpiresAtMs = nextExpiryMs;
+    } else if (needsLeaseExtend) {
+      leaseExpiresAtMs = Date.now() + leaseSeconds * 1000;
     }
 
     if (!(budgetData as any).allowed) {
@@ -455,22 +461,7 @@ async function runBudgetedOpenAiModeration(
     });
     lastDiagnostics = openAiRes.diagnostics;
 
-    const headerReset = Math.max(
-      openAiRes.diagnostics.retryAfterSeconds ?? 0,
-      openAiRes.diagnostics.rateLimitResetTokensSeconds ?? 0,
-      openAiRes.diagnostics.rateLimitResetRequestsSeconds ?? 0
-    );
-    let cooldownSeconds: number | null = null;
-    if (openAiRes.diagnostics.rateLimited) {
-      cooldownSeconds = headerReset > 0 ? Math.max(5, headerReset) : 60;
-    } else if (
-      (openAiRes.diagnostics.rateLimitRemainingTokens === 0 &&
-        (openAiRes.diagnostics.rateLimitResetTokensSeconds ?? 0) > 0) ||
-      (openAiRes.diagnostics.rateLimitRemainingRequests === 0 &&
-        (openAiRes.diagnostics.rateLimitResetRequestsSeconds ?? 0) > 0)
-    ) {
-      cooldownSeconds = Math.max(5, headerReset);
-    }
+    const cooldownSeconds = resolveCooldownSeconds(openAiRes.diagnostics, nextTaskTokens);
 
     if (reservationId) {
       const budgetStatus = openAiRes.completed
@@ -1214,6 +1205,16 @@ export async function processClaimedModerationJob(
       if (registerError.message.includes("LEASE_EXPIRED")) {
         return { success: false, error: "LEASE_EXPIRED_DURING_SCAN" };
       }
+      if (openAiOutcome.status === "failed" && openAiOutcome.reason === "BUDGET_DEFER_LIMIT_EXCEEDED") {
+        await supabase.rpc("defer_moderation_request_for_budget", {
+          p_request_id: job.request_id,
+          p_claim_token: job.claim_token,
+          p_next_attempt_at: new Date(Date.now() + 15000).toISOString(),
+          p_reason: "BUDGET_DEFER_LIMIT_EXCEEDED",
+          p_diagnostics: openAiOutcome.diagnostics ?? {},
+          p_release_on_limit: true,
+        });
+      }
       return { success: false, error: `RECEIPT_REGISTRATION_FAILED: ${registerError.message}` };
     }
   }
@@ -1240,11 +1241,22 @@ export async function processClaimedModerationJob(
       media_digest: computedMediaDigest,
       scanned_media_count: mediaItems.length,
       mode: options.mode,
+      ...(openAiOutcome.status === "failed" ? { openai_failure_reason: openAiOutcome.reason } : {}),
       ...(openAiOutcome.diagnostics ? { openai_diagnostics: openAiOutcome.diagnostics } : {}),
     },
   });
 
   if (error) {
+    if (openAiOutcome.status === "failed" && openAiOutcome.reason === "BUDGET_DEFER_LIMIT_EXCEEDED") {
+      await supabase.rpc("defer_moderation_request_for_budget", {
+        p_request_id: job.request_id,
+        p_claim_token: job.claim_token,
+        p_next_attempt_at: new Date(Date.now() + 15000).toISOString(),
+        p_reason: "BUDGET_DEFER_LIMIT_EXCEEDED",
+        p_diagnostics: openAiOutcome.diagnostics ?? {},
+        p_release_on_limit: true,
+      });
+    }
     return { success: false, error: `FINALIZER_RPC_FAILED: ${error.message}` };
   }
 

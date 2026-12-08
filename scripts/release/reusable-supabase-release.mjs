@@ -1341,26 +1341,25 @@ const EDGE_WORKER_SPECS = Object.freeze({
           WHERE setting_key IN ('moderation_azure_enabled', 'moderation_google_cloud_enabled')
         )
         AND (
-          SELECT count(*) = 3
+          SELECT count(*) = 4
           FROM information_schema.columns
           WHERE table_schema = 'public' AND table_name = 'listing_moderation_requests'
-            AND column_name IN ('budget_defer_count', 'last_moderation_error_code', 'last_moderation_diagnostics')
+            AND column_name IN ('budget_defer_count', 'last_moderation_error_code', 'last_moderation_diagnostics', 'openai_progress')
         )
         AND (
-          SELECT count(*) = 3 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity)
+          SELECT count(*) = 1 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity)
           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'app_security'
-            AND c.relname IN ('openai_moderation_budget_state', 'openai_moderation_budget_ledger', 'openai_moderation_subcheck_progress')
+            AND c.relname = 'openai_moderation_budget_state'
         )
         AND (
           SELECT bool_and(to_regprocedure(s) IS NOT NULL AND has_function_privilege('service_role', to_regprocedure(s), 'EXECUTE'))
           FROM (VALUES
-            ('public.acquire_openai_moderation_budget(uuid,uuid,integer,integer,integer,integer)'),
+            ('public.acquire_openai_moderation_budget(uuid,uuid,integer,integer,integer,integer,integer)'),
             ('public.complete_openai_moderation_budget(uuid,text,integer,text,integer,integer)'),
             ('public.load_openai_moderation_progress(uuid,uuid,integer,uuid,text)'),
             ('public.save_openai_moderation_subcheck(uuid,uuid,integer,uuid,text,text,text,text,text,boolean,boolean,jsonb,jsonb)'),
-            ('public.defer_moderation_request_for_budget(uuid,uuid,timestamptz,text,jsonb)'),
-            ('public.renew_moderation_request_lease(uuid,uuid,integer)')
+            ('public.defer_moderation_request_for_budget(uuid,uuid,timestamptz,text,jsonb,boolean)')
           ) AS rpcs(s)
         );
       ROLLBACK;`,
@@ -1468,7 +1467,13 @@ async function releaseEdgeWorker({candidateId, environment, context, runner, fet
       (projectRef !== candidate.allowedProjectRef || candidate.testOnly !== true || candidate.autoPromote !== false)) {
     throw new Error('REUSABLE_RELEASE_PROJECT_REF_NOT_ALLOWED');
   }
-  if (context.GITHUB_ACTIONS !== 'true' || context.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
+  const allowedEvent =
+    context.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
+    (context.GITHUB_EVENT_NAME === 'workflow_run' &&
+      candidateId === MODERATION_WORKER_CANDIDATE &&
+      environment === 'FairSwapTest' &&
+      candidate.testOnly === true);
+  if (context.GITHUB_ACTIONS !== 'true' || !allowedEvent ||
       context.GITHUB_WORKFLOW_REF !== moderationWorkflow || context.GITHUB_REF !== 'refs/heads/main' ||
       context.GITHUB_REPOSITORY !== 'vivek2310sharma/FairSwap-Backend' ||
       context.GITHUB_ACTOR !== 'vivek2310sharma' || context.GITHUB_TRIGGERING_ACTOR !== 'vivek2310sharma' ||

@@ -3,11 +3,13 @@ import {
   buildOpenAiModerationPlan,
   COMPACT_SINGLE_PHOTO_MAX_TEXT_TOKENS,
   CONSERVATIVE_IMAGE_TOKENS,
+  estimateTextTokensConservative,
   evaluateOpenAiModeration,
   MAX_OPENAI_IMAGE_BYTES,
   MAX_TEXT_CHARS_PER_CHUNK,
   parseOpenAiDurationSeconds,
   parseRetryAfterSeconds,
+  resolveCooldownSeconds,
   sanitizeToken,
   splitTextForModeration,
   type ModerationMediaInput,
@@ -226,6 +228,96 @@ describe("OpenAI moderation adapter budgeting & diagnostics (#229)", () => {
     expect(resBadJson.completed).toBe(false);
     expect(resBadJson.error).toBe("OPENAI_INVALID_JSON_RESPONSE");
     expect(resBadJson.diagnostics.retryable).toBe(false);
+  });
+
+  it("uses conservative non-ASCII token estimates and isolates up to 8 photos into single-image tasks", () => {
+    const asciiText = "a".repeat(300);
+    const nonAsciiText = "हिन्दी".repeat(50);
+    expect(estimateTextTokensConservative(asciiText)).toBeGreaterThanOrEqual(152);
+    expect(estimateTextTokensConservative(nonAsciiText)).toBeGreaterThan(estimateTextTokensConservative(asciiText));
+
+    const media = makeMedia(8);
+    const plan = buildOpenAiModerationPlan({
+      title: "Vintage Camera Collection",
+      description: "Full 8 photo set with accessories included.",
+      media,
+    });
+
+    const textTasks = plan.tasks.filter((t) => t.itemType === "text");
+    const imageTasks = plan.tasks.filter((t) => t.itemType === "image");
+    expect(plan.tasks.some((t) => t.itemType === "combined")).toBe(false);
+    expect(textTasks).toHaveLength(1);
+    expect(imageTasks).toHaveLength(8);
+    for (let i = 0; i < 8; i++) {
+      expect(imageTasks[i]?.itemKey).toBe(`image_${i}`);
+      expect(imageTasks[i]?.imageUrls).toHaveLength(1);
+      expect(imageTasks[i]?.estimatedTokens).toBe(CONSERVATIVE_IMAGE_TOKENS);
+    }
+  });
+
+  it("handles 200 OK with missing rate-limit headers cleanly and resolves proactive cooldowns from remaining/reset headers", async () => {
+    const resNoHeaders = await evaluateOpenAiModeration({
+      text: "Check me",
+      apiKey: "sk-test",
+      fetcher: async () =>
+        new Response(
+          JSON.stringify({
+            id: "modr-ok-no-headers",
+            model: "omni-moderation-latest",
+            results: [{ flagged: false, categories: {}, category_scores: {} }],
+          }),
+          { status: 200 }
+        ),
+    });
+
+    expect(resNoHeaders.completed).toBe(true);
+    expect(resNoHeaders.flagged).toBe(false);
+    expect(resolveCooldownSeconds(resNoHeaders.diagnostics, CONSERVATIVE_IMAGE_TOKENS)).toBeNull();
+
+    const resLowTokens = await evaluateOpenAiModeration({
+      text: "Check me",
+      apiKey: "sk-test",
+      fetcher: async () =>
+        new Response(
+          JSON.stringify({
+            id: "modr-ok-low-tokens",
+            model: "omni-moderation-latest",
+            results: [{ flagged: false, categories: {}, category_scores: {} }],
+          }),
+          {
+            status: 200,
+            headers: {
+              "x-ratelimit-remaining-tokens": "900",
+              "x-ratelimit-reset-tokens": "14s",
+              "x-ratelimit-remaining-requests": "5",
+            },
+          }
+        ),
+    });
+    expect(resolveCooldownSeconds(resLowTokens.diagnostics, CONSERVATIVE_IMAGE_TOKENS)).toBe(14);
+    expect(resolveCooldownSeconds(resLowTokens.diagnostics, 300)).toBeNull();
+
+    const resZeroRequests = await evaluateOpenAiModeration({
+      text: "Check me",
+      apiKey: "sk-test",
+      fetcher: async () =>
+        new Response(
+          JSON.stringify({
+            id: "modr-ok-zero-rpm",
+            model: "omni-moderation-latest",
+            results: [{ flagged: false, categories: {}, category_scores: {} }],
+          }),
+          {
+            status: 200,
+            headers: {
+              "x-ratelimit-remaining-tokens": "3500",
+              "x-ratelimit-remaining-requests": "0",
+              "x-ratelimit-reset-requests": "8s",
+            },
+          }
+        ),
+    });
+    expect(resolveCooldownSeconds(resZeroRequests.diagnostics, CONSERVATIVE_IMAGE_TOKENS)).toBe(8);
   });
 });
 
@@ -470,16 +562,24 @@ describe("Moderation worker OpenAI budget, resume, lease renewal & batch deferra
     );
   });
 
-  it("renews lease when remaining lease drops below 20s and propagates 429 cooldown", async () => {
+  it("extends lease inside acquire_openai_moderation_budget when DB claim_expires_at is under 25s and propagates 429 cooldown", async () => {
     const rpcCalls: Array<{ fn: string; params: Record<string, unknown> }> = [];
+    const extendedExpiryIso = new Date(Date.now() + 60_000).toISOString();
     const mockSupabase = createWorkerSupabaseMock({
       mediaCount: 1,
       rpcHandler: async (fn, params) => {
         rpcCalls.push({ fn, params });
-        if (fn === "load_openai_moderation_progress") return { data: { items: [] }, error: null };
-        if (fn === "renew_moderation_request_lease") return { data: { renewed: true }, error: null };
+        if (fn === "load_openai_moderation_progress") {
+          return {
+            data: { items: [], claim_expires_at: new Date(Date.now() + 12_000).toISOString() },
+            error: null,
+          };
+        }
         if (fn === "acquire_openai_moderation_budget") {
-          return { data: { allowed: true, reservation_id: "res-429" }, error: null };
+          return {
+            data: { allowed: true, reservation_id: "res-429", claim_expires_at: extendedExpiryIso },
+            error: null,
+          };
         }
         if (fn === "complete_openai_moderation_budget") return { data: { ok: true }, error: null };
         if (fn === "defer_moderation_request_for_budget") {
@@ -511,12 +611,17 @@ describe("Moderation worker OpenAI budget, resume, lease renewal & batch deferra
     const res = await processClaimedModerationJob(baseJob, mockSupabase, {
       mode: "baseline",
       openAiApiKey: "sk-test-1234",
-      leaseSeconds: 15, // Triggers immediate lease renewal check (< 20000ms)
+      leaseSeconds: 60,
     });
 
     expect(res.deferred).toBe(true);
     expect(res.reason).toBe("OPENAI_HTTP_429");
-    expect(rpcCalls.some((c) => c.fn === "renew_moderation_request_lease")).toBe(true);
+    expect(rpcCalls.some((c) => c.fn === "renew_moderation_request_lease")).toBe(false);
+
+    const acquireCall = rpcCalls.find((c) => c.fn === "acquire_openai_moderation_budget");
+    expect(acquireCall?.params).toMatchObject({
+      p_extend_lease_seconds: 60,
+    });
 
     const completeCall = rpcCalls.find((c) => c.fn === "complete_openai_moderation_budget");
     expect(completeCall?.params).toMatchObject({
@@ -528,8 +633,37 @@ describe("Moderation worker OpenAI budget, resume, lease renewal & batch deferra
     });
 
     const deferCall = rpcCalls.find((c) => c.fn === "defer_moderation_request_for_budget");
+    expect(deferCall?.params).toMatchObject({
+      p_release_on_limit: false,
+    });
     expect(JSON.stringify(deferCall?.params)).not.toContain("secret-signed-url");
     expect(JSON.stringify(deferCall?.params)).not.toContain("sk-test-1234");
+  });
+
+  it("aborts immediately before calling OpenAI when DB claim_expires_at is already expired", async () => {
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy;
+
+    const expiredClaimSupabase = createWorkerSupabaseMock({
+      mediaCount: 1,
+      rpcHandler: async (fn) => {
+        if (fn === "load_openai_moderation_progress") {
+          return {
+            data: { items: [], claim_expires_at: new Date(Date.now() - 5_000).toISOString() },
+            error: null,
+          };
+        }
+        throw new Error(`Unexpected RPC after expired DB lease: ${fn}`);
+      },
+    });
+
+    const res = await processClaimedModerationJob(baseJob, expiredClaimSupabase, {
+      mode: "baseline",
+      openAiApiKey: "sk-test-1234",
+    });
+
+    expect(res).toEqual({ success: false, error: "LEASE_EXPIRED_DURING_SCAN" });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("fails closed when progress/budget RPCs fail or claim lease expires", async () => {
@@ -576,7 +710,194 @@ describe("Moderation worker OpenAI budget, resume, lease renewal & batch deferra
     );
   });
 
-  it("immediately defers remaining claimed batch jobs with staggered retry times when OpenAI budget is exhausted", async () => {
+  it("handles 24-deferral cap in single-job finalization (preserving prior flags) and releases claim on finalizer failure", async () => {
+    const priorFlag = { category: "harassment", score: 0.88 };
+    const makePriorSupabase = (failFinalizer: boolean) => {
+      const rpcCalls: Array<{ fn: string; params: Record<string, unknown> }> = [];
+      let textSaved = false;
+      const supabase = createWorkerSupabaseMock({
+        mediaCount: 2,
+        rpcHandler: async (fn, params) => {
+          rpcCalls.push({ fn, params });
+          if (fn === "load_openai_moderation_progress") {
+            return {
+              data: { items: [], claim_expires_at: new Date(Date.now() + 50_000).toISOString() },
+              error: null,
+            };
+          }
+          if (fn === "acquire_openai_moderation_budget") {
+            if (!textSaved) {
+              return { data: { allowed: true, reservation_id: "res-flag-1" }, error: null };
+            }
+            return {
+              data: {
+                allowed: false,
+                reason: "OPENAI_TPM_BUDGET_EXHAUSTED",
+                wait_until: new Date(Date.now() + 20_000).toISOString(),
+              },
+              error: null,
+            };
+          }
+          if (fn === "complete_openai_moderation_budget") return { data: { ok: true }, error: null };
+          if (fn === "save_openai_moderation_subcheck") {
+            textSaved = true;
+            return { data: { ok: true }, error: null };
+          }
+          if (fn === "defer_moderation_request_for_budget") {
+            if (params.p_release_on_limit === false) {
+              return {
+                data: {
+                  deferred: false,
+                  status: "claimed",
+                  reason: "BUDGET_DEFER_LIMIT_EXCEEDED",
+                },
+                error: null,
+              };
+            }
+            return {
+              data: {
+                deferred: false,
+                status: "failed",
+                decision: "escalated_to_admin",
+                reason: "BUDGET_DEFER_LIMIT_EXCEEDED",
+              },
+              error: null,
+            };
+          }
+          if (fn === "register_moderation_scan_receipt") return { data: { ok: true }, error: null };
+          if (fn === "impl_finalize_moderation_result") {
+            if (failFinalizer) {
+              return { data: null, error: { message: "TRANSIENT_FINALIZER_ERROR" } };
+            }
+            return { data: { decision: "routed_to_admin" }, error: null };
+          }
+          throw new Error(`Unexpected RPC: ${fn}`);
+        },
+      });
+      return { supabase, rpcCalls };
+    };
+
+    globalThis.fetch = vi.fn().mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          id: "modr-flag-before-cap",
+          model: "omni-moderation-latest",
+          results: [
+            {
+              flagged: true,
+              categories: { harassment: true },
+              category_scores: { harassment: priorFlag.score },
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    );
+
+    const caseA = makePriorSupabase(false);
+    const resA = await processClaimedModerationJob(baseJob, caseA.supabase, {
+      mode: "baseline",
+      openAiApiKey: "sk-test-1234",
+    });
+    expect(resA).toEqual({ success: true, decision: "routed_to_admin" });
+    expect(caseA.supabase.rpc).toHaveBeenCalledWith(
+      "impl_finalize_moderation_result",
+      expect.objectContaining({
+        p_outcome: "needs_review",
+        p_failed_rules: ["check_openai_moderation"],
+        p_flags: expect.arrayContaining([
+          expect.objectContaining({ rule: "check_openai_moderation", category: "harassment", score: priorFlag.score }),
+        ]),
+        p_errors: expect.objectContaining({
+          openai_failure_reason: "BUDGET_DEFER_LIMIT_EXCEEDED",
+        }),
+      })
+    );
+
+    const caseB = makePriorSupabase(true);
+    const resB = await processClaimedModerationJob(baseJob, caseB.supabase, {
+      mode: "baseline",
+      openAiApiKey: "sk-test-1234",
+    });
+    expect(resB).toEqual({
+      success: false,
+      error: "FINALIZER_RPC_FAILED: TRANSIENT_FINALIZER_ERROR",
+    });
+    const deferCallsB = caseB.rpcCalls.filter((c) => c.fn === "defer_moderation_request_for_budget");
+    expect(deferCallsB).toHaveLength(2);
+    expect(deferCallsB[0]?.params.p_release_on_limit).toBe(false);
+    expect(deferCallsB[1]?.params).toMatchObject({
+      p_release_on_limit: true,
+      p_reason: "BUDGET_DEFER_LIMIT_EXCEEDED",
+    });
+  });
+
+  it("fails closed across all four provider modes when OpenAI moderation fails", async () => {
+    for (const mode of ["baseline", "azure", "google_cloud", "dual_cloud"] as const) {
+      const rpcCalls: Array<{ fn: string; params: Record<string, unknown> }> = [];
+      const supabase = createWorkerSupabaseMock({
+        mediaCount: 1,
+        rpcHandler: async (fn, params) => {
+          rpcCalls.push({ fn, params });
+          if (fn === "load_openai_moderation_progress") {
+            return {
+              data: { items: [], claim_expires_at: new Date(Date.now() + 50_000).toISOString() },
+              error: null,
+            };
+          }
+          if (fn === "acquire_openai_moderation_budget") {
+            return { data: { allowed: true, reservation_id: `res-${mode}` }, error: null };
+          }
+          if (fn === "complete_openai_moderation_budget") return { data: { ok: true }, error: null };
+          if (fn === "register_moderation_scan_receipt") return { data: { ok: true }, error: null };
+          if (fn === "impl_finalize_moderation_result") return { data: { decision: "routed_to_admin" }, error: null };
+          throw new Error(`Unexpected RPC in mode ${mode}: ${fn}`);
+        },
+      });
+
+      const fetchSpy = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: { message: "Exceeded quota", type: "insufficient_quota", code: "insufficient_quota" },
+          }),
+          { status: 429 }
+        )
+      );
+      globalThis.fetch = fetchSpy;
+
+      const res = await processClaimedModerationJob(baseJob, supabase, {
+        mode,
+        openAiApiKey: "sk-test-1234",
+        azureEndpoint: "https://azure.example.com/scan",
+        azureSecret: "az-secret",
+        googleCloudEndpoint: "https://google.example.com/scan",
+        googleCloudSecret: "gcp-secret",
+      });
+
+      expect(res).toEqual({ success: true, decision: "routed_to_admin" });
+      expect(fetchSpy).toHaveBeenCalledTimes(1); // Only OpenAI called; cloud providers skipped fail-closed
+
+      const receiptCall = rpcCalls.find((c) => c.fn === "register_moderation_scan_receipt");
+      expect(receiptCall?.params).toMatchObject({
+        p_verdict: "INCOMPLETE",
+        p_failed_checks: ["check_openai_moderation"],
+      });
+      expect(receiptCall?.params.p_completed_checks).not.toContain("check_openai_moderation");
+
+      const finalizeCall = rpcCalls.find((c) => c.fn === "impl_finalize_moderation_result");
+      expect(finalizeCall?.params).toMatchObject({
+        p_outcome: "checks_incomplete",
+        p_failed_rules: ["check_openai_moderation"],
+        p_errors: expect.objectContaining({
+          mode,
+          openai_failure_reason: "OPENAI_HTTP_429",
+        }),
+      });
+      expect(finalizeCall?.params.p_completed_rules).not.toContain("check_openai_moderation");
+    }
+  });
+
+  it("immediately defers remaining claimed batch jobs with staggered retry times and propagates release-on-limit decisions", async () => {
     const workerSecret = "a".repeat(64);
     process.env.SUPABASE_URL = "https://wpppxlnbzqynvhpeuavd.supabase.co";
     process.env.SUPABASE_SECRET_KEYS = JSON.stringify({ default: "sb_secret_test_key_123456" });
@@ -590,7 +911,7 @@ describe("Moderation worker OpenAI budget, resume, lease renewal & batch deferra
       { ...baseJob, request_id: "11111111-1111-4111-8111-000000000003", claim_token: "44444444-4444-4444-8444-000000000003" },
     ];
 
-    const deferredCalls: Array<{ requestId: unknown; nextAttemptAt: string }> = [];
+    const deferredCalls: Array<{ requestId: unknown; nextAttemptAt: string; releaseOnLimit: unknown }> = [];
     const mockClient = {
       from: vi.fn().mockImplementation((table: string) => {
         if (table === "app_system_settings") {
@@ -670,7 +991,19 @@ describe("Moderation worker OpenAI budget, resume, lease renewal & batch deferra
           deferredCalls.push({
             requestId: params.p_request_id,
             nextAttemptAt: String(params.p_next_attempt_at),
+            releaseOnLimit: params.p_release_on_limit,
           });
+          if (params.p_request_id === "11111111-1111-4111-8111-000000000003") {
+            return {
+              data: {
+                deferred: false,
+                status: "failed",
+                decision: "escalated_to_admin",
+                reason: "BUDGET_DEFER_LIMIT_EXCEEDED",
+              },
+              error: null,
+            };
+          }
           return {
             data: {
               deferred: true,
@@ -695,10 +1028,23 @@ describe("Moderation worker OpenAI budget, resume, lease renewal & batch deferra
     );
 
     expect(response.status).toBe(200);
-    const body = (await response.json()) as { processedCount: number; results: Array<{ deferred?: boolean }> };
+    const body = (await response.json()) as {
+      processedCount: number;
+      results: Array<{ deferred?: boolean; success?: boolean; decision?: string; reason?: string }>;
+    };
     expect(body.processedCount).toBe(3);
-    expect(body.results.every((r) => r.deferred === true)).toBe(true);
+    expect(body.results[0]?.deferred).toBe(true);
+    expect(body.results[1]?.deferred).toBe(true);
+    expect(body.results[2]).toMatchObject({
+      success: false,
+      decision: "escalated_to_admin",
+      reason: "BUDGET_DEFER_LIMIT_EXCEEDED",
+      error: "BUDGET_DEFER_LIMIT_EXCEEDED",
+    });
     expect(deferredCalls).toHaveLength(3);
+    expect(deferredCalls[0]?.releaseOnLimit).toBe(false);
+    expect(deferredCalls[1]?.releaseOnLimit).toBe(true);
+    expect(deferredCalls[2]?.releaseOnLimit).toBe(true);
     // Remaining jobs in batch were deferred immediately without acquiring budget for job 2 or 3
     expect(
       mockClient.rpc.mock.calls.filter((call: unknown[]) => call[0] === "acquire_openai_moderation_budget")
