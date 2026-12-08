@@ -1,5 +1,5 @@
 {
-  "candidate": "ordinary-goods-manual-approval",
-  "scope": "production",
+  "candidate": "openai-moderation-budget",
+  "scope": "staging-only",
   "backendOnly": true
 }
