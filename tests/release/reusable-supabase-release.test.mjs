@@ -832,7 +832,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'saved-searches-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'ordinary-goods-manual-approval', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'saved-searches-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -3884,15 +3884,18 @@ test('IDV DigiLocker releases to Test out of order with a verified, sanitized re
 });
 
 // Minimal evaluator for the production job's GitHub expression (subset used by this workflow), so the real condition is tested.
-function productionJobRuns(yaml, {candidate, target, autoPromote, test = 'success', verifyTest = 'success', outputs = {}}) {
+function productionJobRuns(yaml, {
+  candidate, target, autoPromote, eventName = 'workflow_dispatch', test = 'success', verifyTest = 'success', outputs = {},
+}) {
   const block = yaml.slice(yaml.indexOf('\n  production:\n'));
   const expr = block.slice(block.indexOf('if: >-') + 6, block.indexOf('\n    runs-on:')).trim()
     .replace(/^\$\{\{/, '').replace(/\}\}$/, '').replace(/\s+/g, ' ');
   const ctx = {
-    inputs: {candidate, target},
-    github: {actor: 'vivek2310sharma', triggering_actor: 'vivek2310sharma'},
-    needs: {verify: {result: 'success', outputs: {auto_promote: String(autoPromote)}}, test: {result: test},
-      verify_test: {result: verifyTest, outputs: {idv_digilocker_ledger_sha: '', mobile_catalogue_ledger_sha: '', listing_validity_ledger_sha: '',
+    inputs: eventName === 'workflow_run' ? {candidate: '', target: ''} : {candidate, target},
+    github: {actor: 'vivek2310sharma', triggering_actor: 'vivek2310sharma', event_name: eventName},
+    needs: {verify: {result: 'success', outputs: {auto_promote: String(autoPromote),
+      has_release: 'true', release_kind: 'candidate', candidate_id: candidate}}, test: {result: test},
+      verify_test: {result: verifyTest, outputs: {authenticated_artifact_id: '123', idv_digilocker_ledger_sha: '', mobile_catalogue_ledger_sha: '', listing_validity_ledger_sha: '',
         taxonomy_ledger_sha: '', correction_ledger_sha: '', sql_promotion_ledger_sha: '', moderation_bundle_sha: '', email_worker_bundle_sha: '', ...outputs}}}
   };
   const js = expr.replace(/always\(\)/g, 'true').replace(/==/g, '===').replace(/!===/g, '!==');
@@ -7866,23 +7869,29 @@ test('saved-searches-v1 retry is bound to the exact failed reviewed merge, uncha
   assert.throws(() => run({changes: [...files.map(path => ['M', path]), ['A', 'unexpected.txt']]}), /MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH/);
 });
 
-test('saved-searches-v1 releaseReusable enforces env prerequisites, Test-to-Prod ledger evidence, and postflight', async () => {
-  const candidate = CANDIDATES['saved-searches-v1'];
+async function assertOrderedSqlRelease(candidateId) {
+  const {candidate} = verifyCandidateSha(candidateId);
+  const label = candidateId.toUpperCase().replaceAll('-', '_');
+  const manualApproval = candidateId === 'ordinary-goods-manual-approval';
+  const installedName = candidate.filename.slice(15, -4);
   const baseRows = [
     {version: '20260914000001', name: 'create_accounts_and_profiles', statementCount: 1, hasStatements: true, statementsSha256: 'a'.repeat(64)},
   ];
-  const testPrereq = {version: '20261025132618', name: 'profile_onboarding_20261025100006_privacy_export_and_deletion', statementCount: 1, hasStatements: true, statementsSha256: 'b'.repeat(64)};
-  const prodPrereq = {version: '20261025134059', name: 'profile_onboarding_20261025100006_privacy_export_and_deletion', statementCount: 1, hasStatements: true, statementsSha256: 'c'.repeat(64)};
   const testDigest = 'd'.repeat(64);
   const prodDigest = 'e'.repeat(64);
 
-  const makeRunner = ({environment, includePrereq = true, prodLedgerDigest = testDigest}) => {
+  const makeRunner = ({environment, missingVersion, wrongName, prodLedgerDigest = testDigest, validSchema = true}) => {
     let pushed = false;
-    const rows = [...baseRows, ...(includePrereq ? [environment === 'FairSwapTest' ? testPrereq : prodPrereq] : [])];
+    const prerequisiteRows = candidate.requiredLedgerVersionsByEnv[environment]
+      .filter(([version]) => version !== missingVersion).map(([version, name]) => ({
+      version, name: version === wrongName ? 'wrong_name' : name, statementCount: 1,
+      hasStatements: true, statementsSha256: 'b'.repeat(64),
+    }));
+    const rows = [...baseRows, ...prerequisiteRows];
     const ref = REFS[environment];
     const ledgerTable = () => {
       const list = pushed
-        ? [...rows, {version: candidate.version, name: 'saved_searches_v1', statementCount: 1, hasStatements: true, statementsSha256: environment === 'FairSwapTest' ? testDigest : prodLedgerDigest}]
+        ? [...rows, {version: candidate.version, name: installedName, statementCount: 1, hasStatements: true, statementsSha256: environment === 'FairSwapTest' ? testDigest : prodLedgerDigest}]
         : rows;
       return `LOCAL           | REMOTE          | TIME (UTC)\n----------------+-----------------+---------------------\n${list.map(r => `${r.version}  | ${r.version}  | 2026-12-07 00:00:00`).join('\n')}\n`;
     };
@@ -7891,7 +7900,7 @@ test('saved-searches-v1 releaseReusable enforces env prerequisites, Test-to-Prod
       if (cmd === 'supabase' && args[0] === '--help') return 'supabase help';
       if (cmd === 'supabase' && args[0] === 'db' && args[1] === 'push' && args.includes('--help')) return '--yes --include-all';
       if (cmd === 'supabase' && args.includes('init')) return '';
-      if (cmd === 'supabase' && args[0] === 'link') assert.fail('Saved Searches must not require Management API link');
+      if (cmd === 'supabase' && args[0] === 'link') assert.fail('SQL-only release must use a direct database connection');
       if (cmd === 'supabase' && ['migration', 'db'].includes(args[0])) {
         assert.ok(args.includes('--db-url'));
         assert.ok(!args.includes('--linked'));
@@ -7912,6 +7921,7 @@ test('saved-searches-v1 releaseReusable enforces env prerequisites, Test-to-Prod
       }
       if (cmd === 'supabase' && args[0] === 'migration' && args[1] === 'list') return ledgerTable();
       if (cmd === 'supabase' && args[0] === 'db' && args[1] === 'push') {
+        assert.ok(!missingVersion && !wrongName, 'prerequisite failures must stop before dry-run or apply');
         if (args.includes('--dry-run')) return `Applying migration ${candidate.filename}...`;
         pushed = true;
         return 'Finished supabase db push.';
@@ -7921,9 +7931,13 @@ test('saved-searches-v1 releaseReusable enforces env prerequisites, Test-to-Prod
         if (sql.includes('current_database(), current_user')) return 'postgres|postgres';
         if (sql.includes('schema_migrations')) {
           const list = pushed
-            ? [...rows, {version: candidate.version, name: 'saved_searches_v1', statementCount: 1, hasStatements: true, statementsSha256: environment === 'FairSwapTest' ? testDigest : prodLedgerDigest}]
+            ? [...rows, {version: candidate.version, name: installedName, statementCount: 1, hasStatements: true, statementsSha256: environment === 'FairSwapTest' ? testDigest : prodLedgerDigest}]
             : rows;
           return JSON.stringify(list);
+        }
+        if (manualApproval) {
+          assert.match(sql, /ordinary_goods_manual_approvals/);
+          return validSchema ? 'true' : 'false';
         }
         return JSON.stringify({table_rls_forced: true, minimal_grants: true, save_search_rpc_acl: true, export_wrapper_acl: true});
       }
@@ -7948,21 +7962,31 @@ test('saved-searches-v1 releaseReusable enforces env prerequisites, Test-to-Prod
     REQUIRES_WEB_STAGING: 'false',
   };
 
-  const dir = mkdtempSync(join(tmpdir(), 'saved-searches-release-'));
+  const dir = mkdtempSync(join(tmpdir(), candidateId + '-release-'));
   try {
-    await assert.rejects(
-      releaseReusable({
-        candidateId: 'saved-searches-v1',
-        environment: 'FairSwapTest',
-        context: {...baseCtx, FAIRSWAP_TEST_DB_PASSWORD: 'pw', FAIRSWAP_TEST_PROJECT_REF: REFS.FairSwapTest},
-        receiptDir: dir,
-        runner: makeRunner({environment: 'FairSwapTest', includePrereq: false}),
-      }),
-      /REUSABLE_RELEASE_SAVED_SEARCHES_V1_PREREQUISITE_LEDGER_MISMATCH/
-    );
+    for (const environment of ['FairSwapTest', 'FairSwapProd']) {
+      const context = {...baseCtx, CHAT_DATABASE_PASSWORD: 'pw',
+        TABLETS_CANDIDATE_LEDGER_SHA: testDigest};
+      for (const [missingVersion] of candidate.requiredLedgerVersionsByEnv[environment]) {
+        for (const invalid of [{missingVersion}, {wrongName: missingVersion}]) {
+          await assert.rejects(
+            releaseReusable({candidateId, environment, context, receiptDir: dir,
+              runner: makeRunner({environment, ...invalid})}),
+            new RegExp(`REUSABLE_RELEASE_${label}_PREREQUISITE_LEDGER_MISMATCH`)
+          );
+        }
+      }
+    }
+    if (manualApproval) {
+      await assert.rejects(
+        releaseReusable({candidateId, environment: 'FairSwapTest', context: baseCtx, receiptDir: dir,
+          runner: makeRunner({environment: 'FairSwapTest', validSchema: false})}),
+        /ORDINARY_GOODS_MANUAL_APPROVAL_POSTFLIGHT_FAILED/
+      );
+    }
 
     const testReceipt = await releaseReusable({
-      candidateId: 'saved-searches-v1',
+      candidateId,
       environment: 'FairSwapTest',
       context: {...baseCtx, FAIRSWAP_TEST_DB_PASSWORD: 'pw', FAIRSWAP_TEST_PROJECT_REF: REFS.FairSwapTest},
       receiptDir: dir,
@@ -7975,35 +7999,43 @@ test('saved-searches-v1 releaseReusable enforces env prerequisites, Test-to-Prod
     assert.throws(() => verifySqlPromotionReceipt({...testReceipt, ledgerStatementsSha256: ''}, baseCtx, candidate, candidate.id), /TEST_RECEIPT_INVALID/);
     const yaml = readFileSync(join(process.cwd(), '.github/workflows/reusable-supabase-release.yml'), 'utf8');
     const proofStep = yaml.slice(yaml.indexOf('id: sql_promotion_proof'), yaml.indexOf('id: catalogue_proof'));
-    assert.ok(proofStep.includes("needs.verify.outputs.candidate_id == 'saved-searches-v1'"));
-    assert.ok(proofStep.includes("id === 'saved-searches-v1'"));
-    assert.ok(yaml.includes("needs.verify.outputs.candidate_id != 'saved-searches-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != ''"));
-    assert.ok(yaml.includes("TABLETS_CANDIDATE_LEDGER_SHA: ${{ needs.verify.outputs.candidate_id == 'saved-searches-v1' && needs.verify_test.outputs.sql_promotion_ledger_sha || needs.verify.outputs.candidate_ledger_sha }}"));
+    assert.ok(proofStep.includes(`needs.verify.outputs.candidate_id == '${candidateId}'`));
+    assert.ok(proofStep.includes('getCandidate(id).orderedSql'));
+    const yamlLines = yaml.split('\n');
+    assert.ok(yamlLines.some(line => line.includes(`needs.verify.outputs.candidate_id != '${candidateId}'`) &&
+      line.includes("needs.verify_test.outputs.sql_promotion_ledger_sha != ''")));
+    assert.ok(yamlLines.some(line => line.includes('TABLETS_CANDIDATE_LEDGER_SHA:') &&
+      line.includes(`needs.verify.outputs.candidate_id == '${candidateId}'`) &&
+      line.includes('needs.verify_test.outputs.sql_promotion_ledger_sha')));
+    if (manualApproval) {
+      assert.ok(yamlLines.some(line => line.includes("inputs.target == 'production'") &&
+        line.includes(`inputs.candidate != '${candidateId}'`)));
+    }
 
     await assert.rejects(
       releaseReusable({
-        candidateId: 'saved-searches-v1',
+        candidateId,
         environment: 'FairSwapProd',
         context: {...baseCtx, FAIRSWAP_PROD_DB_PASSWORD: 'pw', FAIRSWAP_PROD_PROJECT_REF: REFS.FairSwapProd},
         receiptDir: dir,
         runner: makeRunner({environment: 'FairSwapProd'}),
       }),
-      /REUSABLE_RELEASE_SAVED_SEARCHES_V1_TEST_LEDGER_EVIDENCE_REQUIRED/
+      new RegExp(`REUSABLE_RELEASE_${label}_TEST_LEDGER_EVIDENCE_REQUIRED`)
     );
 
     await assert.rejects(
       releaseReusable({
-        candidateId: 'saved-searches-v1',
+        candidateId,
         environment: 'FairSwapProd',
         context: {...baseCtx, FAIRSWAP_PROD_DB_PASSWORD: 'pw', FAIRSWAP_PROD_PROJECT_REF: REFS.FairSwapProd, TABLETS_CANDIDATE_LEDGER_SHA: testDigest},
         receiptDir: dir,
         runner: makeRunner({environment: 'FairSwapProd', prodLedgerDigest: prodDigest}),
       }),
-      /REUSABLE_RELEASE_SAVED_SEARCHES_V1_TEST_LEDGER_MISMATCH/
+      new RegExp(`REUSABLE_RELEASE_${label}_TEST_LEDGER_MISMATCH`)
     );
 
     const prodReceipt = await releaseReusable({
-      candidateId: 'saved-searches-v1',
+      candidateId,
       environment: 'FairSwapProd',
       context: {...baseCtx, FAIRSWAP_PROD_DB_PASSWORD: 'pw', FAIRSWAP_PROD_PROJECT_REF: REFS.FairSwapProd, TABLETS_CANDIDATE_LEDGER_SHA: testDigest},
       receiptDir: dir,
@@ -8014,4 +8046,48 @@ test('saved-searches-v1 releaseReusable enforces env prerequisites, Test-to-Prod
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }
+}
+
+for (const id of ['saved-searches-v1', 'ordinary-goods-manual-approval']) {
+  test(`${id} SQL-only runner enforces prerequisites, Test-to-Production evidence, and installed state`,
+    () => assertOrderedSqlRelease(id));
+}
+
+test('ordinary goods manual approval derives automatic Backend-only promotion from the release intent', async () => {
+  const candidate = getCandidate('ordinary-goods-manual-approval');
+  const commit = 'a'.repeat(40);
+  const base = '19e689793f199f600f4d92555aa03bb7212aa5fb';
+  const intentPath = 'releases/routine-test.json';
+  const intent = readFileSync(intentPath);
+  const {deriveNormalReleasePlan} = await import('../../scripts/release/reusable-workflow-guards.mjs');
+  const derive = (body = intent, migrationStatus = 'A') => deriveNormalReleasePlan({
+    commit,
+    readGit: args => {
+      if (args[0] === 'rev-parse') return Buffer.from(base);
+      if (args[0] === 'diff') return Buffer.from([migrationStatus, candidate.path, 'M', intentPath, ''].join('\0'));
+      if (args[0] === 'ls-tree') return Buffer.from(`100644 blob ${'c'.repeat(40)}\t${args[4]}\0`);
+      if (args[0] === 'show' && args[1] === `${commit}:${intentPath}`) return body;
+      throw new Error(`Unexpected git call: ${args.join(' ')}`);
+    },
+  });
+  assert.deepEqual(derive(), {
+    kind: 'candidate', candidateId: candidate.id, expectedSha: candidate.sha256, scope: 'production',
+    autoPromote: true, coordinatedWeb: false, backendOnly: true, webStaging: null, candidate,
+  });
+  assert.throws(() => derive(intent, 'M'), /NORMAL_RELEASE_MODIFIED_CANDIDATE_FORBIDDEN/);
+  const contradictory = {...JSON.parse(intent), webStaging: {base, head: commit, tree: 'c'.repeat(40)}};
+  assert.throws(() => derive(Buffer.from(JSON.stringify(contradictory))), /NORMAL_RELEASE_CONTRADICTORY_INTENT/);
+
+  const plan = derive();
+  const workflow = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  const normalRun = {eventName: 'workflow_run', candidate: plan.candidateId, autoPromote: plan.autoPromote};
+  const verified = {authenticated_artifact_id: '123', sql_promotion_ledger_sha: 'd'.repeat(64)};
+  assert.equal(productionJobRuns(workflow, {...normalRun, outputs: verified}), true);
+  assert.equal(productionJobRuns(workflow, {...normalRun, outputs: {...verified, authenticated_artifact_id: ''}}), false);
+  assert.equal(productionJobRuns(workflow, {...normalRun, outputs: {...verified, sql_promotion_ledger_sha: ''}}), false);
+  assert.equal(productionJobRuns(workflow, {...normalRun, test: 'failure', outputs: verified}), false);
+  assert.equal(productionJobRuns(workflow, {...normalRun, verifyTest: 'failure', outputs: verified}), false);
+  assert.equal(productionJobRuns(workflow, {
+    candidate: candidate.id, target: 'production', test: 'skipped', verifyTest: 'skipped',
+  }), false);
 });

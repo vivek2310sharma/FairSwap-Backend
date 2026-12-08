@@ -115,14 +115,32 @@ const V3_BATCHES = Object.freeze(Object.fromEntries(['activate','deactivate'].ma
     path: 'scripts/release/v3-goods-allowlist.json', sha256: 'f3029b9faa7c61bbd67e2351fa4788f26ff2731213aabaa7c01e4a08f8f45268'})];
 })));
 
+const ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES = Object.freeze([
+  ['20261119092042', 'ordinary_goods_v3'],
+  ['20261122213157', 'v3_provider_neutral_activation'],
+  ['20261123190000', 'remaining_categories_launch_v1'],
+].map(Object.freeze));
+
 export const CANDIDATES = Object.freeze({
+  'ordinary-goods-manual-approval': Object.freeze({
+    id: 'ordinary-goods-manual-approval', version: '20261208115402',
+    filename: '20261208115402_ordinary_goods_manual_approval.sql',
+    path: 'supabase/forward-migrations/ordinary-goods-manual-approval/supabase/migrations/20261208115402_ordinary_goods_manual_approval.sql',
+    sha256: '3bd21adb78a2faa9fe4c03b89e3b518d2a2c71e9b0856f072211126e67e1e6b7',
+    description: 'Allow reviewed Ordinary Goods approval after a verified OpenAI technical failure',
+    stage: 'ordinary-goods-manual-approval', autoPromote: false, orderedSql: true,
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
+      FairSwapProd: ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
+    }),
+  }),
   'saved-searches-v1': Object.freeze({
     id: 'saved-searches-v1', version: '20261207120000',
     filename: '20261207120000_saved_searches_v1.sql',
     path: 'supabase/forward-migrations/saved-searches-v1/supabase/migrations/20261207120000_saved_searches_v1.sql',
     sha256: 'efe89579408fd84e59f25b5ce75191629b9d0780d79392c5d795d88b4d0b8d35',
     description: 'Saved Searches V1 private storage, quota, and privacy export/deletion (#438)',
-    stage: 'saved-searches-v1', autoPromote: false,
+    stage: 'saved-searches-v1', autoPromote: false, orderedSql: true,
     requiredLedgerVersionsByEnv: Object.freeze({
       FairSwapTest: Object.freeze([
         ['20261025132618', 'profile_onboarding_20261025100006_privacy_export_and_deletion'],

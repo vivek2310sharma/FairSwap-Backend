@@ -4,11 +4,12 @@ import {createHash, randomUUID} from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { setupOrdinaryGoodsFixture } from "./fixture.mjs";
+import { setupOrdinaryGoodsFixture, setupReviewedApprovalFixture } from "./fixture.mjs";
 import { verifyExistingTestLifecycle } from "../canonical-family-chooser/test-lifecycle.mjs";
 const require = createRequire(resolve(process.argv[2] ?? "tests/ratings", "package.json"));
 const { PGlite } = require("@electric-sql/pglite");
-const db = new PGlite();
+const { pgcrypto } = require("@electric-sql/pglite/contrib/pgcrypto");
+const db = new PGlite({extensions: {pgcrypto}});
 const base = "supabase/forward-migrations/";
 const migrate = path => db.exec(readFileSync(path, "utf8"));
 try {
@@ -26,6 +27,7 @@ try {
     await db.exec("set role " + name);
   };
   let quadModePublications = 0;
+  let ordinaryListing;
   async function fourModes(listing, media) {
     const baseChecks=['check_india_fraud_rules','check_openai_moderation'];
     const az=[...baseChecks,'check_azure_vision_nsfw','check_azure_vision_category','check_azure_ocr_qr'];
@@ -390,6 +392,7 @@ try {
     }
     assert.equal((await finalize()).decision,"auto_approved");
     assert.equal(await scalar("select status from public.listings where id=$1",[listing]),"active");
+    if (d.slug === "v2-laptops") ordinaryListing = {listing, media};
     await assert.rejects(db.query("update public.listings set revision=revision+1 where id=$1",[listing]),/ORDINARY_GOODS_CURRENT_CLEAN_SCAN_REQUIRED/);
     if (i===0) {
       for (const receiptChange of ["failed_checks=array['check_ocr_qr']", "completed_checks=array['check_india_fraud_rules']"]) {
@@ -434,6 +437,7 @@ try {
 
   // Verify remaining categories launch migration
   await migrate(base+"unified-publishing-v3/supabase/migrations/20261123190000_remaining_categories_launch_v1.sql");
+  await migrate(base+"ordinary-goods-manual-approval/supabase/migrations/20261208115402_ordinary_goods_manual_approval.sql");
   const postLaunchDefs = (await db.query("select * from app_security.ordinary_goods_contracts_v3 order by slug")).rows;
   assert.equal(postLaunchDefs.length, 60);
   const remainingDraft = postLaunchDefs.filter(x => x.draft_only).map(x => x.slug).sort();
@@ -623,6 +627,159 @@ try {
   assert.deepEqual((await db.query("select status,condition,price_paise from public.listings where id=$1",[qualityListing])).rows[0],
     {status:"pending_review",condition:null,price_paise:0});
   console.log("PASS Post Ad quality migration executed: owner context, conditional safety, stroller folding, free rehoming and moderation boundary");
+
+  assert.ok(ordinaryListing);
+  const {listing, media} = ordinaryListing;
+  await fourModes(listing, media);
+  assert.equal(quadModePublications, 43*4 + 4);
+  console.log("PASS automatic approval, kill switch and invalid receipts in all four modes after manual approval migration");
+
+  await db.exec("create schema extensions; create extension pgcrypto schema extensions");
+  await setupReviewedApprovalFixture(sql => db.exec(sql));
+  const nonStaff = randomUUID();
+  await db.query("insert into auth.users values ($1)", [nonStaff]);
+  await db.query(`insert into public.user_accounts values
+    ($1,'active','2026-09-18','2026-09-18','2026-09-18',18,now()),
+    ($2,'active','2026-09-18','2026-09-18','2026-09-18',18,now()),
+    ($3,'active','2026-09-18','2026-09-18','2026-09-18',18,now())`, [owner, other, nonStaff]);
+  await db.query("insert into public.staff_roles values ($1,'moderator'),($2,'moderator')", [owner, other]);
+
+  const deny = /ORDINARY_GOODS_CURRENT_CLEAN_SCAN_REQUIRED/;
+  const setStaff = async (user = other, aal = "aal2") => {
+    await role("authenticated", user);
+    await db.query("select set_config('request.fixture_aal',$1,false)", [aal]);
+  };
+  const withoutChanges = async test => {
+    await db.exec("savepoint approval_negative");
+    try { await test(); }
+    finally { await db.exec("rollback to approval_negative; release approval_negative"); }
+  };
+
+  for (const [provider, policy, scope] of [
+    ["baseline", "india_baseline_v1.0.0", "baseline_two_check"],
+    ["azure", "india_azure_v1.0.0", "multimodal_five_check"],
+    ["google_cloud", "india_google_v1.0.0", "multimodal_five_check"],
+    ["dual_cloud", "india_dual_cloud_v1.0.0", "multimodal_eight_check"],
+  ]) {
+    await db.exec("begin");
+    try {
+      const revision = await scalar("update public.listings set status='pending_review',revision=revision+1 where id=$1 returning revision", [listing]);
+      const request = (await db.query("select * from public.listing_moderation_requests where listing_id=$1 and status='pending'", [listing])).rows[0];
+      const approve = (expected = revision) => scalar(
+        "select public.moderate_listing_reviewed($1,'approve',null,$2,'pending_review')", [listing, expected]
+      );
+      const token = randomUUID();
+      const path = await scalar("select original_storage_path from public.listing_media where id=$1", [media]);
+      const sha256 = "e".repeat(64);
+      const digest = createHash("sha256").update(`${media}:${path}:${sha256}`).digest("hex");
+      const manifest = JSON.stringify([{id: media, path, sha256}]);
+      const errors = JSON.stringify({media_digest: digest, scanned_media_count: 1, mode: provider});
+      const completed = ["check_india_fraud_rules"];
+      const failed = ["check_openai_moderation"];
+      await withoutChanges(async () => {
+        await setStaff();
+        await assert.rejects(approve(), deny, "no scan");
+      });
+      await db.query(`update public.listing_moderation_requests
+        set status='claimed',claim_token=$2,claim_expires_at=now()+interval '5 minutes',
+            claimed_at=clock_timestamp(),attempt_count=max_attempts where id=$1`, [request.id, token]);
+      await role("service_role");
+      const receipt = await scalar(`select app_security.register_moderation_scan_receipt(
+        $1,$2,$3,$4,$5,$6,'INCOMPLETE',$7,$8,$9::text[],$10::text[],'[]','{}',$11,1)`,
+      [request.id, token, listing, revision, request.generation_id, digest, policy, scope, completed, failed, manifest]);
+      await db.exec("reset role");
+      await withoutChanges(async () => {
+        await setStaff();
+        await assert.rejects(approve(), deny, "actively processing");
+      });
+      await role("service_role");
+      const escalated = await scalar(`select app_security.impl_finalize_moderation_result(
+        $1,$2,'checks_incomplete',$3,$4,$5::text[],$6::text[],'[]',$7)`,
+      [request.id, token, policy, scope, completed, failed, errors]);
+      assert.equal(escalated.decision, "escalated_to_admin", provider);
+      await db.exec("reset role");
+
+      if (provider === "baseline") {
+        for (const [user, aal, error] of [
+          [nonStaff, "aal2", /Staff authorization required/],
+          [owner, "aal2", /Listing unavailable/],
+          [other, "aal1", /Staff authorization required/],
+        ]) await withoutChanges(async () => {
+          await setStaff(user, aal);
+          await assert.rejects(approve(), error);
+        });
+
+        await withoutChanges(async () => {
+          await db.query("update public.user_accounts set terms_version=null where user_id=$1", [other]);
+          await setStaff();
+          await assert.rejects(approve(), /Staff authorization required/);
+        });
+        await withoutChanges(async () => {
+          await setStaff();
+          await assert.rejects(approve(revision-1), /MODERATION_REVIEW_CONFLICT/);
+        });
+        await withoutChanges(async () => {
+          await role("anon");
+          await assert.rejects(approve(), /permission denied/);
+        });
+        await withoutChanges(async () => {
+          await setStaff();
+          await assert.rejects(scalar("select app_security.impl_moderate_listing($1,'approve',null)", [listing]),
+            /permission denied/);
+        });
+        await withoutChanges(async () => {
+          await setStaff();
+          await assert.rejects(db.query("insert into app_security.ordinary_goods_manual_approvals values($1,$2,$3)",
+            [listing, revision, receipt]), /permission denied/);
+        });
+        await withoutChanges(async () => {
+          await setStaff(owner);
+          await assert.rejects(db.query("update public.listings set status='active' where id=$1", [listing]), deny);
+        });
+        await withoutChanges(async () => {
+          await assert.rejects(db.query("update public.listings set status='active' where id=$1", [listing]), deny);
+        });
+        for (const [label, change, arg] of [
+          ["flagged result", "update public.listing_moderation_results set flags='[{}]' where request_id=$1", request.id],
+          ["flagged receipt", "update app_security.listing_moderation_scan_receipts set flags='[{}]' where id=$1", receipt],
+          ["fraud check absent", "update public.listing_moderation_results set completed_rules='{}' where request_id=$1", request.id],
+          ["fraud check failed", "update public.listing_moderation_results set failed_rules=array['check_india_fraud_rules','check_openai_moderation'] where request_id=$1", request.id],
+          ["stale evidence", "update public.listing_moderation_results set listing_revision=listing_revision-1 where request_id=$1", request.id],
+          ["changed photo path", "update public.listing_media set original_storage_path=original_storage_path||'.changed' where id=$1", media],
+          ["changed photo hash", "update app_security.listing_media_verified_hashes set content_sha256=repeat('f',64) where generation_id=$1", request.generation_id],
+          ["staff intake", "update app_security.ordinary_goods_contracts_v3 set moderation_mode='staff_intake' where category_id=(select category_id from public.listings where id=$1)", listing],
+          ["restricted contract", "insert into public.property_category_contracts select category_id from public.listings where id=$1", listing],
+          ["new scan queued", "insert into public.listing_moderation_requests (listing_id,listing_revision) select id,revision from public.listings where id=$1", listing],
+        ]) await withoutChanges(async () => {
+          await db.query(change, [arg]);
+          await setStaff();
+          await assert.rejects(approve(), deny, label);
+        });
+      }
+
+      await setStaff();
+      assert.deepEqual(await approve(), {success: true, status: "active"}, provider);
+      await db.exec("reset role");
+      assert.deepEqual((await db.query(
+        "select verdict, consumed from app_security.listing_moderation_scan_receipts where request_id=$1", [request.id]
+      )).rows, [{verdict: "INCOMPLETE", consumed: provider !== "dual_cloud"}]);
+      assert.deepEqual((await db.query("select details from public.fixture_audit where action='listing.approved' and target=$1", [listing])).rows,
+        [{details: {revision}}]);
+
+      await role("authenticated", owner);
+      for (const [action, status] of [["reserve","reserved"],["unreserve","active"],["pause","paused"],["resume","active"]]) {
+        assert.deepEqual(await scalar("select public.seller_transition_listing($1,$2)", [listing, action]),
+          {success: true, new_status: status});
+        assert.equal(await scalar("select revision from public.listings where id=$1", [listing]), revision);
+      }
+      await db.query("update public.listings set title=title||' updated' where id=$1", [listing]);
+      assert.deepEqual((await db.query("select status,revision from public.listings where id=$1", [listing])).rows,
+        [{status: "pending_review", revision: revision+1}]);
+      await setStaff();
+      await assert.rejects(approve(revision+1), deny);
+    } finally { await db.exec("rollback"); }
+  }
+  console.log("PASS reviewed OpenAI failure approval in four modes, staff and evidence denials, lifecycle and material edit invalidation");
 
 } catch (error) {
   console.error(error.stack || error.message);
