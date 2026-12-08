@@ -14,7 +14,18 @@ import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { evaluateListingText } from "../../../src/lib/moderation/checker";
 import { evaluateIndiaRules } from "../../../src/lib/moderation/india/checker.ts";
-import { evaluateOpenAiModeration } from "./openai-moderation-adapter.ts";
+import {
+  buildOpenAiModerationPlan,
+  DEFAULT_OPENAI_RPM_LIMIT,
+  DEFAULT_OPENAI_TIMEOUT_MS,
+  DEFAULT_OPENAI_TPM_LIMIT,
+  evaluateOpenAiModeration,
+  OPENAI_MODERATION_MODEL,
+  sanitizeToken,
+  type ModerationMediaInput,
+  type OpenAiCallDiagnostics,
+  type OpenAiModerationTask,
+} from "./openai-moderation-adapter.ts";
 
 export const INDIA_AZURE_RULESET_VERSION = "india_azure_v1.0.0" as const;
 export const INDIA_AZURE_EVALUATION_SCOPE = "multimodal_five_check" as const;
@@ -93,6 +104,463 @@ export interface ModerationJobOptions {
   openAiApiKey?: string;
   azureTimeoutMs?: number;
   googleCloudTimeoutMs?: number;
+  openAiTpmLimit?: number;
+  openAiRpmLimit?: number;
+  leaseSeconds?: number;
+  invocationDeadlineMs?: number;
+}
+
+export interface ProcessModerationJobResult {
+  success: boolean;
+  decision?: string;
+  error?: string;
+  deferred?: boolean;
+  nextAttemptAt?: string;
+  reason?: string;
+}
+
+type OpenAiBudgetRunResult =
+  | {
+      status: "completed";
+      model: string;
+      flags: Array<Record<string, unknown>>;
+      diagnostics?: OpenAiCallDiagnostics;
+    }
+  | {
+      status: "deferred";
+      nextAttemptAt: string;
+      reason: string;
+      diagnostics?: OpenAiCallDiagnostics;
+    }
+  | {
+      status: "failed";
+      flags: Array<Record<string, unknown>>;
+      reason: string;
+      diagnostics?: OpenAiCallDiagnostics;
+    }
+  | {
+      status: "abort_job";
+      error: string;
+    };
+
+async function runBudgetedOpenAiModeration(
+  supabase: SupabaseClient,
+  job: ClaimedAzureJob,
+  openAiMediaInputs: ModerationMediaInput[],
+  options: ModerationJobOptions,
+  jobStartTime: number,
+  leaseSeconds: number,
+  invocationDeadlineMs: number
+): Promise<OpenAiBudgetRunResult> {
+  if (!options.openAiApiKey) {
+    return {
+      status: "failed",
+      flags: [],
+      reason: "OPENAI_API_KEY_MISSING",
+      diagnostics: {
+        httpStatus: null,
+        errorCode: "OPENAI_API_KEY_MISSING",
+        durationMs: 0,
+        estimatedTokens: 0,
+        rateLimited: false,
+        retryable: false,
+      },
+    };
+  }
+
+  let plan = buildOpenAiModerationPlan({
+    title: job.title,
+    description: job.description,
+    media: openAiMediaInputs,
+  });
+
+  if (plan.invalidMediaErrors.length > 0) {
+    const firstErr = plan.invalidMediaErrors[0]!;
+    return {
+      status: "failed",
+      flags: [],
+      reason: firstErr.reason,
+      diagnostics: {
+        httpStatus: null,
+        errorCode: firstErr.reason,
+        durationMs: 0,
+        estimatedTokens: 0,
+        rateLimited: false,
+        retryable: false,
+      },
+    };
+  }
+
+  const { data: progressData, error: progressErr } = await supabase.rpc(
+    "load_openai_moderation_progress",
+    {
+      p_request_id: job.request_id,
+      p_claim_token: job.claim_token,
+      p_listing_revision: job.listing_revision,
+      p_generation_id: job.generation_id,
+      p_input_digest: plan.inputDigest,
+    }
+  );
+
+  if (progressErr || !progressData || !Array.isArray((progressData as any).items)) {
+    const msg = progressErr?.message ?? "INVALID_PROGRESS_PAYLOAD";
+    if (msg.includes("CLAIM_NOT_ACTIVE_OR_EXPIRED") || msg.includes("LEASE_EXPIRED")) {
+      return { status: "abort_job", error: "LEASE_EXPIRED_DURING_SCAN" };
+    }
+    if (msg.includes("LISTING_STATE_STALE") || msg.includes("REVISION_OR_GENERATION_MISMATCH")) {
+      return { status: "abort_job", error: "LISTING_STATE_STALE_DURING_SCAN" };
+    }
+    return {
+      status: "failed",
+      flags: [],
+      reason: "OPENAI_PROGRESS_LOAD_FAILED",
+      diagnostics: {
+        httpStatus: null,
+        errorCode: "OPENAI_PROGRESS_LOAD_FAILED",
+        providerErrorCode: sanitizeToken(msg),
+        durationMs: 0,
+        estimatedTokens: 0,
+        rateLimited: false,
+        retryable: false,
+      },
+    };
+  }
+
+  const storedItemsRaw = (progressData as any).items as Array<{
+    item_key?: unknown;
+    item_type?: unknown;
+    item_sha256?: unknown;
+    model?: unknown;
+    completed?: unknown;
+    flagged?: unknown;
+    flags?: unknown;
+    diagnostics?: unknown;
+  }>;
+
+  const hasSplitProgress = storedItemsRaw.some(
+    (item) =>
+      typeof item.item_key === "string" &&
+      (item.item_key.startsWith("text_") || item.item_key.startsWith("image_"))
+  );
+  if (hasSplitProgress && plan.tasks.some((t) => t.itemType === "combined")) {
+    plan = buildOpenAiModerationPlan({
+      title: job.title,
+      description: job.description,
+      media: openAiMediaInputs,
+      hasExistingProgress: true,
+    });
+  }
+
+  const storedByKey = new Map<string, (typeof storedItemsRaw)[number]>();
+  for (const item of storedItemsRaw) {
+    if (typeof item.item_key === "string") {
+      storedByKey.set(item.item_key, item);
+    }
+  }
+
+  const collectedFlags: Array<Record<string, unknown>> = [];
+  let resolvedModel: string = OPENAI_MODERATION_MODEL;
+  let lastDiagnostics: OpenAiCallDiagnostics | undefined;
+  const pendingTasks: OpenAiModerationTask[] = [];
+
+  for (const task of plan.tasks) {
+    const saved = storedByKey.get(task.itemKey);
+    if (
+      saved &&
+      saved.completed === true &&
+      saved.item_sha256 === task.itemSha256 &&
+      saved.item_type === task.itemType
+    ) {
+      if (typeof saved.model === "string" && saved.model.trim()) {
+        resolvedModel = saved.model.trim();
+      }
+      const savedFlags = Array.isArray(saved.flags) ? saved.flags : [];
+      if (savedFlags.length > 0) {
+        for (const f of savedFlags) {
+          if (typeof f === "object" && f !== null) {
+            collectedFlags.push({ rule: "check_openai_moderation", ...(f as Record<string, unknown>) });
+          }
+        }
+      } else if (saved.flagged === true) {
+        collectedFlags.push({
+          rule: "check_openai_moderation",
+          category: "unspecified",
+          score: 1,
+        });
+      }
+      if (saved.diagnostics && typeof saved.diagnostics === "object") {
+        lastDiagnostics = saved.diagnostics as OpenAiCallDiagnostics;
+      }
+    } else {
+      pendingTasks.push(task);
+    }
+  }
+
+  const deferForBudget = async (
+    nextAttemptAtIso: string,
+    reason: string,
+    diagnostics?: OpenAiCallDiagnostics
+  ): Promise<OpenAiBudgetRunResult> => {
+    const { data: deferData, error: deferErr } = await supabase.rpc(
+      "defer_moderation_request_for_budget",
+      {
+        p_request_id: job.request_id,
+        p_claim_token: job.claim_token,
+        p_next_attempt_at: nextAttemptAtIso,
+        p_reason: reason,
+        p_diagnostics: diagnostics ?? {},
+      }
+    );
+
+    if (deferErr || !deferData) {
+      const msg = deferErr?.message ?? "INVALID_DEFER_RESPONSE";
+      if (msg.includes("CLAIM_NOT_ACTIVE_OR_EXPIRED") || msg.includes("LEASE_EXPIRED")) {
+        return { status: "abort_job", error: "LEASE_EXPIRED_DURING_SCAN" };
+      }
+      return {
+        status: "failed",
+        flags: collectedFlags,
+        reason: "OPENAI_DEFER_RPC_FAILED",
+        diagnostics,
+      };
+    }
+
+    if ((deferData as any).status === "superseded") {
+      return { status: "abort_job", error: "LISTING_STATE_STALE_DURING_SCAN" };
+    }
+
+    if ((deferData as any).deferred === true) {
+      return {
+        status: "deferred",
+        nextAttemptAt: String((deferData as any).next_attempt_at ?? nextAttemptAtIso),
+        reason: String((deferData as any).reason ?? reason),
+        diagnostics,
+      };
+    }
+
+    return {
+      status: "failed",
+      flags: collectedFlags,
+      reason: String((deferData as any).reason ?? "BUDGET_DEFER_LIMIT_EXCEEDED"),
+      diagnostics,
+    };
+  };
+
+  let leaseExpiresAtMs = jobStartTime + leaseSeconds * 1000;
+  const tpmLimit = Math.max(500, Math.min(options.openAiTpmLimit ?? DEFAULT_OPENAI_TPM_LIMIT, 4500));
+  const rpmLimit = Math.max(1, Math.min(options.openAiRpmLimit ?? DEFAULT_OPENAI_RPM_LIMIT, 30));
+
+  for (const task of pendingTasks) {
+    const remainingInvocationMs = invocationDeadlineMs - Date.now();
+    if (remainingInvocationMs < 8000) {
+      return await deferForBudget(
+        new Date(Date.now() + 10000).toISOString(),
+        "INVOCATION_DEADLINE_APPROACHING",
+        lastDiagnostics
+      );
+    }
+
+    if (leaseExpiresAtMs - Date.now() < 20000) {
+      const { data: renewData, error: renewErr } = await supabase.rpc(
+        "renew_moderation_request_lease",
+        {
+          p_request_id: job.request_id,
+          p_claim_token: job.claim_token,
+          p_lease_seconds: leaseSeconds,
+        }
+      );
+
+      if (renewErr || !(renewData as any)?.renewed) {
+        const msg = renewErr?.message ?? "LEASE_RENEW_FAILED";
+        if (msg.includes("CLAIM_NOT_ACTIVE_OR_EXPIRED") || msg.includes("LEASE_EXPIRED")) {
+          return { status: "abort_job", error: "LEASE_EXPIRED_DURING_SCAN" };
+        }
+        if (msg.includes("LISTING_STATE_STALE")) {
+          return { status: "abort_job", error: "LISTING_STATE_STALE_DURING_SCAN" };
+        }
+        return {
+          status: "failed",
+          flags: collectedFlags,
+          reason: "LEASE_RENEWAL_FAILED",
+          diagnostics: lastDiagnostics,
+        };
+      }
+      leaseExpiresAtMs = Date.now() + leaseSeconds * 1000;
+    }
+
+    const { data: budgetData, error: budgetErr } = await supabase.rpc(
+      "acquire_openai_moderation_budget",
+      {
+        p_request_id: job.request_id,
+        p_claim_token: job.claim_token,
+        p_estimated_tokens: task.estimatedTokens,
+        p_request_count: 1,
+        p_tpm_limit: tpmLimit,
+        p_rpm_limit: rpmLimit,
+      }
+    );
+
+    if (budgetErr || !budgetData || typeof (budgetData as any).allowed !== "boolean") {
+      const msg = budgetErr?.message ?? "INVALID_BUDGET_RESPONSE";
+      if (msg.includes("CLAIM_NOT_ACTIVE_OR_EXPIRED") || msg.includes("LEASE_EXPIRED")) {
+        return { status: "abort_job", error: "LEASE_EXPIRED_DURING_SCAN" };
+      }
+      if (msg.includes("LISTING_STATE_STALE")) {
+        return { status: "abort_job", error: "LISTING_STATE_STALE_DURING_SCAN" };
+      }
+      return {
+        status: "failed",
+        flags: collectedFlags,
+        reason: "OPENAI_BUDGET_ACQUIRE_FAILED",
+        diagnostics: lastDiagnostics,
+      };
+    }
+
+    if (!(budgetData as any).allowed) {
+      const reason = String((budgetData as any).reason ?? "OPENAI_BUDGET_EXHAUSTED");
+      if (reason === "OPENAI_ESTIMATE_EXCEEDS_TPM_CAP") {
+        return {
+          status: "failed",
+          flags: collectedFlags,
+          reason,
+          diagnostics: {
+            httpStatus: null,
+            errorCode: reason,
+            durationMs: 0,
+            estimatedTokens: task.estimatedTokens,
+            rateLimited: false,
+            retryable: false,
+          },
+        };
+      }
+      const waitUntilRaw = (budgetData as any).wait_until;
+      const waitUntilIso =
+        typeof waitUntilRaw === "string" && Number.isFinite(Date.parse(waitUntilRaw))
+          ? waitUntilRaw
+          : new Date(Date.now() + 15000).toISOString();
+      return await deferForBudget(waitUntilIso, reason, lastDiagnostics);
+    }
+
+    const reservationId = (budgetData as any).reservation_id as string | undefined;
+    const callTimeoutMs = Math.max(
+      1000,
+      Math.min(DEFAULT_OPENAI_TIMEOUT_MS, Math.max(1000, invocationDeadlineMs - Date.now() - 2000))
+    );
+
+    const openAiRes = await evaluateOpenAiModeration({
+      text: task.text,
+      imageUrls: task.imageUrls,
+      apiKey: options.openAiApiKey,
+      timeoutMs: callTimeoutMs,
+    });
+    lastDiagnostics = openAiRes.diagnostics;
+
+    const headerReset = Math.max(
+      openAiRes.diagnostics.retryAfterSeconds ?? 0,
+      openAiRes.diagnostics.rateLimitResetTokensSeconds ?? 0,
+      openAiRes.diagnostics.rateLimitResetRequestsSeconds ?? 0
+    );
+    let cooldownSeconds: number | null = null;
+    if (openAiRes.diagnostics.rateLimited) {
+      cooldownSeconds = headerReset > 0 ? Math.max(5, headerReset) : 60;
+    } else if (
+      (openAiRes.diagnostics.rateLimitRemainingTokens === 0 &&
+        (openAiRes.diagnostics.rateLimitResetTokensSeconds ?? 0) > 0) ||
+      (openAiRes.diagnostics.rateLimitRemainingRequests === 0 &&
+        (openAiRes.diagnostics.rateLimitResetRequestsSeconds ?? 0) > 0)
+    ) {
+      cooldownSeconds = Math.max(5, headerReset);
+    }
+
+    if (reservationId) {
+      const budgetStatus = openAiRes.completed
+        ? "succeeded"
+        : openAiRes.diagnostics.rateLimited
+          ? "rate_limited"
+          : "failed";
+      const { error: completeErr } = await supabase.rpc(
+        "complete_openai_moderation_budget",
+        {
+          p_reservation_id: reservationId,
+          p_status: budgetStatus,
+          p_http_status: openAiRes.diagnostics.httpStatus,
+          p_error_code: openAiRes.error ?? null,
+          p_cooldown_seconds: cooldownSeconds,
+          p_actual_tokens: null,
+        }
+      );
+      if (completeErr) {
+        return {
+          status: "failed",
+          flags: collectedFlags,
+          reason: "OPENAI_BUDGET_COMPLETE_FAILED",
+          diagnostics: openAiRes.diagnostics,
+        };
+      }
+    }
+
+    if (openAiRes.completed) {
+      resolvedModel = openAiRes.model;
+      const rawFlags = openAiRes.flags ?? [];
+      for (const f of rawFlags) {
+        collectedFlags.push({ rule: "check_openai_moderation", ...f });
+      }
+      const { error: saveErr } = await supabase.rpc(
+        "save_openai_moderation_subcheck",
+        {
+          p_request_id: job.request_id,
+          p_claim_token: job.claim_token,
+          p_listing_revision: job.listing_revision,
+          p_generation_id: job.generation_id,
+          p_input_digest: plan.inputDigest,
+          p_item_key: task.itemKey,
+          p_item_type: task.itemType,
+          p_item_sha256: task.itemSha256,
+          p_model: openAiRes.model,
+          p_completed: true,
+          p_flagged: openAiRes.flagged,
+          p_flags: rawFlags,
+          p_diagnostics: openAiRes.diagnostics,
+        }
+      );
+      if (saveErr) {
+        if (saveErr.message.includes("CLAIM_NOT_ACTIVE_OR_EXPIRED") || saveErr.message.includes("LEASE_EXPIRED")) {
+          return { status: "abort_job", error: "LEASE_EXPIRED_DURING_SCAN" };
+        }
+        if (saveErr.message.includes("LISTING_STATE_STALE") || saveErr.message.includes("REVISION_OR_GENERATION_MISMATCH")) {
+          return { status: "abort_job", error: "LISTING_STATE_STALE_DURING_SCAN" };
+        }
+        return {
+          status: "failed",
+          flags: collectedFlags,
+          reason: "OPENAI_PROGRESS_SAVE_FAILED",
+          diagnostics: openAiRes.diagnostics,
+        };
+      }
+    } else if (openAiRes.diagnostics.retryable) {
+      const delayMs = (cooldownSeconds ?? 15) * 1000;
+      const nextAttemptIso = new Date(Date.now() + delayMs).toISOString();
+      return await deferForBudget(
+        nextAttemptIso,
+        openAiRes.error ?? "OPENAI_RETRYABLE_ERROR",
+        openAiRes.diagnostics
+      );
+    } else {
+      return {
+        status: "failed",
+        flags: collectedFlags,
+        reason: openAiRes.error ?? "OPENAI_NON_RETRYABLE_ERROR",
+        diagnostics: openAiRes.diagnostics,
+      };
+    }
+  }
+
+  return {
+    status: "completed",
+    model: resolvedModel,
+    flags: collectedFlags,
+    diagnostics: lastDiagnostics,
+  };
 }
 
 interface CloudScanDispatchResult {
@@ -272,7 +740,7 @@ export async function processClaimedModerationJob(
   rawJob: unknown,
   supabase: SupabaseClient,
   options: ModerationJobOptions
-): Promise<{ success: boolean; decision?: string; error?: string }> {
+): Promise<ProcessModerationJobResult> {
   const parsedJob = ClaimedAzureJobSchema.safeParse(rawJob);
   if (!parsedJob.success) {
     return {
@@ -282,6 +750,8 @@ export async function processClaimedModerationJob(
   }
   const job = parsedJob.data;
   const jobStartTime = Date.now();
+  const leaseSeconds = Math.max(15, Math.min(options.leaseSeconds ?? 60, 300));
+  const invocationDeadlineMs = options.invocationDeadlineMs ?? (jobStartTime + 45000);
 
   // 1. Fetch attached listing media and category from database
   const listingQuery = supabase
@@ -325,6 +795,7 @@ export async function processClaimedModerationJob(
     scopedSignedUrl: string;
     mediaSha256: string;
   }> = [];
+  const openAiMediaInputs: ModerationMediaInput[] = [];
 
   for (const m of readyMedia) {
     const { data: blobData, error: downloadError } = await supabase.storage
@@ -336,6 +807,7 @@ export async function processClaimedModerationJob(
     }
 
     const arrayBuffer = await blobData.arrayBuffer();
+    const byteLength = arrayBuffer.byteLength;
     const realSha256 = createHash("sha256").update(new Uint8Array(arrayBuffer)).digest("hex");
 
     const { data: signData, error: signError } = await supabase.storage
@@ -351,6 +823,13 @@ export async function processClaimedModerationJob(
       originalStoragePath: m.original_storage_path!,
       scopedSignedUrl: signData.signedUrl,
       mediaSha256: realSha256,
+    });
+    openAiMediaInputs.push({
+      id: m.id,
+      originalStoragePath: m.original_storage_path!,
+      scopedSignedUrl: signData.signedUrl,
+      mediaSha256: realSha256,
+      byteLength,
     });
   }
 
@@ -394,25 +873,42 @@ export async function processClaimedModerationJob(
     completedChecks.push("check_india_fraud_rules");
   }
 
-  // 3. Authoritative Supabase Check 2: OpenAI Moderation
-  if (options.openAiApiKey) {
-    const openAiRes = await evaluateOpenAiModeration({
-      text: `${job.title}\n\n${job.description}`,
-      imageUrls: mediaItems.map((m) => m.scopedSignedUrl),
-      apiKey: options.openAiApiKey,
-    });
+  // 3. Authoritative Supabase Check 2: OpenAI Moderation (5,000 TPM budget-enforced & resumable)
+  const openAiOutcome = await runBudgetedOpenAiModeration(
+    supabase,
+    job,
+    openAiMediaInputs,
+    options,
+    jobStartTime,
+    leaseSeconds,
+    invocationDeadlineMs
+  );
 
-    if (openAiRes.completed) {
-      completedChecks.push("check_openai_moderation");
-      modelVersions.openAiModel = openAiRes.model;
-      if (openAiRes.flagged) {
-        flags.push(...openAiRes.flags.map((f) => ({ rule: "check_openai_moderation", ...f })));
-      }
-    } else {
-      failedChecks.push("check_openai_moderation");
+  if (openAiOutcome.status === "abort_job") {
+    return { success: false, error: openAiOutcome.error };
+  }
+
+  if (openAiOutcome.status === "deferred") {
+    return {
+      success: true,
+      decision: "deferred_for_budget",
+      deferred: true,
+      nextAttemptAt: openAiOutcome.nextAttemptAt,
+      reason: openAiOutcome.reason,
+    };
+  }
+
+  if (openAiOutcome.status === "completed") {
+    completedChecks.push("check_openai_moderation");
+    modelVersions.openAiModel = openAiOutcome.model;
+    if (openAiOutcome.flags.length > 0) {
+      flags.push(...openAiOutcome.flags);
     }
   } else {
     failedChecks.push("check_openai_moderation");
+    if (openAiOutcome.flags.length > 0) {
+      flags.push(...openAiOutcome.flags);
+    }
   }
 
   let verdict: "APPROVE" | "FLAG" | "INCOMPLETE" = "APPROVE";
@@ -744,6 +1240,7 @@ export async function processClaimedModerationJob(
       media_digest: computedMediaDigest,
       scanned_media_count: mediaItems.length,
       mode: options.mode,
+      ...(openAiOutcome.diagnostics ? { openai_diagnostics: openAiOutcome.diagnostics } : {}),
     },
   });
 
@@ -761,12 +1258,13 @@ export async function processClaimedAzureJob(
   rawJob: unknown,
   supabase: SupabaseClient,
   config: AzureWorkerConfig
-): Promise<{ success: boolean; decision?: string; error?: string }> {
+): Promise<ProcessModerationJobResult> {
   return processClaimedModerationJob(rawJob, supabase, {
     mode: "azure",
     azureEndpoint: config.azureModerationEndpoint,
     azureSecret: config.azureModerationSecret,
     openAiApiKey: config.openAiApiKey,
     azureTimeoutMs: config.azureTimeoutMs,
+    leaseSeconds: config.leaseSeconds,
   });
 }

@@ -122,6 +122,21 @@ const ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES = Object.freeze([
 ].map(Object.freeze));
 
 export const CANDIDATES = Object.freeze({
+  'openai-moderation-budget': Object.freeze({
+    id: 'openai-moderation-budget', version: '20261208180000',
+    filename: '20261208180000_openai_moderation_budget.sql',
+    path: 'supabase/forward-migrations/openai-moderation-budget/supabase/migrations/20261208180000_openai_moderation_budget.sql',
+    sha256: '2c54e171919b78b287fa89b413839724b3dde917c39a680f860ce141b21b8d7f',
+    description: 'OpenAI moderation 5,000 TPM budget, resumable sub-check progress, and clean queue deferral (#229, STAGING ONLY)',
+    stage: 'openai-moderation-budget', autoPromote: false, testOnly: true,
+    allowedProjectRef: 'wpppxlnbzqynvhpeuavd', orderedSql: true,
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: Object.freeze([
+        ...ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
+        Object.freeze(['20261208115402', 'ordinary_goods_manual_approval']),
+      ]),
+    }),
+  }),
   'ordinary-goods-manual-approval': Object.freeze({
     id: 'ordinary-goods-manual-approval', version: '20261208115402',
     filename: '20261208115402_ordinary_goods_manual_approval.sql',
@@ -207,7 +222,9 @@ export const CANDIDATES = Object.freeze({
   [MODERATION_WORKER_CANDIDATE]: Object.freeze({
     id: MODERATION_WORKER_CANDIDATE,
     edgeWorker: true,
-    autoPromote: true,
+    autoPromote: false,
+    testOnly: true,
+    allowedProjectRef: 'wpppxlnbzqynvhpeuavd',
   }),
   [EMAIL_WORKER_CANDIDATE]: Object.freeze({
     id: EMAIL_WORKER_CANDIDATE,

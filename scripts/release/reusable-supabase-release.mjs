@@ -425,6 +425,14 @@ COMMIT;`,
     if (verified !== 'true') throw new Error('ORDINARY_GOODS_MANUAL_APPROVAL_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
+  if (candidate.id === 'openai-moderation-budget') {
+    if (environment !== 'FairSwapTest') throw new Error('REUSABLE_RELEASE_TEST_ONLY_CANDIDATE');
+    const sql = readFileSync(new URL('../../supabase/forward-migrations/openai-moderation-budget/postflight.readonly.sql', import.meta.url), 'utf8');
+    const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
+    if (!checks || Object.keys(checks).length !== 4 || !Object.values(checks).every(value => value === true))
+      throw new Error('REUSABLE_RELEASE_OPENAI_MODERATION_BUDGET_POSTFLIGHT_FAILED');
+    return checks;
+  }
   if (candidate.id === 'saved-searches-v1') {
     const sql = readFileSync(new URL('../../supabase/forward-migrations/saved-searches-v1/postflight.readonly.sql', import.meta.url), 'utf8');
     const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
@@ -1326,10 +1334,35 @@ const EDGE_WORKER_SPECS = Object.freeze({
     dbError: 'MODERATION_WORKER_CLOUD_FLAGS_NOT_DISABLED',
     dbSql: `BEGIN READ ONLY;
       SET LOCAL statement_timeout = '15s';
-      SELECT current_database() = 'postgres' AND current_user = 'postgres' AND
-        count(*) = 2 AND bool_and(setting_value IS NOT DISTINCT FROM 'false')
-      FROM public.app_system_settings
-      WHERE setting_key IN ('moderation_azure_enabled', 'moderation_google_cloud_enabled');
+      SELECT current_database() = 'postgres' AND current_user = 'postgres'
+        AND (
+          SELECT count(*) = 2 AND bool_and(setting_value IS NOT DISTINCT FROM 'false')
+          FROM public.app_system_settings
+          WHERE setting_key IN ('moderation_azure_enabled', 'moderation_google_cloud_enabled')
+        )
+        AND (
+          SELECT count(*) = 3
+          FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'listing_moderation_requests'
+            AND column_name IN ('budget_defer_count', 'last_moderation_error_code', 'last_moderation_diagnostics')
+        )
+        AND (
+          SELECT count(*) = 3 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity)
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'app_security'
+            AND c.relname IN ('openai_moderation_budget_state', 'openai_moderation_budget_ledger', 'openai_moderation_subcheck_progress')
+        )
+        AND (
+          SELECT bool_and(to_regprocedure(s) IS NOT NULL AND has_function_privilege('service_role', to_regprocedure(s), 'EXECUTE'))
+          FROM (VALUES
+            ('public.acquire_openai_moderation_budget(uuid,uuid,integer,integer,integer,integer)'),
+            ('public.complete_openai_moderation_budget(uuid,text,integer,text,integer,integer)'),
+            ('public.load_openai_moderation_progress(uuid,uuid,integer,uuid,text)'),
+            ('public.save_openai_moderation_subcheck(uuid,uuid,integer,uuid,text,text,text,text,text,boolean,boolean,jsonb,jsonb)'),
+            ('public.defer_moderation_request_for_budget(uuid,uuid,timestamptz,text,jsonb)'),
+            ('public.renew_moderation_request_lease(uuid,uuid,integer)')
+          ) AS rpcs(s)
+        );
       ROLLBACK;`,
     receiptFields: Object.freeze({cloudFlagsDisabled: true}),
   },
@@ -1426,7 +1459,15 @@ export function verifyEmailWorkerTestReceipt(receipt, context) {
 async function releaseEdgeWorker({candidateId, environment, context, runner, fetcher, receiptDir}) {
   const spec = EDGE_WORKER_SPECS[candidateId];
   if (!spec) throw new Error(`REUSABLE_RELEASE_UNKNOWN_EDGE_WORKER: ${candidateId}`);
-  const {files, sha256} = verifyCandidateSha(spec.candidateId, root);
+  const {candidate, files, sha256} = verifyCandidateSha(spec.candidateId, root);
+  const projectRef = REFS[environment];
+  if (candidate.testOnly && environment !== 'FairSwapTest') {
+    throw new Error(`${spec.prefix}_TEST_ONLY_CANNOT_DEPLOY_TO_PRODUCTION`);
+  }
+  if (candidate.allowedProjectRef !== undefined &&
+      (projectRef !== candidate.allowedProjectRef || candidate.testOnly !== true || candidate.autoPromote !== false)) {
+    throw new Error('REUSABLE_RELEASE_PROJECT_REF_NOT_ALLOWED');
+  }
   if (context.GITHUB_ACTIONS !== 'true' || context.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
       context.GITHUB_WORKFLOW_REF !== moderationWorkflow || context.GITHUB_REF !== 'refs/heads/main' ||
       context.GITHUB_REPOSITORY !== 'vivek2310sharma/FairSwap-Backend' ||
@@ -1437,8 +1478,6 @@ async function releaseEdgeWorker({candidateId, environment, context, runner, fet
       (environment === 'FairSwapProd' && context[spec.testBundleEnvKey] !== sha256)) {
     throw new Error(`${spec.prefix}_RELEASE_CONTEXT_INVALID`);
   }
-
-  const projectRef = REFS[environment];
   const {SUPABASE_ACCESS_TOKEN: token, CHAT_DATABASE_PASSWORD: password,
     CHAT_DB_SSL_ROOT_CERT_PEM: ca, CHAT_DB_POOLER_HOST: pooler} = context;
   if (!token || !password || !ca || !/^aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(pooler ?? '')) {

@@ -35,15 +35,17 @@ test('moderation worker promotes only verified source, authentication and flags 
   const candidateId = MODERATION_WORKER_CANDIDATE;
   const {files, sha256} = verifyCandidateSha(candidateId);
   assert.equal(files.size, 13);
-  assert.equal(planDispatch({candidateId}).candidate.autoPromote, true);
+  assert.equal(planDispatch({candidateId}).candidate.autoPromote, false);
+  assert.equal(planDispatch({candidateId}).candidate.testOnly, true);
   for (const target of ['production', 'adopt']) {
     assert.throws(() => planDispatch({candidateId, target}), /EDGE_WORKER_REQUIRES_TEST_DISPATCH/);
   }
   const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
   const outputs = {moderation_bundle_sha: sha256};
-  const dispatch = {candidate: candidateId, target: 'test', autoPromote: true};
-  assert.equal(productionJobRuns(yaml, {...dispatch, outputs}), true);
+  const dispatch = {candidate: candidateId, target: 'test', autoPromote: false};
+  assert.equal(productionJobRuns(yaml, {...dispatch, outputs}), false);
   assert.equal(productionJobRuns(yaml, dispatch), false);
+  assert.equal(productionJobRuns(yaml, {...dispatch, autoPromote: true, outputs}), false);
   assert.equal(productionJobRuns(yaml, {...dispatch, outputs, verifyTest: 'failure'}), false);
   assert.equal(productionJobRuns(yaml, {...dispatch, target: 'production', test: 'skipped', verifyTest: 'skipped'}), false);
 
@@ -134,7 +136,7 @@ test('moderation worker promotes only verified source, authentication and flags 
     return flagsOff ? 't\n' : 'f\n';
   };
   const options = {candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner};
-  await assert.rejects(releaseReusable({...options, environment: 'FairSwapProd'}), /RELEASE_CONTEXT_INVALID/);
+  await assert.rejects(releaseReusable({...options, environment: 'FairSwapProd'}), /MODERATION_WORKER_TEST_ONLY_CANNOT_DEPLOY_TO_PRODUCTION/);
   flagsOff = false;
   await assert.rejects(releaseReusable(options), /CLOUD_FLAGS_NOT_DISABLED/);
   flagsOff = true;
@@ -164,17 +166,16 @@ test('moderation worker promotes only verified source, authentication and flags 
   ]) {
     assert.throws(() => verifyModerationTestReceipt({...receipt, ...change}, context), /TEST_RECEIPT_INVALID/);
   }
-  projectRef = REFS.FairSwapProd;
-  deployed = false;
-  const production = await releaseReusable({
-    ...options, environment: 'FairSwapProd',
-    context: {...context, MODERATION_TEST_BUNDLE_SHA: verifyModerationTestReceipt(receipt, context)},
-  });
-  assert.equal(production.projectRef, REFS.FairSwapProd);
-  assert.equal(production.bundleSha256, receipt.bundleSha256);
-  assert.equal(production.runtimeUnauthorized, true);
-  assert.equal(runtimeCalls, 8);
-  assert.equal(uploads, 2);
+  await assert.rejects(
+    releaseReusable({
+      ...options,
+      environment: 'FairSwapProd',
+      context: {...context, MODERATION_TEST_BUNDLE_SHA: verifyModerationTestReceipt(receipt, context)},
+    }),
+    /MODERATION_WORKER_TEST_ONLY_CANNOT_DEPLOY_TO_PRODUCTION/
+  );
+  assert.equal(runtimeCalls, 7);
+  assert.equal(uploads, 1);
 });
 
 test('moderation worker multipart download handles metadata filename, file:// prefix, LF endings and quoted boundary', async t => {
@@ -832,7 +833,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'ordinary-goods-manual-approval', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'saved-searches-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'openai-moderation-budget', 'ordinary-goods-manual-approval', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'saved-searches-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -3937,13 +3938,15 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
   assert.equal(productionJobRuns(yaml, {candidate: 'v3-test-remaining-batch', target: 'test', autoPromote: true}), false);
   assert.match(yaml, /\n  test:\n    needs: verify\n    if: \$\{\{ needs\.verify\.result == 'success' && \(\(github\.event_name == 'workflow_dispatch' && inputs\.target == 'test'\)/);
   assert.ok(yaml.includes("if: ${{ (github.event_name == 'workflow_run' && (needs.verify.outputs.candidate_id == 'idv-digilocker-v1' || needs.verify.outputs.candidate_id == 'idv-digilocker-oidc-v2')) || inputs.candidate == 'idv-digilocker-v1' || inputs.candidate == 'idv-digilocker-oidc-v2' }}"));
-  // Photo parity is strictly Test-only, like the existing DigiLocker Test experiments.
-  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.testOnly && !c.unifiedPublishingV3).map(c => c.id).sort(), ['idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-required-gate', 'post-ad-family-photo-parity']);
-  for (const target of ['test', 'production', 'adopt']) {
-    assert.equal(productionJobRuns(yaml, {candidate: 'post-ad-family-photo-parity', target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
+  // Photo parity and #229 OpenAI moderation budget changes are strictly Test-only until staging sign-off.
+  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.testOnly && !c.unifiedPublishingV3).map(c => c.id).sort(), ['idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-required-gate', 'listing-moderation-worker-v1', 'openai-moderation-budget', 'post-ad-family-photo-parity']);
+  for (const testOnlyCandidate of ['post-ad-family-photo-parity', 'openai-moderation-budget', 'listing-moderation-worker-v1']) {
+    for (const target of ['test', 'production', 'adopt']) {
+      assert.equal(productionJobRuns(yaml, {candidate: testOnlyCandidate, target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
+    }
   }
   assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
-    'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
+    'idv-revocation-read-cleanup-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
     'taxonomy-v2-foundation', 'unified-auth-v1', 'v3-provider-neutral-activation']);
 });
 
@@ -8058,7 +8061,7 @@ test('ordinary goods manual approval derives automatic Backend-only promotion fr
   const commit = 'a'.repeat(40);
   const base = '19e689793f199f600f4d92555aa03bb7212aa5fb';
   const intentPath = 'releases/routine-test.json';
-  const intent = readFileSync(intentPath);
+  const intent = Buffer.from(JSON.stringify({candidate: candidate.id, scope: 'production', backendOnly: true}));
   const {deriveNormalReleasePlan} = await import('../../scripts/release/reusable-workflow-guards.mjs');
   const derive = (body = intent, migrationStatus = 'A') => deriveNormalReleasePlan({
     commit,
@@ -8090,4 +8093,192 @@ test('ordinary goods manual approval derives automatic Backend-only promotion fr
   assert.equal(productionJobRuns(workflow, {
     candidate: candidate.id, target: 'production', test: 'skipped', verifyTest: 'skipped',
   }), false);
+});
+
+test('openai-moderation-budget (#229) derives staging-only release intent and never allows Production promotion', async () => {
+  const candidate = getCandidate('openai-moderation-budget');
+  assert.equal(candidate.testOnly, true);
+  assert.equal(candidate.autoPromote, false);
+  assert.equal(candidate.allowedProjectRef, REFS.FairSwapTest);
+  assert.equal(candidate.orderedSql, true);
+
+  const commit = 'a'.repeat(40);
+  const base = '216acbe5b0bd3dfc4928222e399933a95350cdbf';
+  const intentPath = 'releases/routine-test.json';
+  const intent = readFileSync(intentPath);
+  const {deriveNormalReleasePlan} = await import('../../scripts/release/reusable-workflow-guards.mjs');
+  const derive = (body = intent, migrationStatus = 'A') => deriveNormalReleasePlan({
+    commit,
+    readGit: args => {
+      if (args[0] === 'rev-parse') return Buffer.from(base);
+      if (args[0] === 'diff') return Buffer.from([migrationStatus, candidate.path, 'M', intentPath, ''].join('\0'));
+      if (args[0] === 'ls-tree') return Buffer.from(`100644 blob ${'c'.repeat(40)}\t${args[4]}\0`);
+      if (args[0] === 'show' && args[1] === `${commit}:${intentPath}`) return body;
+      throw new Error(`Unexpected git call: ${args.join(' ')}`);
+    },
+  });
+
+  const plan = derive();
+  assert.deepEqual(plan, {
+    kind: 'candidate',
+    candidateId: candidate.id,
+    expectedSha: candidate.sha256,
+    scope: 'staging-only',
+    autoPromote: false,
+    coordinatedWeb: false,
+    backendOnly: true,
+    webStaging: null,
+    candidate,
+  });
+
+  const prodIntent = Buffer.from(JSON.stringify({candidate: candidate.id, scope: 'production', backendOnly: true}));
+  assert.throws(() => derive(prodIntent), /NORMAL_RELEASE_TEST_ONLY_CANNOT_PROMOTE/);
+
+  const workflow = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  const verified = {authenticated_artifact_id: '123', sql_promotion_ledger_sha: 'd'.repeat(64)};
+  assert.equal(productionJobRuns(workflow, {
+    eventName: 'workflow_run',
+    candidate: candidate.id,
+    autoPromote: false,
+    outputs: verified,
+  }), false);
+  assert.equal(productionJobRuns(workflow, {
+    candidate: candidate.id,
+    target: 'production',
+    test: 'skipped',
+    verifyTest: 'skipped',
+  }), false);
+});
+
+test('openai-moderation-budget enforces FairSwapTest-only apply, prerequisites, and strict postflight', async () => {
+  const candidate = getCandidate('openai-moderation-budget');
+  const testDigest = 'e'.repeat(64);
+  const installedName = candidate.filename.slice(15, -4);
+  const prereqs = candidate.requiredLedgerVersionsByEnv.FairSwapTest.map(([version, name], idx) => ({
+    version,
+    name,
+    statementCount: idx + 1,
+    hasStatements: true,
+    statementsSha256: String(idx + 1).repeat(64),
+  }));
+
+  const makeRunner = ({missingVersion, wrongName, validPostflight = true} = {}) => {
+    let pushed = false;
+    const rows = prereqs
+      .filter(r => r.version !== missingVersion)
+      .map(r => (r.version === wrongName ? {...r, name: 'wrong_name'} : r));
+    const ledgerTable = () => {
+      const list = pushed
+        ? [...rows, {version: candidate.version, name: installedName, statementCount: 12, hasStatements: true, statementsSha256: testDigest}]
+        : rows;
+      return `LOCAL           | REMOTE          | TIME (UTC)\n----------------+-----------------+---------------------\n${list.map(r => `${r.version}  | ${r.version}  | 2026-12-08 00:00:00`).join('\n')}\n`;
+    };
+    return (cmd, args) => {
+      if (cmd === 'supabase' && args[0] === '--version') return '2.117.0\n';
+      if (cmd === 'supabase' && args[0] === '--help') return 'supabase help';
+      if (cmd === 'supabase' && args[0] === 'db' && args[1] === 'push' && args.includes('--help')) return '--yes --include-all';
+      if (cmd === 'supabase' && args.includes('init')) return '';
+      if (cmd === 'supabase' && args[0] === 'link') assert.fail('SQL-only release must use a direct database connection');
+      if (cmd === 'supabase' && args.includes('migration') && args.includes('fetch')) {
+        const ws = args[args.indexOf('--workdir') + 1];
+        mkdirSync(join(ws, 'supabase/migrations'), {recursive: true});
+        for (let i = 1; i <= 55; i++) {
+          writeFileSync(join(ws, 'supabase/migrations', `202601010000${String(i).padStart(2, '0')}_test.sql`), '-- test');
+        }
+        return '';
+      }
+      if (cmd === 'supabase' && args[0] === 'migration' && args[1] === 'list') return ledgerTable();
+      if (cmd === 'supabase' && args[0] === 'db' && args[1] === 'push') {
+        assert.ok(!missingVersion && !wrongName, 'prerequisite failures must stop before push');
+        if (args.includes('--dry-run')) return `Applying migration ${candidate.filename}...`;
+        pushed = true;
+        return 'Finished supabase db push.';
+      }
+      if (cmd === 'psql') {
+        const sql = args.at(-1);
+        if (sql.includes('current_database(), current_user')) return 'postgres|postgres';
+        if (sql.includes('schema_migrations')) {
+          const list = pushed
+            ? [...rows, {version: candidate.version, name: installedName, statementCount: 12, hasStatements: true, statementsSha256: testDigest}]
+            : rows;
+          return JSON.stringify(list);
+        }
+        assert.match(sql, /openai_moderation_budget_state/);
+        return JSON.stringify({
+          columns_present: true,
+          tables_rls_forced: validPostflight,
+          seed_state_present: true,
+          rpc_acl_least_privilege: true,
+        });
+      }
+      throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
+    };
+  };
+
+  const validPem = rootCertificates.find(p => {
+    const c = new X509Certificate(p);
+    return c.ca && Date.parse(c.validFrom) <= Date.now() && Date.parse(c.validTo) > Date.now();
+  });
+  const baseCtx = {
+    SUPABASE_ACCESS_TOKEN: 'sbp_mock',
+    CHAT_DATABASE_PASSWORD: 'pw',
+    CHAT_DB_POOLER_HOST: 'aws-0-ap-south-1.pooler.supabase.com',
+    CHAT_DB_SSL_ROOT_CERT_PEM: validPem,
+    TARGET: 'test',
+    GITHUB_SHA: 'a'.repeat(40),
+    GITHUB_RUN_ID: '1001',
+    GITHUB_RUN_ATTEMPT: '1',
+    REQUIRES_WEB_STAGING: 'false',
+  };
+
+  const dir = mkdtempSync(join(tmpdir(), 'openai-moderation-budget-release-'));
+  try {
+    await assert.rejects(
+      releaseReusable({
+        candidateId: candidate.id,
+        environment: 'FairSwapProd',
+        context: {...baseCtx, FAIRSWAP_PROD_DB_PASSWORD: 'pw', FAIRSWAP_PROD_PROJECT_REF: REFS.FairSwapProd},
+        receiptDir: dir,
+        runner: () => assert.fail('FairSwapProd must be rejected before any CLI invocation'),
+      }),
+      /REUSABLE_RELEASE_TEST_ONLY_CANDIDATE/
+    );
+
+    for (const [missingVersion] of candidate.requiredLedgerVersionsByEnv.FairSwapTest) {
+      await assert.rejects(
+        releaseReusable({
+          candidateId: candidate.id,
+          environment: 'FairSwapTest',
+          context: baseCtx,
+          receiptDir: dir,
+          runner: makeRunner({missingVersion}),
+        }),
+        /REUSABLE_RELEASE_OPENAI_MODERATION_BUDGET_PREREQUISITE_LEDGER_MISMATCH/
+      );
+    }
+
+    await assert.rejects(
+      releaseReusable({
+        candidateId: candidate.id,
+        environment: 'FairSwapTest',
+        context: baseCtx,
+        receiptDir: dir,
+        runner: makeRunner({validPostflight: false}),
+      }),
+      /REUSABLE_RELEASE_OPENAI_MODERATION_BUDGET_POSTFLIGHT_FAILED/
+    );
+
+    const receipt = await releaseReusable({
+      candidateId: candidate.id,
+      environment: 'FairSwapTest',
+      context: baseCtx,
+      receiptDir: dir,
+      runner: makeRunner({validPostflight: true}),
+    });
+    assert.equal(receipt.status, 'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED');
+    assert.equal(receipt.ledgerStatementsSha256, testDigest);
+    assert.equal(receipt.environment, 'FairSwapTest');
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
 });

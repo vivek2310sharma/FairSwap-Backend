@@ -18,7 +18,12 @@ import {
 import {
   processClaimedModerationJob,
   type ModerationJobOptions,
+  type ProcessModerationJobResult,
 } from "../_shared/azure-moderation-worker.ts";
+import {
+  DEFAULT_OPENAI_RPM_LIMIT,
+  DEFAULT_OPENAI_TPM_LIMIT,
+} from "../_shared/openai-moderation-adapter.ts";
 import { resolveModerationMode } from "../_shared/moderation-mode-selector.ts";
 import { resolveSecretKey } from "../_shared/supabase-keys";
 
@@ -29,7 +34,16 @@ declare const Deno: {
   serve(handler: (req: Request) => Promise<Response>): void;
 };
 
+function parseBoundedIntEnv(raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, parsed));
+}
+
 export async function processListingModerationHandler(req: Request): Promise<Response> {
+  const handlerStartedAt = Date.now();
+  const invocationDeadlineMs = handlerStartedAt + 45000;
   const getEnv = (k: string) => {
     if (typeof Deno !== "undefined" && Deno.env) {
       return Deno.env.get(k);
@@ -125,6 +139,18 @@ export async function processListingModerationHandler(req: Request): Promise<Res
   const googleCloudEndpoint = getEnv("GOOGLE_CLOUD_MODERATION_ENDPOINT");
   const googleCloudSecret = getEnv("GOOGLE_CLOUD_MODERATION_SECRET");
   const openAiApiKey = getEnv("OPENAI_API_KEY");
+  const openAiTpmLimit = parseBoundedIntEnv(
+    getEnv("OPENAI_TPM_LIMIT"),
+    DEFAULT_OPENAI_TPM_LIMIT,
+    500,
+    4500
+  );
+  const openAiRpmLimit = parseBoundedIntEnv(
+    getEnv("OPENAI_RPM_LIMIT"),
+    DEFAULT_OPENAI_RPM_LIMIT,
+    1,
+    30
+  );
 
   const needsAzure = selectedMode === "azure" || selectedMode === "dual_cloud";
   const needsGoogle = selectedMode === "google_cloud" || selectedMode === "dual_cloud";
@@ -154,6 +180,10 @@ export async function processListingModerationHandler(req: Request): Promise<Res
     googleCloudEndpoint,
     googleCloudSecret,
     openAiApiKey,
+    openAiTpmLimit,
+    openAiRpmLimit,
+    leaseSeconds: config.leaseSeconds,
+    invocationDeadlineMs,
   };
 
   // 3. Claim batch under transaction lock
@@ -166,10 +196,72 @@ export async function processListingModerationHandler(req: Request): Promise<Res
     return new Response(JSON.stringify({ error: claimError.message }), { status: 500 });
   }
 
-  // 4. Authoritatively process each claimed job with snapshotted mode
-  const results = [];
+  // 4. Authoritatively process each claimed job with snapshotted mode,
+  // deferring remaining claimed jobs immediately if OpenAI budget or invocation deadline is hit.
+  const results: ProcessModerationJobResult[] = [];
+  let deferredUntilMs: number | null = null;
+  let deferredReason = "OPENAI_BATCH_BUDGET_DEFERRED";
+  let staggerOffsetMs = 0;
+
   for (const job of (jobs as any[]) || []) {
-    results.push(await processClaimedModerationJob(job, supabase, jobOptions));
+    const remainingInvocationMs = invocationDeadlineMs - Date.now();
+    if (deferredUntilMs !== null || remainingInvocationMs < 8000) {
+      const targetMs =
+        Math.max(deferredUntilMs ?? Date.now() + 15000, Date.now() + 5000) + staggerOffsetMs;
+      staggerOffsetMs += 5000;
+      const reason =
+        deferredUntilMs !== null ? deferredReason : "INVOCATION_DEADLINE_APPROACHING";
+      const nextAttemptIso = new Date(targetMs).toISOString();
+
+      if (job?.request_id && job?.claim_token) {
+        const { data: deferData, error: deferErr } = await supabase.rpc(
+          "defer_moderation_request_for_budget",
+          {
+            p_request_id: job.request_id,
+            p_claim_token: job.claim_token,
+            p_next_attempt_at: nextAttemptIso,
+            p_reason: reason,
+            p_diagnostics: { batchDeferred: true },
+          }
+        );
+
+        if (deferErr || !deferData) {
+          results.push({
+            success: false,
+            error: `BATCH_DEFER_FAILED: ${deferErr?.message ?? "INVALID_RESPONSE"}`,
+          });
+        } else if ((deferData as any).status === "superseded") {
+          results.push({
+            success: false,
+            error: "LISTING_STATE_STALE_DURING_SCAN",
+          });
+        } else if ((deferData as any).deferred === true) {
+          results.push({
+            success: true,
+            decision: "deferred_for_budget",
+            deferred: true,
+            nextAttemptAt: String((deferData as any).next_attempt_at ?? nextAttemptIso),
+            reason: String((deferData as any).reason ?? reason),
+          });
+        } else {
+          results.push({
+            success: false,
+            error: String((deferData as any).reason ?? "BUDGET_DEFER_LIMIT_EXCEEDED"),
+          });
+        }
+        continue;
+      }
+    }
+
+    const res = await processClaimedModerationJob(job, supabase, jobOptions);
+    results.push(res);
+
+    if (res.deferred) {
+      const parsedNextMs = res.nextAttemptAt ? Date.parse(res.nextAttemptAt) : Number.NaN;
+      deferredUntilMs = Number.isFinite(parsedNextMs) ? parsedNextMs : Date.now() + 15000;
+      deferredReason = res.reason ?? "OPENAI_BUDGET_DEFERRED";
+      staggerOffsetMs = 5000;
+    }
   }
 
   return new Response(
