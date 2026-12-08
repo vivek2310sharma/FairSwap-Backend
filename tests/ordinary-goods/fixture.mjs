@@ -46,3 +46,43 @@ export async function setupOrdinaryGoodsFixture(exec, {beforeV3, providerNeutral
     await migrate(base+"unified-publishing-v3/supabase/migrations/20261122213157_v3_provider_neutral_activation.sql");
   }
 }
+
+// Exercise the historical authorization and lifecycle functions against fixture rows.
+export async function setupReviewedApprovalFixture(exec) {
+  const migrateFunction = async (path, name) => {
+    const source = readFileSync(`supabase/migrations/${path}.sql`, "utf8");
+    const start = source.indexOf(`CREATE OR REPLACE FUNCTION ${name}(`);
+    const end = source.indexOf("$$;", start);
+    if (start < 0 || end < 0) throw new Error(`Fixture function missing: ${name}`);
+    await exec(source.slice(start, end + 3));
+  };
+  await exec(`
+    create type public.account_status_enum as enum ('active','suspended');
+    create table public.staff_roles (user_id uuid primary key references auth.users, role public.staff_role_enum);
+    create table public.user_accounts (
+      user_id uuid primary key references auth.users, account_status public.account_status_enum,
+      terms_version text, privacy_policy_version text, acceptable_use_version text,
+      minimum_age_confirmed int, age_confirmed_at timestamptz
+    );
+    create table public.policy_acceptance_records (like public.user_accounts);
+    create or replace function auth.jwt() returns jsonb language sql stable as $$
+      select jsonb_build_object('role',current_setting('role',true),'aal',current_setting('request.fixture_aal',true))
+    $$;
+    create table public.fixture_audit (action text, target uuid, details jsonb);
+    create or replace function app_security.log_audit_event(text,text,uuid,jsonb)
+      returns void language sql as $$insert into public.fixture_audit values ($1,$3,$4)$$;
+    alter table public.listings add column sold_at timestamptz;
+  `);
+  await migrateFunction("20260914000002_create_staff_and_security", "app_security.is_active_staff_aal2");
+  await migrateFunction("20260918000021_policy_reacceptance_records", "app_security.has_current_policy_acceptance");
+  await migrateFunction("20260914000008_create_listing_rpcs", "app_security.impl_seller_transition_listing");
+  await migrateFunction("20260914000008_create_listing_rpcs", "public.seller_transition_listing");
+  await migrateFunction("20260914000005_create_listings", "public.handle_listing_before_update");
+  await exec(`
+    grant execute on function app_security.impl_seller_transition_listing(uuid,text) to authenticated;
+    revoke all on function public.seller_transition_listing(uuid,text) from public;
+    grant execute on function public.seller_transition_listing(uuid,text) to authenticated;
+    create trigger trg_listings_before_update before update on public.listings
+      for each row execute function public.handle_listing_before_update();
+  `);
+}

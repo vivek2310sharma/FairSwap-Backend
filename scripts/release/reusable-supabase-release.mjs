@@ -204,7 +204,7 @@ export function verifyMobileCatalogueTestReceipt(receipt, context, candidateId =
 export function verifySqlPromotionReceipt(receipt, context, candidate, scope = candidate.verifiedSqlPromotion,
   error = 'REUSABLE_RELEASE_SQL_PROMOTION_TEST_RECEIPT_INVALID') {
   const digest = receipt?.ledgerStatementsSha256;
-  const resumed = (Boolean(candidate.verifiedSqlPromotion) || candidate.id === 'saved-searches-v1') && receipt?.status === 'ALREADY_APPLIED_VERIFIED';
+  const resumed = (Boolean(candidate.verifiedSqlPromotion) || candidate.orderedSql) && receipt?.status === 'ALREADY_APPLIED_VERIFIED';
   const pending = resumed ? [] : [candidate.filename];
   if (!scope || !/^[a-f0-9]{40}$/.test(context.GITHUB_SHA ?? '') ||
       !/^[1-9]\d*$/.test(context.GITHUB_RUN_ID ?? '') ||
@@ -405,6 +405,24 @@ ${probe}
 COMMIT;`,
       psqlUrl, env, runner, 'postflight_sql').trim();
     if (status !== 'secure') throw new Error('FS01_POSTFLIGHT_FAILED');
+    return {status: 'verified'};
+  }
+  if (candidate.id === 'ordinary-goods-manual-approval') {
+    const verified = psqlQuery(`begin read only;
+      set local statement_timeout = '15s';
+      select exists (
+        select 1 from pg_catalog.pg_class c
+        where c.oid = pg_catalog.to_regclass('app_security.ordinary_goods_manual_approvals')
+          and c.relrowsecurity and c.relforcerowsecurity
+          and pg_catalog.strpos(pg_catalog.pg_get_functiondef(
+            'app_security.impl_moderate_listing_reviewed(uuid,text,text,integer,public.listing_status_enum)'::regprocedure
+          ), 'INSERT INTO app_security.ordinary_goods_manual_approvals') > 0
+          and pg_catalog.strpos(pg_catalog.pg_get_functiondef(
+            'app_security.ordinary_goods_listing_guard_v3()'::regprocedure
+          ), 'receipt_id = manual_receipt') > 0
+      )::text;
+      commit;`, psqlUrl, env, runner, 'postflight_sql').trim();
+    if (verified !== 'true') throw new Error('ORDINARY_GOODS_MANUAL_APPROVAL_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
   if (candidate.id === 'saved-searches-v1') {
@@ -1941,7 +1959,7 @@ export async function releaseReusable({
     // 2. Post Ad uses one project-bound, verify-full Session pooler URL for
     // history, dry run, apply and postflight. No unrelated Management API
     // link permissions are needed. New SQL-only candidates reuse the same path.
-    const directDatabase = candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity || databaseParity || gateway || sqlPromotion || unifiedAuth || candidateId === 'saved-searches-v1';
+    const directDatabase = candidate.postAdQualityRelease || candidate.postAdFamilyPhotoParity || databaseParity || gateway || sqlPromotion || unifiedAuth || candidate.orderedSql;
     const historyTarget = directDatabase ? ['--db-url', psqlUrl] : ['--linked'];
     if (directDatabase) {
       phase = 'connection_preflight';
@@ -1978,10 +1996,10 @@ export async function releaseReusable({
     // statements hash is carried Test -> Production through the receipts.
     const v3 = Boolean(candidate.unifiedPublishingV3) || v3IdentityPrerequisite || candidate.canonicalFamilyChooser === true || candidate.remainingCategoriesLaunch === true || candidate.postAdQualityRelease === true || candidate.postAdFamilyPhotoParity === true || coordinatedBatchPhotoEdits || databaseParity;
     const idv = idvDigilocker || idvDigilockerV2 || idvRequired || idvAcr || idvRequest || idvProd;
-    const savedSearches = candidate.id === 'saved-searches-v1';
-    const pinned = sqlPromotion || gateway || v3 || tablets || wearables || mobileCatalogue || listingValidity || taxonomy || catalogueUpdate || idv || unifiedAuth || savedSearches;
-    const ordered = sqlPromotion || gateway || v3 || candidate.strict || mobileCatalogue || listingValidity || taxonomy || idv || accountSecurityEmail || unifiedAuth || savedSearches;
-    const label = unifiedAuth ? 'UNIFIED_AUTH' : savedSearches ? 'SAVED_SEARCHES_V1' : sqlPromotion ? 'SQL_PROMOTION' : gateway ? 'COMMUNICATION_GATEWAY' : v3 ? 'V3' : idvProd ? 'IDV_DIGILOCKER_PROD' : idvRequest ? 'IDV_DIGILOCKER_REQUEST' : idvAcr ? 'IDV_DIGILOCKER_ACR' : idvRequired ? 'IDV_DIGILOCKER_REQUIRED' : idvDigilockerV2 ? 'IDV_DIGILOCKER_V2' : idvDigilocker ? 'IDV_DIGILOCKER' : taxonomy ? 'TAXONOMY' : listingValidity ? 'LISTING_VALIDITY' : mobileCatalogue ? 'MOBILE_CATALOGUE' : wearables ? 'WEARABLES' : 'TABLETS';
+    const orderedSql = candidate.orderedSql;
+    const pinned = sqlPromotion || gateway || v3 || tablets || wearables || mobileCatalogue || listingValidity || taxonomy || catalogueUpdate || idv || unifiedAuth || orderedSql;
+    const ordered = sqlPromotion || gateway || v3 || candidate.strict || mobileCatalogue || listingValidity || taxonomy || idv || accountSecurityEmail || unifiedAuth || orderedSql;
+    const label = unifiedAuth ? 'UNIFIED_AUTH' : orderedSql ? candidate.id.toUpperCase().replaceAll('-', '_') : sqlPromotion ? 'SQL_PROMOTION' : gateway ? 'COMMUNICATION_GATEWAY' : v3 ? 'V3' : idvProd ? 'IDV_DIGILOCKER_PROD' : idvRequest ? 'IDV_DIGILOCKER_REQUEST' : idvAcr ? 'IDV_DIGILOCKER_ACR' : idvRequired ? 'IDV_DIGILOCKER_REQUIRED' : idvDigilockerV2 ? 'IDV_DIGILOCKER_V2' : idvDigilocker ? 'IDV_DIGILOCKER' : taxonomy ? 'TAXONOMY' : listingValidity ? 'LISTING_VALIDITY' : mobileCatalogue ? 'MOBILE_CATALOGUE' : wearables ? 'WEARABLES' : 'TABLETS';
     const foundationVersion = wearables ? '20261104120000' : '20261102165946';
     const readLedger = () => readTabletsLedger(sql => psqlQuery(sql, psqlUrl, env, runner, 'ledger_sql'));
     let catalogueBefore;
@@ -2029,7 +2047,7 @@ export async function releaseReusable({
       idvInstalledAttestation = true;
     } else if (pinned) {
       // Receipt recovery requires independently pinned CLI statements.
-      if (isAlreadyApplied && !sqlPromotion && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !specialistPhotoFirst && !fs01Any && !coordinatedBatchPhotoEdits && !savedSearches)
+      if (isAlreadyApplied && !sqlPromotion && !candidate.canonicalFamilyChooser && !candidate.remainingCategoriesLaunch && !specialistPhotoFirst && !fs01Any && !coordinatedBatchPhotoEdits && !orderedSql)
         throw new Error(`REUSABLE_RELEASE_${label}_ALREADY_RECORDED`);
       ledgerBefore = readLedger();
       if (fs01Any) {
@@ -2053,20 +2071,20 @@ COMMIT;`,
             (candidate.statementsSha256 && installed.statementsSha256 !== candidate.statementsSha256) || ledgerBefore.length !== beforeRemote.size ||
             ledgerBefore.some(row => !beforeRemote.has(row.version)))
           throw new Error(sqlPromotion ? 'REUSABLE_RELEASE_SQL_PROMOTION_RECORDED_LEDGER_MISMATCH' :
-            savedSearches ? 'SAVED_SEARCHES_V1_RECORDED_LEDGER_MISMATCH' :
+            orderedSql ? `REUSABLE_RELEASE_${label}_RECORDED_LEDGER_MISMATCH` :
             coordinatedBatchPhotoEdits ? 'FS15_RECORDED_LEDGER_MISMATCH' :
             specialistPhotoFirst ? 'SPECIALIST_PHOTO_FIRST_RECORDED_LEDGER_MISMATCH' : candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_RECORDED_LEDGER_MISMATCH' : 'FAMILY_CHOOSER_RECORDED_LEDGER_MISMATCH');
-        if (savedSearches) {
+        if (orderedSql) {
           for (const [version, expectedName] of candidate.requiredLedgerVersionsByEnv?.[environment] ?? []) {
             const row = ledgerBefore.find(entry => entry.version === version);
             if (!row?.hasStatements || row.name !== expectedName)
-              throw new Error('REUSABLE_RELEASE_SAVED_SEARCHES_V1_PREREQUISITE_LEDGER_MISMATCH');
+              throw new Error(`REUSABLE_RELEASE_${label}_PREREQUISITE_LEDGER_MISMATCH`);
           }
         }
         ledgerStatementsSha256 = installed.statementsSha256;
-        if (environment === 'FairSwapProd' && ledgerStatementsSha256 !== (sqlPromotion ? sqlTestLedger : savedSearches ? context.TABLETS_CANDIDATE_LEDGER_SHA : familyTestLedger))
+        if (environment === 'FairSwapProd' && ledgerStatementsSha256 !== (sqlPromotion ? sqlTestLedger : orderedSql ? context.TABLETS_CANDIDATE_LEDGER_SHA : familyTestLedger))
           throw new Error(sqlPromotion ? 'REUSABLE_RELEASE_SQL_PROMOTION_TEST_LEDGER_MISMATCH' :
-            savedSearches ? 'SAVED_SEARCHES_V1_TEST_LEDGER_MISMATCH' :
+            orderedSql ? `REUSABLE_RELEASE_${label}_TEST_LEDGER_MISMATCH` :
             coordinatedBatchPhotoEdits ? 'FS15_TEST_LEDGER_MISMATCH' :
             specialistPhotoFirst ? 'SPECIALIST_PHOTO_FIRST_TEST_LEDGER_MISMATCH' : candidate.remainingCategoriesLaunch ? 'REMAINING_CATEGORIES_TEST_LEDGER_MISMATCH' : 'FAMILY_CHOOSER_TEST_LEDGER_MISMATCH');
       } else {
@@ -2176,7 +2194,7 @@ COMMIT;`,
     if (idvInstalledAttestation) {
       status = 'ALREADY_INSTALLED_VERIFIED';
       dryRunPending = [];
-    } else if ((environment === 'FairSwapTest' || sqlPromotion || candidate.strict || accountSecurityEmail || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || specialistPhotoFirst || fs01Any || coordinatedBatchPhotoEdits || savedSearches) && isAlreadyApplied) {
+    } else if ((environment === 'FairSwapTest' || sqlPromotion || candidate.strict || accountSecurityEmail || candidate.canonicalFamilyChooser || candidate.remainingCategoriesLaunch || specialistPhotoFirst || fs01Any || coordinatedBatchPhotoEdits || orderedSql) && isAlreadyApplied) {
       // Support resumption for FairSwapTest if already applied: verify ledger, exact SQL hash, and postflight
       phase = 'postflight';
       const postflightResult = await verifyRemotePostflight(environment, candidateId, psqlUrl, env, runner, catalogueBefore);
@@ -2345,7 +2363,7 @@ COMMIT;`,
       postflightVerified: true,
       ...((fs01Any || coordinatedBatchPhotoEdits) ? {postflightScope: candidate.id, releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT} : {}),
       ...(accountSecurityEmail ? {postflightScope:'confirmed-signup-security-email-rls-and-queue'} : {}),
-      ...(savedSearches ? {
+      ...(orderedSql ? {
         postflightScope: candidate.id,
         releaseWorkflowAttempt: context.GITHUB_RUN_ATTEMPT,
         ...(environment === 'FairSwapProd' ? {testLedgerStatementsSha256: context.TABLETS_CANDIDATE_LEDGER_SHA} : {})

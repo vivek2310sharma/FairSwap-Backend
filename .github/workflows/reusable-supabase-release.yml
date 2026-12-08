@@ -734,7 +734,7 @@ jobs:
 
       - name: Verify SQL candidate Test postflight receipt
         id: sql_promotion_proof
-        if: ${{ (github.event_name == 'workflow_run' && (needs.verify.outputs.candidate_id == 'backend-cleanup-v1' || needs.verify.outputs.candidate_id == 'post-ad-database-parity-v1' || needs.verify.outputs.candidate_id == 'communication-gateway-v1' || needs.verify.outputs.candidate_id == 'communication-gateway-v2' || needs.verify.outputs.candidate_id == 'backend-trigger-acl-v1' || needs.verify.outputs.candidate_id == 'idv-revocation-read-cleanup-v1' || needs.verify.outputs.candidate_id == 'moderation-v2-retirement-v1' || needs.verify.outputs.candidate_id == 'unified-auth-v1' || needs.verify.outputs.candidate_id == 'saved-searches-v1')) || inputs.candidate == 'backend-cleanup-v1' || inputs.candidate == 'post-ad-database-parity-v1' || inputs.candidate == 'communication-gateway-v1' || inputs.candidate == 'communication-gateway-v2' || inputs.candidate == 'backend-trigger-acl-v1' || inputs.candidate == 'idv-revocation-read-cleanup-v1' || inputs.candidate == 'moderation-v2-retirement-v1' || inputs.candidate == 'unified-auth-v1' || inputs.candidate == 'saved-searches-v1' }}
+        if: ${{ (github.event_name == 'workflow_run' && (needs.verify.outputs.candidate_id == 'backend-cleanup-v1' || needs.verify.outputs.candidate_id == 'post-ad-database-parity-v1' || needs.verify.outputs.candidate_id == 'communication-gateway-v1' || needs.verify.outputs.candidate_id == 'communication-gateway-v2' || needs.verify.outputs.candidate_id == 'backend-trigger-acl-v1' || needs.verify.outputs.candidate_id == 'idv-revocation-read-cleanup-v1' || needs.verify.outputs.candidate_id == 'moderation-v2-retirement-v1' || needs.verify.outputs.candidate_id == 'unified-auth-v1' || needs.verify.outputs.candidate_id == 'saved-searches-v1' || needs.verify.outputs.candidate_id == 'ordinary-goods-manual-approval')) || inputs.candidate == 'backend-cleanup-v1' || inputs.candidate == 'post-ad-database-parity-v1' || inputs.candidate == 'communication-gateway-v1' || inputs.candidate == 'communication-gateway-v2' || inputs.candidate == 'backend-trigger-acl-v1' || inputs.candidate == 'idv-revocation-read-cleanup-v1' || inputs.candidate == 'moderation-v2-retirement-v1' || inputs.candidate == 'unified-auth-v1' || inputs.candidate == 'saved-searches-v1' || inputs.candidate == 'ordinary-goods-manual-approval' }}
         env:
           CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
         run: |
@@ -747,7 +747,7 @@ jobs:
           const receipt = JSON.parse(readFileSync(`test-evidence/${id}-fairswaptest.json`, 'utf8'));
           const digest = id === 'post-ad-database-parity-v1'
             ? verifySqlPromotionReceipt(receipt, process.env, getCandidate(id), id, 'POST_AD_DATABASE_PARITY_TEST_RECEIPT_INVALID')
-            : (id === 'communication-gateway-v1' || id === 'communication-gateway-v2' || id === 'saved-searches-v1')
+            : (id === 'communication-gateway-v1' || id === 'communication-gateway-v2' || getCandidate(id).orderedSql)
               ? verifySqlPromotionReceipt(receipt, process.env, getCandidate(id), id)
               : verifySqlPromotionReceipt(receipt, process.env, getCandidate(id));
           appendFileSync(process.env.GITHUB_OUTPUT, `ledger_sha=${digest}\n`);
@@ -908,7 +908,7 @@ jobs:
       (needs.verify.outputs.candidate_id != 'backend-trigger-acl-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (needs.verify.outputs.candidate_id != 'moderation-v2-retirement-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (needs.verify.outputs.candidate_id != 'unified-auth-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
-      (needs.verify.outputs.candidate_id != 'saved-searches-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
+      ((needs.verify.outputs.candidate_id != 'saved-searches-v1' && needs.verify.outputs.candidate_id != 'ordinary-goods-manual-approval') || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (needs.verify.outputs.candidate_id != 'idv-revocation-read-cleanup-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (needs.verify.outputs.candidate_id != 'v3-provider-neutral-activation' || needs.verify_test.outputs.correction_ledger_sha != '') &&
       (needs.verify.outputs.candidate_id != 'mobile-catalogue-india-v1' || needs.verify_test.outputs.mobile_catalogue_ledger_sha != '') &&
@@ -929,7 +929,7 @@ jobs:
       (inputs.candidate != 'backend-trigger-acl-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'moderation-v2-retirement-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'unified-auth-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
-      (inputs.candidate != 'saved-searches-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
+      ((inputs.candidate != 'saved-searches-v1' && inputs.candidate != 'ordinary-goods-manual-approval') || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'idv-revocation-read-cleanup-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (inputs.candidate != 'v3-provider-neutral-activation' || needs.verify_test.outputs.correction_ledger_sha != '') &&
       (inputs.candidate != 'mobile-catalogue-india-v1' || needs.verify_test.outputs.mobile_catalogue_ledger_sha != '') &&
@@ -939,7 +939,7 @@ jobs:
       (inputs.candidate != 'listing-validity-365' || needs.verify_test.outputs.listing_validity_ledger_sha != '') &&
       (inputs.candidate != 'taxonomy-v2-foundation' || needs.verify_test.outputs.taxonomy_ledger_sha != '') &&
       (inputs.candidate != 'taxonomy-v2-catalogue' || needs.verify_test.outputs.taxonomy_ledger_sha != '')) ||
-      (inputs.target == 'production' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped' && inputs.candidate != 'v3-provider-neutral-activation' && inputs.candidate != 'mobile-catalogue-india-v1' && inputs.candidate != 'idv-digilocker-v1' && inputs.candidate != 'idv-digilocker-oidc-v2' && inputs.candidate != 'idv-digilocker-prod-parity' && inputs.candidate != 'backend-cleanup-v1' && inputs.candidate != 'backend-trigger-acl-v1' && inputs.candidate != 'moderation-v2-retirement-v1' && inputs.candidate != 'unified-auth-v1' && inputs.candidate != 'idv-revocation-read-cleanup-v1' && inputs.candidate != 'listing-moderation-worker-v1' && inputs.candidate != 'communication-gateway-worker-v1' && inputs.candidate != 'post-ad-database-parity-v1' && inputs.candidate != 'communication-gateway-v1' && inputs.candidate != 'communication-gateway-v2' && inputs.candidate != 'listing-validity-365' && inputs.candidate != 'taxonomy-v2-foundation' && inputs.candidate != 'taxonomy-v2-catalogue') ||
+      (inputs.target == 'production' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped' && inputs.candidate != 'v3-provider-neutral-activation' && inputs.candidate != 'mobile-catalogue-india-v1' && inputs.candidate != 'idv-digilocker-v1' && inputs.candidate != 'idv-digilocker-oidc-v2' && inputs.candidate != 'idv-digilocker-prod-parity' && inputs.candidate != 'backend-cleanup-v1' && inputs.candidate != 'backend-trigger-acl-v1' && inputs.candidate != 'moderation-v2-retirement-v1' && inputs.candidate != 'unified-auth-v1' && inputs.candidate != 'idv-revocation-read-cleanup-v1' && inputs.candidate != 'listing-moderation-worker-v1' && inputs.candidate != 'communication-gateway-worker-v1' && inputs.candidate != 'post-ad-database-parity-v1' && inputs.candidate != 'communication-gateway-v1' && inputs.candidate != 'communication-gateway-v2' && inputs.candidate != 'listing-validity-365' && inputs.candidate != 'taxonomy-v2-foundation' && inputs.candidate != 'taxonomy-v2-catalogue' && inputs.candidate != 'ordinary-goods-manual-approval') ||
       (inputs.target == 'adopt' && inputs.candidate == 'accessories-v1-foundation' && needs.test.result == 'skipped' && needs.verify_test.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     permissions:
@@ -1164,7 +1164,7 @@ jobs:
           ACCESSORIES_RECOVERED_FOUNDATION_SHA: ${{ needs.verify.outputs.accessories_recovered_foundation_sha }}
           TARGET: ${{ github.event_name == 'workflow_run' && 'test' || inputs.target }}
           TABLETS_FOUNDATION_LEDGER_SHA: ${{ needs.verify.outputs.foundation_ledger_sha }}
-          TABLETS_CANDIDATE_LEDGER_SHA: ${{ needs.verify.outputs.candidate_id == 'saved-searches-v1' && needs.verify_test.outputs.sql_promotion_ledger_sha || needs.verify.outputs.candidate_ledger_sha }}
+          TABLETS_CANDIDATE_LEDGER_SHA: ${{ (needs.verify.outputs.candidate_id == 'saved-searches-v1' || needs.verify.outputs.candidate_id == 'ordinary-goods-manual-approval') && needs.verify_test.outputs.sql_promotion_ledger_sha || needs.verify.outputs.candidate_ledger_sha }}
           CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
           APPROVED_SHA: ${{ github.event_name == 'workflow_run' && github.sha || inputs.approved_sha }}
           EXPECTED_SHA: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.expected_sha || inputs.expected_candidate_sha256 }}
