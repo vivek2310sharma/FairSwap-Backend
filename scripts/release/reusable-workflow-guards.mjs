@@ -12,6 +12,8 @@ const BACKEND_REPO = `${OWNER}/FairSwap-Backend`;
 const WEB_REPO = `${OWNER}/FairSwap-Web`;
 const WORKFLOW_REF = `${BACKEND_REPO}/.github/workflows/reusable-supabase-release.yml@refs/heads/main`;
 const SHA40 = /^[a-f0-9]{40}$/;
+// Bounded scan of the authenticated pull request metadata of this repository.
+const REVIEWED_MERGE_PULL_PAGES = 10;
 
 function requireGuard(condition, code) {
   if (!condition) throw new Error(code);
@@ -51,6 +53,15 @@ function requireImmutableTreeEntry(readGit, commit, file) {
     'NORMAL_RELEASE_TREE_ENTRY_INVALID'
   );
 }
+
+// The reviewed release must be exactly one merged pull request of this
+// repository into main whose merge commit is the released commit.
+const reviewedMergePulls = (pulls, sha) => (Array.isArray(pulls) ? pulls : []).filter(pr =>
+  pr?.base?.ref === 'main' &&
+  pr?.base?.repo?.full_name === BACKEND_REPO &&
+  pr?.head?.repo?.full_name === BACKEND_REPO &&
+  pr?.merge_commit_sha === sha &&
+  pr?.merged_at);
 
 export function deriveNormalReleasePlan({commit, readGit, repoRoot = process.cwd()}) {
   requireGuard(SHA40.test(commit ?? ''), 'NORMAL_RELEASE_BAD_COMMIT');
@@ -101,9 +112,37 @@ export function deriveNormalReleasePlan({commit, readGit, repoRoot = process.cwd
       readGit(['show', `${commit}:${candidate.path}`])), 'NORMAL_RELEASE_SAVED_SEARCHES_RETRY_BYTES_MISMATCH');
     allMatched.push(candidate);
   }
+  // One-time recovery of reviewed #229: the Test release stopped at the
+  // reviewed-merge evidence check, before any migration fetch or apply. The
+  // corrected PR must be the immediate successor of the reviewed #229 merge,
+  // with the unchanged reviewed migration, the unchanged moderation worker
+  // bundle, the unchanged release candidate and the unchanged staging-only
+  // intent, and only the reviewed release integration files. Do not
+  // generalize this to old releases.
+  const moderationBudgetBase = 'aa3c77c681ba49a34a8c1985f80c0d96874e82a0';
+  const moderationBudgetFiles = [
+    intentPath,
+    'scripts/release/reusable-workflow-guards.mjs',
+    'tests/release/reusable-supabase-release.test.mjs',
+  ];
+  const retryModerationBudget = allMatched.length === 0 && base === moderationBudgetBase &&
+    files.size === moderationBudgetFiles.length && moderationBudgetFiles.every(path => files.get(path) === 'M');
+  if (retryModerationBudget) {
+    const prior = JSON.parse(readGit(['show', `${base}:${intentPath}`]).toString('utf8'));
+    const {sourceCommit, ...retryIntent} = JSON.parse(readGit(['show', `${commit}:${intentPath}`]).toString('utf8'));
+    requireGuard(sourceCommit === base && prior.candidate === 'openai-moderation-budget' &&
+      prior.scope === 'staging-only' && prior.backendOnly === true &&
+      JSON.stringify(retryIntent) === JSON.stringify(prior), 'NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH');
+    const candidate = CANDIDATES['openai-moderation-budget'];
+    requireImmutableTreeEntry(readGit, base, candidate.path);
+    requireImmutableTreeEntry(readGit, base, intentPath);
+    requireGuard(readGit(['show', `${base}:${candidate.path}`]).equals(
+      readGit(['show', `${commit}:${candidate.path}`])), 'NORMAL_RELEASE_MODERATION_BUDGET_RETRY_BYTES_MISMATCH');
+    allMatched.push(candidate);
+  }
   if (allMatched.length === 1) {
     const candidate = allMatched[0];
-    requireGuard(retrySavedSearches || files.get(candidate.path) === 'A', 'NORMAL_RELEASE_MODIFIED_CANDIDATE_FORBIDDEN');
+    requireGuard(retrySavedSearches || retryModerationBudget || files.get(candidate.path) === 'A', 'NORMAL_RELEASE_MODIFIED_CANDIDATE_FORBIDDEN');
     requireGuard(
       ![...files.keys()].some(path => path !== candidate.path &&
         /^supabase\/forward-migrations\/.*\/\d{14}_[^/]+\.sql$/.test(path)),
@@ -169,22 +208,40 @@ export function deriveNormalReleasePlan({commit, readGit, repoRoot = process.cwd
 export async function requireReviewedMainMerge(env, fetcher = fetch) {
   requireGuard(typeof env.GITHUB_TOKEN === 'string' && env.GITHUB_TOKEN.length > 0, 'NORMAL_RELEASE_TOKEN_MISSING');
   requireGuard(SHA40.test(env.GITHUB_SHA ?? ''), 'NORMAL_RELEASE_BAD_COMMIT');
-  const response = await fetcher(`https://api.github.com/repos/${BACKEND_REPO}/commits/${env.GITHUB_SHA}/pulls?per_page=100`, {
-    redirect: 'error',
-    signal: AbortSignal.timeout(8000),
-    headers: {authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json'},
-  });
-  requireGuard(response.ok, 'NORMAL_RELEASE_GITHUB_EVIDENCE_UNAVAILABLE');
-  const pulls = await response.json();
-  requireGuard(
-    Array.isArray(pulls) &&
-    pulls.filter(pr => pr.base?.ref === 'main' &&
-      pr.base?.repo?.full_name === BACKEND_REPO &&
-      pr.head?.repo?.full_name === BACKEND_REPO &&
-      pr.merge_commit_sha === env.GITHUB_SHA &&
-      pr.merged_at).length === 1,
-    'NORMAL_RELEASE_REVIEWED_MERGE_REQUIRED'
-  );
+  const request = async path => {
+    const response = await fetcher(`https://api.github.com/repos/${BACKEND_REPO}${path}`, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+      headers: {authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json'},
+    });
+    requireGuard(response.ok, 'NORMAL_RELEASE_GITHUB_EVIDENCE_UNAVAILABLE');
+    return response.json();
+  };
+  const associated = await request(`/commits/${env.GITHUB_SHA}/pulls?per_page=100`);
+  requireGuard(Array.isArray(associated), 'NORMAL_RELEASE_REVIEWED_MERGE_REQUIRED');
+  const associatedMatches = reviewedMergePulls(associated, env.GITHUB_SHA);
+  if (associatedMatches.length === 1) return;
+  // More than one associated pull request is ambiguous and fails closed.
+  requireGuard(associatedMatches.length === 0, 'NORMAL_RELEASE_REVIEWED_MERGE_REQUIRED');
+  // The GitHub commit -> pull request association can still be incomplete for a
+  // freshly created merge commit. Resolve the same evidence from the
+  // authenticated pull request metadata of this repository instead. The
+  // accepted evidence is unchanged: one merged pull request of this repository
+  // into main whose merge commit is exactly the released commit. Missing,
+  // mismatched or ambiguous evidence still fails closed.
+  const listed = [];
+  for (let page = 1; page <= REVIEWED_MERGE_PULL_PAGES; page++) {
+    const pulls = await request(`/pulls?state=closed&base=main&per_page=100&sort=updated&direction=desc&page=${page}`);
+    requireGuard(Array.isArray(pulls), 'NORMAL_RELEASE_GITHUB_EVIDENCE_UNAVAILABLE');
+    listed.push(...pulls);
+    const matches = reviewedMergePulls(listed, env.GITHUB_SHA);
+    if (matches.length > 0) {
+      requireGuard(matches.length === 1, 'NORMAL_RELEASE_REVIEWED_MERGE_REQUIRED');
+      return;
+    }
+    if (pulls.length < 100) break;
+  }
+  throw new Error('NORMAL_RELEASE_REVIEWED_MERGE_REQUIRED');
 }
 
 export async function verifyNormalWorkflowRunContext(env, event, fetcher = fetch) {
