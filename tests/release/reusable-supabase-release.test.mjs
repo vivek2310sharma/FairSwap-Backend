@@ -74,6 +74,7 @@ test('moderation worker promotes only verified source, authentication and flags 
   let corrupt = false;
   let runtimeProbe = 'valid';
   let runtimeCalls = 0;
+  let previousBundleHash = '7bb3cbfda7a62abd4ddfdd8a63a51b862cc4af83bac4b790580a01606a54e016';
   const fetcher = async (url, options) => {
     if (url === `https://${projectRef}.supabase.co/functions/v1/${MODERATION_WORKER}`) {
       assert.equal(options.method, 'POST');
@@ -124,7 +125,7 @@ test('moderation worker promotes only verified source, authentication and flags 
     return Response.json({
       slug: MODERATION_WORKER, status: 'ACTIVE', version: deployed ? 51 : 50, verify_jwt: jwt, import_map: true,
       entrypoint_path: prefix + MODERATION_ENTRY, import_map_path: prefix + MODERATION_IMPORT_MAP,
-      ezbr_sha256: deployed ? 'a'.repeat(64) : 'a1007e9d6c9286cbcf7d9caa75e9fdaa62e3273e3414df4d2b7016e5583cffdd',
+      ezbr_sha256: deployed ? 'a'.repeat(64) : previousBundleHash,
     });
   };
   const runner = (command, args, env) => {
@@ -143,6 +144,12 @@ test('moderation worker promotes only verified source, authentication and flags 
   jwt = true;
   await assert.rejects(releaseReusable(options), /METADATA_INVALID/);
   jwt = false;
+  // The retired Test predecessor pin and arbitrary drift must both fail before upload.
+  for (const hash of ['a1007e9d6c9286cbcf7d9caa75e9fdaa62e3273e3414df4d2b7016e5583cffdd', 'c'.repeat(64)]) {
+    previousBundleHash = hash;
+    await assert.rejects(releaseReusable(options), /MODERATION_WORKER_UNREVIEWED_HOSTED_BUNDLE/);
+  }
+  previousBundleHash = '7bb3cbfda7a62abd4ddfdd8a63a51b862cc4af83bac4b790580a01606a54e016';
   assert.equal(uploads, 0);
   corrupt = true;
   await assert.rejects(releaseReusable(options), /POSTFLIGHT_BUNDLE_MISMATCH/);
@@ -8209,23 +8216,24 @@ test('reviewed main merge evidence rejects missing, mismatched and ambiguous pul
 
 test('openai-moderation-budget (#229) recovery is bound to the exact reviewed merge, unchanged SQL and staging-only intent', async () => {
   const {deriveNormalReleasePlan} = await import('../../scripts/release/reusable-workflow-guards.mjs');
-  const base = 'aa3c77c681ba49a34a8c1985f80c0d96874e82a0';
+  const base = '26f4ff4e9f1e4853edef77975f07a6f9745dc00e';
   const commit = 'a'.repeat(40);
   const candidate = getCandidate('openai-moderation-budget');
   const intentPath = 'releases/routine-test.json';
-  const original = {candidate: candidate.id, scope: 'staging-only', backendOnly: true};
+  const original = {candidate: candidate.id, scope: 'staging-only', backendOnly: true,
+    sourceCommit: 'aa3c77c681ba49a34a8c1985f80c0d96874e82a0'};
   const recovery = {...original, sourceCommit: base};
-  const files = [intentPath, 'scripts/release/reusable-workflow-guards.mjs',
+  const files = [intentPath, 'scripts/release/reusable-supabase-release.mjs', 'scripts/release/reusable-workflow-guards.mjs',
     'tests/release/reusable-supabase-release.test.mjs'];
   const sql = readFileSync(candidate.path);
-  const run = ({parent = base, next = recovery, changes = files.map(path => ['M', path]),
+  const run = ({parent = base, previous = original, next = recovery, changes = files.map(path => ['M', path]),
     candidateBytes = sql, unsafeTree = false} = {}) => deriveNormalReleasePlan({
     commit,
     readGit: args => {
       if (args[0] === 'rev-parse') return Buffer.from(parent + '\n');
       if (args[0] === 'diff') return Buffer.from(changes.flat().join('\0') + '\0');
       if (args[0] === 'ls-tree') return Buffer.from(`${unsafeTree && args[4] === candidate.path ? '120000' : '100644'} blob ${'c'.repeat(40)}\t${args[4]}\0`);
-      if (args[0] === 'show' && args[1] === `${parent}:${intentPath}`) return Buffer.from(JSON.stringify(original));
+      if (args[0] === 'show' && args[1] === `${parent}:${intentPath}`) return Buffer.from(JSON.stringify(previous));
       if (args[0] === 'show' && args[1] === `${commit}:${intentPath}`) return Buffer.from(JSON.stringify(next));
       if (args[0] === 'show' && args[1] === `${parent}:${candidate.path}`) return sql;
       if (args[0] === 'show' && args[1] === `${commit}:${candidate.path}`) return candidateBytes;
@@ -8251,6 +8259,7 @@ test('openai-moderation-budget (#229) recovery is bound to the exact reviewed me
   // The recovery is bound to the exact reviewed merge and to unchanged release inputs.
   assert.throws(() => run({parent: 'b'.repeat(40)}), /MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH/);
   assert.throws(() => run({next: original}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
+  assert.throws(() => run({previous: {...original, sourceCommit: 'b'.repeat(40)}}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
   assert.throws(() => run({next: {...recovery, sourceCommit: 'b'.repeat(40)}}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
   assert.throws(() => run({next: {...recovery, scope: 'production'}}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
   assert.throws(() => run({next: {...recovery, backendOnly: false}}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
@@ -8449,7 +8458,7 @@ test('coordinated moderation worker workflow_run deploy is restricted to FairSwa
       import_map: true,
       entrypoint_path: prefix + MODERATION_ENTRY,
       import_map_path: prefix + MODERATION_IMPORT_MAP,
-      ezbr_sha256: deployed ? 'b'.repeat(64) : 'a1007e9d6c9286cbcf7d9caa75e9fdaa62e3273e3414df4d2b7016e5583cffdd',
+      ezbr_sha256: deployed ? 'b'.repeat(64) : '7bb3cbfda7a62abd4ddfdd8a63a51b862cc4af83bac4b790580a01606a54e016',
     });
   };
   const runner = () => 't\n';
