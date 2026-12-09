@@ -692,17 +692,32 @@ try {
     await role("authenticated", owner);
     const withCapacity = { ...payload, session_id: session2, media_ids: [media2], answers: { ...payload.answers, capacity: validCapacity } };
     assert.equal((await scalar("select public.ordinary_goods_prepare_v3($1::jsonb)", [JSON.stringify(withCapacity)])).session.state, "finalizing");
-    // Seller edit on the submitted listing: clearing capacity is accepted, an
-    // invalid capacity is rejected by the listing guard.
+    // Seller edit on the submitted listing: set a known capacity first so the
+    // later clear removes an actual stored value, then clear it again.
+    await db.query("update public.listings set category_attributes=$2::jsonb where id=$1",
+      [listing, JSON.stringify({ safety_confirmed: true, power_safe: true, defects: "", capacity: validCapacity })]);
+    assert.equal(await scalar("select category_attributes->>'capacity' from public.listings where id=$1", [listing]), String(validCapacity), slug + " edit stores the known capacity");
     await db.query("update public.listings set category_attributes='{\"safety_confirmed\":true,\"power_safe\":true,\"defects\":\"\"}'::jsonb where id=$1", [listing]);
-    assert.equal(await scalar("select category_attributes->>'capacity' from public.listings where id=$1", [listing]), null);
+    assert.equal(await scalar("select category_attributes->>'capacity' from public.listings where id=$1", [listing]), null, slug + " clearing capacity removes the stored value");
+    assert.deepEqual(await scalar("select category_attributes from public.listings where id=$1", [listing]),
+      { safety_confirmed: true, power_safe: true, defects: "" }, slug + " other answers preserved after clearing");
     await assert.rejects(
       db.query("update public.listings set category_attributes='{\"safety_confirmed\":true,\"power_safe\":true,\"defects\":\"\",\"capacity\":0}'::jsonb where id=$1", [listing]),
       /ORDINARY_GOODS_INVALID_FIELD/, slug + " edit with zero capacity must be rejected");
+    // Existing recovery surfaces still show the frozen draft details and photos.
+    await db.exec("reset role");
+    assert.deepEqual(await scalar("select frozen_payload->'answers' from app_security.ordinary_goods_sessions_v3 where session_id=$1", [session]),
+      payload.answers, slug + " frozen draft answers intact");
+    assert.deepEqual(await scalar("select frozen_payload->'answers' from app_security.ordinary_goods_sessions_v3 where session_id=$1", [session2]),
+      withCapacity.answers, slug + " second session frozen answers intact");
+    assert.equal(await scalar("select count(*)::integer from public.listing_media where listing_id=$1", [listing]), 1, slug + " photo row intact");
+    assert.equal(await scalar("select count(*)::integer from storage.objects where name like $1", [`${listing}/${media}/%`]), 4, slug + " stored photo objects intact");
+    assert.equal(await scalar("select title from public.listings where id=$1", [listing]), "Sample appliance listing", slug + " draft title intact");
+    await role("authenticated", owner);
     applianceCount++;
   }
   assert.equal(applianceCount, 3);
-  console.log("PASS FS-05 submission, frozen replay and edit: omitted/valid capacity accepted, capacity stays absent when omitted, invalid and zero rejected, clearing works");
+  console.log("PASS FS-05 submission, frozen replay and edit: omitted/valid capacity accepted, capacity stays absent when omitted, invalid and zero rejected, clearing removes a stored value, frozen drafts and photos intact");
 
   // The actual seller path (not just validation) must accept a null condition,
   // keep rehoming free, and create a pending-review listing.

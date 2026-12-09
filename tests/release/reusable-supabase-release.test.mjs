@@ -7883,6 +7883,7 @@ async function assertOrderedSqlRelease(candidateId) {
   const {candidate} = verifyCandidateSha(candidateId);
   const label = candidateId.toUpperCase().replaceAll('-', '_');
   const manualApproval = candidateId === 'ordinary-goods-manual-approval';
+  const applianceCapacity = candidateId === 'optional-appliance-capacity';
   const installedName = candidate.filename.slice(15, -4);
   const baseRows = [
     {version: '20260914000001', name: 'create_accounts_and_profiles', statementCount: 1, hasStatements: true, statementsSha256: 'a'.repeat(64)},
@@ -7949,6 +7950,10 @@ async function assertOrderedSqlRelease(candidateId) {
           assert.match(sql, /ordinary_goods_manual_approvals/);
           return validSchema ? 'true' : 'false';
         }
+        if (applianceCapacity) {
+          assert.match(sql, /app_security\.ordinary_goods_contracts_v3/);
+          return JSON.stringify({capacity_optional: validSchema, fields_exact: validSchema, tv_screen_required: true, flags_preserved: validSchema});
+        }
         return JSON.stringify({table_rls_forced: true, minimal_grants: true, save_search_rpc_acl: true, export_wrapper_acl: true});
       }
       throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
@@ -7994,6 +7999,13 @@ async function assertOrderedSqlRelease(candidateId) {
         /ORDINARY_GOODS_MANUAL_APPROVAL_POSTFLIGHT_FAILED/
       );
     }
+    if (applianceCapacity) {
+      await assert.rejects(
+        releaseReusable({candidateId, environment: 'FairSwapTest', context: baseCtx, receiptDir: dir,
+          runner: makeRunner({environment: 'FairSwapTest', validSchema: false})}),
+        /OPTIONAL_APPLIANCE_CAPACITY_POSTFLIGHT_FAILED/
+      );
+    }
 
     const testReceipt = await releaseReusable({
       candidateId,
@@ -8017,7 +8029,7 @@ async function assertOrderedSqlRelease(candidateId) {
     assert.ok(yamlLines.some(line => line.includes('TABLETS_CANDIDATE_LEDGER_SHA:') &&
       line.includes(`needs.verify.outputs.candidate_id == '${candidateId}'`) &&
       line.includes('needs.verify_test.outputs.sql_promotion_ledger_sha')));
-    if (manualApproval) {
+    if (manualApproval || applianceCapacity) {
       assert.ok(yamlLines.some(line => line.includes("inputs.target == 'production'") &&
         line.includes(`inputs.candidate != '${candidateId}'`)));
     }
@@ -8058,7 +8070,7 @@ async function assertOrderedSqlRelease(candidateId) {
   }
 }
 
-for (const id of ['saved-searches-v1', 'ordinary-goods-manual-approval']) {
+for (const id of ['saved-searches-v1', 'ordinary-goods-manual-approval', 'optional-appliance-capacity']) {
   test(`${id} SQL-only runner enforces prerequisites, Test-to-Production evidence, and installed state`,
     () => assertOrderedSqlRelease(id));
 }
