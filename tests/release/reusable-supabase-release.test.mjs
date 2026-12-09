@@ -8114,6 +8114,12 @@ test('ordinary goods manual approval derives automatic Backend-only promotion fr
   }), false);
 });
 
+// Historical #229 intent is a test fixture, not the mutable release-intent file.
+const moderationBudgetRecoveryIntent = Object.freeze({
+  candidate: 'openai-moderation-budget', scope: 'staging-only', backendOnly: true,
+  sourceCommit: '26f4ff4e9f1e4853edef77975f07a6f9745dc00e',
+});
+
 test('openai-moderation-budget (#229) derives staging-only release intent and never allows Production promotion', async () => {
   const candidate = getCandidate('openai-moderation-budget');
   assert.equal(candidate.testOnly, true);
@@ -8124,7 +8130,7 @@ test('openai-moderation-budget (#229) derives staging-only release intent and ne
   const commit = 'a'.repeat(40);
   const base = '216acbe5b0bd3dfc4928222e399933a95350cdbf';
   const intentPath = 'releases/routine-test.json';
-  const intent = readFileSync(intentPath);
+  const intent = Buffer.from(JSON.stringify(moderationBudgetRecoveryIntent));
   const {deriveNormalReleasePlan} = await import('../../scripts/release/reusable-workflow-guards.mjs');
   const derive = (body = intent, migrationStatus = 'A') => deriveNormalReleasePlan({
     commit,
@@ -8261,8 +8267,8 @@ test('openai-moderation-budget (#229) recovery is bound to the exact reviewed me
   assert.equal(plan.coordinatedWeb, false);
   assert.equal(plan.backendOnly, true);
   assert.equal(plan.webStaging, null);
-  // The reviewed intent file carries the exact recovery binding.
-  assert.deepEqual(JSON.parse(readFileSync(intentPath, 'utf8')), recovery);
+  // The historical fixture carries the exact reviewed recovery binding.
+  assert.deepEqual(moderationBudgetRecoveryIntent, recovery);
   // Production stays blocked for the staging-only candidate.
   const workflow = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
   assert.equal(productionJobRuns(workflow, {
