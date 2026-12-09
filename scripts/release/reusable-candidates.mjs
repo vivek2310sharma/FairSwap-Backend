@@ -115,6 +115,15 @@ const V3_BATCHES = Object.freeze(Object.fromEntries(['activate','deactivate'].ma
     path: 'scripts/release/v3-goods-allowlist.json', sha256: 'f3029b9faa7c61bbd67e2351fa4788f26ff2731213aabaa7c01e4a08f8f45268'})];
 })));
 
+// The rotation and renewable-budget migrations are the functional prerequisites
+// of the #444 follow-up. The FS-15 edit-session binding is probed at run time
+// instead of being a hard prerequisite, so the correction is safe in an
+// environment that never installed FS-15.
+const UPLOAD_SESSION_ROTATION_PREREQUISITES = Object.freeze([
+  ['20261204180114', 'automatic_upload_session_rotation'],
+  ['20261204211000', 'renewable_upload_session_budget'],
+].map(Object.freeze));
+
 const ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES = Object.freeze([
   ['20261119092042', 'ordinary_goods_v3'],
   ['20261122213157', 'v3_provider_neutral_activation'],
@@ -313,6 +322,18 @@ export const CANDIDATES = Object.freeze({
       ['20261025134033', 'profile_onboarding_20261025100002_profile_text_validation'],
       ['20261025134047', 'profile_onboarding_20261025100004_handle_new_user_hardening']
     ].map(Object.freeze))}),
+  }),
+  'upload-session-rotation-cleanup': Object.freeze({
+    id: 'upload-session-rotation-cleanup', version: '20261208210000',
+    filename: '20261208210000_upload_session_rotation_cleanup.sql',
+    path: 'supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261208210000_upload_session_rotation_cleanup.sql',
+    sha256: '909543dae3868c97783e1cbcc0116dba3a09ddae16be31af984030aa7b61e998',
+    description: 'Rotate the oldest safely eligible upload session and make rotated temporary media immediately cleanup-eligible (#444)',
+    stage: 'upload-session-rotation-cleanup', autoPromote: false, orderedSql: true,
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: UPLOAD_SESSION_ROTATION_PREREQUISITES,
+      FairSwapProd: UPLOAD_SESSION_ROTATION_PREREQUISITES,
+    }),
   }),
   'post-ad-family-photo-parity': Object.freeze({
     id: 'post-ad-family-photo-parity',
