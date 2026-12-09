@@ -1,6 +1,9 @@
 {
-  "candidate": "openai-moderation-budget",
-  "scope": "staging-only",
-  "backendOnly": true,
-  "sourceCommit": "26f4ff4e9f1e4853edef77975f07a6f9745dc00e"
+  "candidate": "optional-appliance-capacity",
+  "scope": "production",
+  "webStaging": {
+    "base": "b1b5bdca4a87b20818834eb406a2b5564b46d4bb",
+    "head": "e5d42ffb0fb6a6a9dd5fd204228865cc269fd558",
+    "tree": "36b60373da7a694415f61bb239f67557181544b4"
+  }
 }
