@@ -1314,7 +1314,11 @@ export function assertRemainingCategoriesLedger(environment, candidate, ledger) 
 }
 
 const moderationWorkflow = 'vivek2310sharma/FairSwap-Backend/.github/workflows/reusable-supabase-release.yml@refs/heads/main';
-const previousModerationBundle = 'a1007e9d6c9286cbcf7d9caa75e9fdaa62e3273e3414df4d2b7016e5583cffdd';
+const previousModerationBundles = Object.freeze({
+  // FairSwapTest v55: all 13 hosted source files matched reviewed pre-#229 commit 216acbe5b0bd3dfc4928222e399933a95350cdbf.
+  FairSwapTest: '7bb3cbfda7a62abd4ddfdd8a63a51b862cc4af83bac4b790580a01606a54e016',
+  FairSwapProd: 'a1007e9d6c9286cbcf7d9caa75e9fdaa62e3273e3414df4d2b7016e5583cffdd',
+});
 const previousEmailBundles = Object.freeze({
   FairSwapTest: 'a8e2bb50f1d572fe931660646bfd07d925a35ba0679a5661bfc127961b55923a',
   FairSwapProd: 'a8e2bb50f1d572fe931660646bfd07d925a35ba0679a5661bfc127961b55923a',
@@ -1329,7 +1333,7 @@ const EDGE_WORKER_SPECS = Object.freeze({
     bundleShaFn: moderationBundleSha,
     prefix: 'MODERATION_WORKER',
     testBundleEnvKey: 'MODERATION_TEST_BUNDLE_SHA',
-    previousBundle: () => previousModerationBundle,
+    previousBundle: environment => previousModerationBundles[environment],
     dbCheckName: 'moderation_cloud_flags',
     dbError: 'MODERATION_WORKER_CLOUD_FLAGS_NOT_DISABLED',
     dbSql: `BEGIN READ ONLY;
