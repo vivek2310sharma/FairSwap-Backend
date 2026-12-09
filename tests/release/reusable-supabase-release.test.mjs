@@ -8150,6 +8150,116 @@ test('openai-moderation-budget (#229) derives staging-only release intent and ne
   }), false);
 });
 
+test('reviewed main merge evidence is recovered from authenticated pull request metadata when the commit association is incomplete', async () => {
+  const {requireReviewedMainMerge} = await import('../../scripts/release/reusable-workflow-guards.mjs');
+  const commit = 'a'.repeat(40);
+  const env = {GITHUB_TOKEN: 'tok', GITHUB_SHA: commit};
+  const pull = {
+    number: 234, state: 'closed', merged_at: '2026-12-08T17:37:52Z', merge_commit_sha: commit,
+    base: {ref: 'main', repo: {full_name: 'vivek2310sharma/FairSwap-Backend'}},
+    head: {ref: 'fix/229-openai-moderation-budget', repo: {full_name: 'vivek2310sharma/FairSwap-Backend'}},
+  };
+  const requests = [];
+  const fetcher = (association, listed) => async url => {
+    requests.push(url);
+    if (url.includes('/commits/')) return {ok: true, json: async () => association};
+    if (url.includes('/FairSwap-Backend/pulls?')) return {ok: true, json: async () => listed};
+    throw new Error(`Unexpected request: ${url}`);
+  };
+  // Complete association evidence is still accepted without any fallback read.
+  await requireReviewedMainMerge(env, fetcher([pull], []));
+  assert.equal(requests.filter(url => url.includes('/FairSwap-Backend/pulls?')).length, 0);
+  // An incomplete association is resolved from the authenticated pull request metadata.
+  requests.length = 0;
+  await requireReviewedMainMerge(env, fetcher([], [pull]));
+  assert.equal(requests.filter(url => url.includes('/FairSwap-Backend/pulls?')).length, 1);
+  assert.ok(requests.every(url => url.startsWith('https://api.github.com/repos/vivek2310sharma/FairSwap-Backend/')));
+});
+
+test('reviewed main merge evidence rejects missing, mismatched and ambiguous pull request metadata', async () => {
+  const {requireReviewedMainMerge} = await import('../../scripts/release/reusable-workflow-guards.mjs');
+  const commit = 'a'.repeat(40);
+  const env = {GITHUB_TOKEN: 'tok', GITHUB_SHA: commit};
+  const pull = overrides => ({
+    number: 234, state: 'closed', merged_at: '2026-12-08T17:37:52Z', merge_commit_sha: commit,
+    base: {ref: 'main', repo: {full_name: 'vivek2310sharma/FairSwap-Backend'}},
+    head: {ref: 'fix/229-openai-moderation-budget', repo: {full_name: 'vivek2310sharma/FairSwap-Backend'}},
+    ...overrides,
+  });
+  const rejects = async (association, listed) => {
+    await assert.rejects(requireReviewedMainMerge(env, async url => {
+      if (url.includes('/commits/')) return {ok: true, json: async () => association};
+      if (url.includes('/FairSwap-Backend/pulls?')) return {ok: true, json: async () => listed};
+      throw new Error(`Unexpected request: ${url}`);
+    }), /NORMAL_RELEASE_REVIEWED_MERGE_REQUIRED/);
+  };
+  await rejects([], []);
+  await rejects([], [pull({merge_commit_sha: 'b'.repeat(40)})]);
+  await rejects([], [pull({merged_at: null})]);
+  await rejects([], [pull({base: {ref: 'develop', repo: {full_name: 'vivek2310sharma/FairSwap-Backend'}}})]);
+  await rejects([], [pull({base: {ref: 'main', repo: {full_name: 'other/FairSwap-Backend'}}})]);
+  await rejects([], [pull({head: {ref: 'fix/229', repo: {full_name: 'other/FairSwap-Backend'}}})]);
+  await rejects([], [pull(), pull({number: 235})]);
+  await rejects([pull(), pull({number: 235})], []);
+  await assert.rejects(
+    requireReviewedMainMerge({GITHUB_TOKEN: '', GITHUB_SHA: commit}, async () => assert.fail('no request may run')),
+    /NORMAL_RELEASE_TOKEN_MISSING/
+  );
+});
+
+test('openai-moderation-budget (#229) recovery is bound to the exact reviewed merge, unchanged SQL and staging-only intent', async () => {
+  const {deriveNormalReleasePlan} = await import('../../scripts/release/reusable-workflow-guards.mjs');
+  const base = 'aa3c77c681ba49a34a8c1985f80c0d96874e82a0';
+  const commit = 'a'.repeat(40);
+  const candidate = getCandidate('openai-moderation-budget');
+  const intentPath = 'releases/routine-test.json';
+  const original = {candidate: candidate.id, scope: 'staging-only', backendOnly: true};
+  const recovery = {...original, sourceCommit: base};
+  const files = [intentPath, 'scripts/release/reusable-workflow-guards.mjs',
+    'tests/release/reusable-supabase-release.test.mjs'];
+  const sql = readFileSync(candidate.path);
+  const run = ({parent = base, next = recovery, changes = files.map(path => ['M', path]),
+    candidateBytes = sql, unsafeTree = false} = {}) => deriveNormalReleasePlan({
+    commit,
+    readGit: args => {
+      if (args[0] === 'rev-parse') return Buffer.from(parent + '\n');
+      if (args[0] === 'diff') return Buffer.from(changes.flat().join('\0') + '\0');
+      if (args[0] === 'ls-tree') return Buffer.from(`${unsafeTree && args[4] === candidate.path ? '120000' : '100644'} blob ${'c'.repeat(40)}\t${args[4]}\0`);
+      if (args[0] === 'show' && args[1] === `${parent}:${intentPath}`) return Buffer.from(JSON.stringify(original));
+      if (args[0] === 'show' && args[1] === `${commit}:${intentPath}`) return Buffer.from(JSON.stringify(next));
+      if (args[0] === 'show' && args[1] === `${parent}:${candidate.path}`) return sql;
+      if (args[0] === 'show' && args[1] === `${commit}:${candidate.path}`) return candidateBytes;
+      throw new Error(`Unexpected git call: ${args.join(' ')}`);
+    },
+  });
+  const plan = run();
+  assert.equal(plan.kind, 'candidate');
+  assert.equal(plan.candidateId, candidate.id);
+  assert.equal(plan.expectedSha, candidate.sha256);
+  assert.equal(plan.scope, 'staging-only');
+  assert.equal(plan.autoPromote, false);
+  assert.equal(plan.coordinatedWeb, false);
+  assert.equal(plan.backendOnly, true);
+  assert.equal(plan.webStaging, null);
+  // The reviewed intent file carries the exact recovery binding.
+  assert.deepEqual(JSON.parse(readFileSync(intentPath, 'utf8')), recovery);
+  // Production stays blocked for the staging-only candidate.
+  const workflow = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  assert.equal(productionJobRuns(workflow, {
+    eventName: 'workflow_run', candidate: plan.candidateId, autoPromote: plan.autoPromote,
+  }), false);
+  // The recovery is bound to the exact reviewed merge and to unchanged release inputs.
+  assert.throws(() => run({parent: 'b'.repeat(40)}), /MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH/);
+  assert.throws(() => run({next: original}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
+  assert.throws(() => run({next: {...recovery, sourceCommit: 'b'.repeat(40)}}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
+  assert.throws(() => run({next: {...recovery, scope: 'production'}}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
+  assert.throws(() => run({next: {...recovery, backendOnly: false}}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
+  assert.throws(() => run({candidateBytes: Buffer.from('changed')}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_BYTES_MISMATCH/);
+  assert.throws(() => run({unsafeTree: true}), /NORMAL_RELEASE_TREE_ENTRY_INVALID/);
+  assert.throws(() => run({changes: [...files.map(path => ['M', path]), ['M', candidate.path]]}), /NORMAL_RELEASE_MODIFIED_CANDIDATE_FORBIDDEN/);
+  assert.throws(() => run({changes: [...files.map(path => ['M', path]), ['A', 'unexpected.txt']]}), /MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH/);
+});
+
 test('openai-moderation-budget enforces FairSwapTest-only apply, prerequisites, and strict postflight', async () => {
   const candidate = getCandidate('openai-moderation-budget');
   const testDigest = 'e'.repeat(64);

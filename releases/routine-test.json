@@ -1,5 +1,6 @@
 {
   "candidate": "openai-moderation-budget",
   "scope": "staging-only",
-  "backendOnly": true
+  "backendOnly": true,
+  "sourceCommit": "aa3c77c681ba49a34a8c1985f80c0d96874e82a0"
 }
