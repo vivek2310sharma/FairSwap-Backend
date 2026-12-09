@@ -35,14 +35,15 @@ test('moderation worker promotes only verified source, authentication and flags 
   const candidateId = MODERATION_WORKER_CANDIDATE;
   const {files, sha256} = verifyCandidateSha(candidateId);
   assert.equal(files.size, 13);
-  assert.equal(planDispatch({candidateId}).candidate.autoPromote, false);
-  assert.equal(planDispatch({candidateId}).candidate.testOnly, true);
+  assert.equal(planDispatch({candidateId}).candidate.autoPromote, true);
+  assert.equal(planDispatch({candidateId}).candidate.testOnly, undefined);
   for (const target of ['production', 'adopt']) {
     assert.throws(() => planDispatch({candidateId, target}), /EDGE_WORKER_REQUIRES_TEST_DISPATCH/);
   }
   const yaml = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
   const outputs = {moderation_bundle_sha: sha256};
   const dispatch = {candidate: candidateId, target: 'test', autoPromote: false};
+  // A manual dispatch of the moderation worker never reaches Production.
   assert.equal(productionJobRuns(yaml, {...dispatch, outputs}), false);
   assert.equal(productionJobRuns(yaml, dispatch), false);
   assert.equal(productionJobRuns(yaml, {...dispatch, autoPromote: true, outputs}), false);
@@ -137,7 +138,10 @@ test('moderation worker promotes only verified source, authentication and flags 
     return flagsOff ? 't\n' : 'f\n';
   };
   const options = {candidateId, environment: 'FairSwapTest', context, receiptDir, fetcher, runner};
-  await assert.rejects(releaseReusable({...options, environment: 'FairSwapProd'}), /MODERATION_WORKER_TEST_ONLY_CANNOT_DEPLOY_TO_PRODUCTION/);
+  // Production requires the verified Test bundle digest of the same run.
+  await assert.rejects(releaseReusable({...options, environment: 'FairSwapProd'}), /MODERATION_WORKER_RELEASE_CONTEXT_INVALID/);
+  await assert.rejects(releaseReusable({...options, environment: 'FairSwapProd',
+    context: {...context, MODERATION_TEST_BUNDLE_SHA: 'f'.repeat(64)}}), /MODERATION_WORKER_RELEASE_CONTEXT_INVALID/);
   flagsOff = false;
   await assert.rejects(releaseReusable(options), /CLOUD_FLAGS_NOT_DISABLED/);
   flagsOff = true;
@@ -173,14 +177,9 @@ test('moderation worker promotes only verified source, authentication and flags 
   ]) {
     assert.throws(() => verifyModerationTestReceipt({...receipt, ...change}, context), /TEST_RECEIPT_INVALID/);
   }
-  await assert.rejects(
-    releaseReusable({
-      ...options,
-      environment: 'FairSwapProd',
-      context: {...context, MODERATION_TEST_BUNDLE_SHA: verifyModerationTestReceipt(receipt, context)},
-    }),
-    /MODERATION_WORKER_TEST_ONLY_CANNOT_DEPLOY_TO_PRODUCTION/
-  );
+  // A manual dispatch to Production stays refused by the dispatch planner; the
+  // automatic reviewed-merge Production deploy is covered by the #229 workflow test.
+  assert.throws(() => planDispatch({candidateId, target: 'production'}), /EDGE_WORKER_REQUIRES_TEST_DISPATCH/);
   assert.equal(runtimeCalls, 7);
   assert.equal(uploads, 1);
 });
@@ -3945,15 +3944,19 @@ test('IDV DigiLocker V1 and V2: Production starts only after a verified Test rec
   assert.equal(productionJobRuns(yaml, {candidate: 'v3-test-remaining-batch', target: 'test', autoPromote: true}), false);
   assert.match(yaml, /\n  test:\n    needs: verify\n    if: \$\{\{ needs\.verify\.result == 'success' && \(\(github\.event_name == 'workflow_dispatch' && inputs\.target == 'test'\)/);
   assert.ok(yaml.includes("if: ${{ (github.event_name == 'workflow_run' && (needs.verify.outputs.candidate_id == 'idv-digilocker-v1' || needs.verify.outputs.candidate_id == 'idv-digilocker-oidc-v2')) || inputs.candidate == 'idv-digilocker-v1' || inputs.candidate == 'idv-digilocker-oidc-v2' }}"));
-  // Photo parity and #229 OpenAI moderation budget changes are strictly Test-only until staging sign-off.
-  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.testOnly && !c.unifiedPublishingV3).map(c => c.id).sort(), ['idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-required-gate', 'listing-moderation-worker-v1', 'openai-moderation-budget', 'post-ad-family-photo-parity']);
-  for (const testOnlyCandidate of ['post-ad-family-photo-parity', 'openai-moderation-budget', 'listing-moderation-worker-v1']) {
+  // Photo parity stays strictly Test-only. #229 OpenAI moderation budget and its moderation worker were promoted by the
+  // owner after the reviewed Staging release, so they are no longer Test-only, but their manual dispatch stays blocked.
+  assert.deepEqual(Object.values(CANDIDATES).filter(c => c.testOnly && !c.unifiedPublishingV3).map(c => c.id).sort(), ['idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-required-gate', 'post-ad-family-photo-parity']);
+  for (const target of ['test', 'production', 'adopt']) {
+    assert.equal(productionJobRuns(yaml, {candidate: 'post-ad-family-photo-parity', target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
+  }
+  for (const promoted of ['openai-moderation-budget', 'listing-moderation-worker-v1']) {
     for (const target of ['test', 'production', 'adopt']) {
-      assert.equal(productionJobRuns(yaml, {candidate: testOnlyCandidate, target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
+      assert.equal(productionJobRuns(yaml, {candidate: promoted, target, autoPromote: true, test: target === 'test' ? 'success' : 'skipped', verifyTest: target === 'test' ? 'success' : 'skipped'}), false);
     }
   }
   assert.deepEqual(Object.values(CANDIDATES).filter(c => c.autoPromote === true).map(c => c.id).sort(), ['account-security-email-v2', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-v1',
-    'idv-revocation-read-cleanup-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
+    'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'openai-moderation-budget', 'post-ad-database-parity-v1', 'taxonomy-v2-catalogue',
     'taxonomy-v2-foundation', 'unified-auth-v1', 'v3-provider-neutral-activation']);
 });
 
@@ -8102,15 +8105,19 @@ test('ordinary goods manual approval derives automatic Backend-only promotion fr
   }), false);
 });
 
-test('openai-moderation-budget (#229) derives staging-only release intent and never allows Production promotion', async () => {
+test('openai-moderation-budget (#229) derives the owner-approved Production promotion and keeps manual dispatch blocked', async () => {
   const candidate = getCandidate('openai-moderation-budget');
-  assert.equal(candidate.testOnly, true);
-  assert.equal(candidate.autoPromote, false);
-  assert.equal(candidate.allowedProjectRef, REFS.FairSwapTest);
+  assert.equal(candidate.testOnly, undefined);
+  assert.equal(candidate.autoPromote, true);
+  assert.equal(candidate.allowedProjectRef, undefined);
   assert.equal(candidate.orderedSql, true);
+  // The reviewed migration bytes are unchanged by the promotion.
+  assert.equal(candidate.sha256, '1d21a42b51b1d8458ee52a8a9d1cc72f1acdfa89679d538e781d4511a2ca07de');
+  assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapProd.map(([version]) => version),
+    ['20261119092042', '20261122213157', '20261123190000', '20261208115402']);
 
   const commit = 'a'.repeat(40);
-  const base = '216acbe5b0bd3dfc4928222e399933a95350cdbf';
+  const base = '8ea1b042e3e610739fece572fe7517a782a3db8f';
   const intentPath = 'releases/routine-test.json';
   const intent = readFileSync(intentPath);
   const {deriveNormalReleasePlan} = await import('../../scripts/release/reusable-workflow-guards.mjs');
@@ -8130,31 +8137,32 @@ test('openai-moderation-budget (#229) derives staging-only release intent and ne
     kind: 'candidate',
     candidateId: candidate.id,
     expectedSha: candidate.sha256,
-    scope: 'staging-only',
-    autoPromote: false,
+    scope: 'production',
+    autoPromote: true,
     coordinatedWeb: false,
     backendOnly: true,
     webStaging: null,
     candidate,
   });
 
-  const prodIntent = Buffer.from(JSON.stringify({candidate: candidate.id, scope: 'production', backendOnly: true}));
-  assert.throws(() => derive(prodIntent), /NORMAL_RELEASE_TEST_ONLY_CANNOT_PROMOTE/);
+  // A Production scope without the reviewed backend-only binding is refused.
+  assert.throws(() => derive(Buffer.from(JSON.stringify({candidate: candidate.id, scope: 'production'}))),
+    /NORMAL_RELEASE_DEPENDENCY_REQUIRED/);
+  // An intent for another candidate is refused.
+  assert.throws(() => derive(Buffer.from(JSON.stringify({candidate: 'saved-searches-v1', scope: 'production', backendOnly: true}))),
+    /NORMAL_RELEASE_CANDIDATE_MISMATCH/);
 
+  // The automatic reviewed-merge path promotes to Production only with the verified
+  // Test SQL ledger and moderation worker bundle of the same run.
   const workflow = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
-  const verified = {authenticated_artifact_id: '123', sql_promotion_ledger_sha: 'd'.repeat(64)};
-  assert.equal(productionJobRuns(workflow, {
-    eventName: 'workflow_run',
-    candidate: candidate.id,
-    autoPromote: false,
-    outputs: verified,
-  }), false);
-  assert.equal(productionJobRuns(workflow, {
-    candidate: candidate.id,
-    target: 'production',
-    test: 'skipped',
-    verifyTest: 'skipped',
-  }), false);
+  const verified = {authenticated_artifact_id: '123', sql_promotion_ledger_sha: 'd'.repeat(64), moderation_bundle_sha: 'e'.repeat(64)};
+  assert.equal(productionJobRuns(workflow, {eventName: 'workflow_run', candidate: candidate.id, autoPromote: true, outputs: verified}), true);
+  assert.equal(productionJobRuns(workflow, {eventName: 'workflow_run', candidate: candidate.id, autoPromote: true, outputs: {...verified, sql_promotion_ledger_sha: ''}}), false);
+  assert.equal(productionJobRuns(workflow, {eventName: 'workflow_run', candidate: candidate.id, autoPromote: true, outputs: {...verified, moderation_bundle_sha: ''}}), false);
+  assert.equal(productionJobRuns(workflow, {eventName: 'workflow_run', candidate: candidate.id, autoPromote: true, outputs: verified, verifyTest: 'failure'}), false);
+  // A manual dispatch never promotes this candidate to Production.
+  assert.equal(productionJobRuns(workflow, {candidate: candidate.id, target: 'production', test: 'skipped', verifyTest: 'skipped'}), false);
+  assert.equal(productionJobRuns(workflow, {candidate: candidate.id, target: 'test', autoPromote: true, outputs: verified}), false);
 });
 
 test('reviewed main merge evidence is recovered from authenticated pull request metadata when the commit association is incomplete', async () => {
@@ -8214,19 +8222,20 @@ test('reviewed main merge evidence rejects missing, mismatched and ambiguous pul
   );
 });
 
-test('openai-moderation-budget (#229) recovery is bound to the exact reviewed merge, unchanged SQL and staging-only intent', async () => {
+test('openai-moderation-budget (#229) Production promotion is bound to the exact reviewed baseline, unchanged SQL and production intent', async () => {
   const {deriveNormalReleasePlan} = await import('../../scripts/release/reusable-workflow-guards.mjs');
-  const base = '26f4ff4e9f1e4853edef77975f07a6f9745dc00e';
+  const base = '8ea1b042e3e610739fece572fe7517a782a3db8f';
   const commit = 'a'.repeat(40);
   const candidate = getCandidate('openai-moderation-budget');
   const intentPath = 'releases/routine-test.json';
   const original = {candidate: candidate.id, scope: 'staging-only', backendOnly: true,
-    sourceCommit: 'aa3c77c681ba49a34a8c1985f80c0d96874e82a0'};
-  const recovery = {...original, sourceCommit: base};
-  const files = [intentPath, 'scripts/release/reusable-supabase-release.mjs', 'scripts/release/reusable-workflow-guards.mjs',
+    sourceCommit: '26f4ff4e9f1e4853edef77975f07a6f9745dc00e'};
+  const promotion = {candidate: candidate.id, scope: 'production', backendOnly: true, sourceCommit: base};
+  const files = [intentPath, 'scripts/release/reusable-candidates.mjs', 'scripts/release/reusable-supabase-release.mjs',
+    'scripts/release/reusable-workflow-guards.mjs', '.github/workflows/reusable-supabase-release.yml',
     'tests/release/reusable-supabase-release.test.mjs'];
   const sql = readFileSync(candidate.path);
-  const run = ({parent = base, previous = original, next = recovery, changes = files.map(path => ['M', path]),
+  const run = ({parent = base, previous = original, next = promotion, changes = files.map(path => ['M', path]),
     candidateBytes = sql, unsafeTree = false} = {}) => deriveNormalReleasePlan({
     commit,
     readGit: args => {
@@ -8244,36 +8253,34 @@ test('openai-moderation-budget (#229) recovery is bound to the exact reviewed me
   assert.equal(plan.kind, 'candidate');
   assert.equal(plan.candidateId, candidate.id);
   assert.equal(plan.expectedSha, candidate.sha256);
-  assert.equal(plan.scope, 'staging-only');
-  assert.equal(plan.autoPromote, false);
+  assert.equal(plan.scope, 'production');
+  assert.equal(plan.autoPromote, true);
   assert.equal(plan.coordinatedWeb, false);
   assert.equal(plan.backendOnly, true);
   assert.equal(plan.webStaging, null);
-  // The reviewed intent file carries the exact recovery binding.
-  assert.deepEqual(JSON.parse(readFileSync(intentPath, 'utf8')), recovery);
-  // Production stays blocked for the staging-only candidate.
-  const workflow = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
-  assert.equal(productionJobRuns(workflow, {
-    eventName: 'workflow_run', candidate: plan.candidateId, autoPromote: plan.autoPromote,
-  }), false);
-  // The recovery is bound to the exact reviewed merge and to unchanged release inputs.
+  // The reviewed intent file carries the exact production promotion binding.
+  assert.deepEqual(JSON.parse(readFileSync(intentPath, 'utf8')), promotion);
+  // The promotion is bound to the exact reviewed baseline and to unchanged release inputs.
   assert.throws(() => run({parent: 'b'.repeat(40)}), /MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH/);
-  assert.throws(() => run({next: original}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
-  assert.throws(() => run({previous: {...original, sourceCommit: 'b'.repeat(40)}}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
-  assert.throws(() => run({next: {...recovery, sourceCommit: 'b'.repeat(40)}}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
-  assert.throws(() => run({next: {...recovery, scope: 'production'}}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
-  assert.throws(() => run({next: {...recovery, backendOnly: false}}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH/);
-  assert.throws(() => run({candidateBytes: Buffer.from('changed')}), /NORMAL_RELEASE_MODERATION_BUDGET_RETRY_BYTES_MISMATCH/);
+  assert.throws(() => run({next: original}), /NORMAL_RELEASE_MODERATION_BUDGET_PROMOTION_INTENT_MISMATCH/);
+  assert.throws(() => run({previous: {...original, sourceCommit: 'b'.repeat(40)}}), /NORMAL_RELEASE_MODERATION_BUDGET_PROMOTION_INTENT_MISMATCH/);
+  assert.throws(() => run({next: {...promotion, sourceCommit: 'b'.repeat(40)}}), /NORMAL_RELEASE_MODERATION_BUDGET_PROMOTION_INTENT_MISMATCH/);
+  assert.throws(() => run({next: {...promotion, scope: 'staging-only'}}), /NORMAL_RELEASE_MODERATION_BUDGET_PROMOTION_INTENT_MISMATCH/);
+  assert.throws(() => run({next: {...promotion, backendOnly: false}}), /NORMAL_RELEASE_MODERATION_BUDGET_PROMOTION_INTENT_MISMATCH/);
+  assert.throws(() => run({candidateBytes: Buffer.from('changed')}), /NORMAL_RELEASE_MODERATION_BUDGET_PROMOTION_BYTES_MISMATCH/);
   assert.throws(() => run({unsafeTree: true}), /NORMAL_RELEASE_TREE_ENTRY_INVALID/);
   assert.throws(() => run({changes: [...files.map(path => ['M', path]), ['M', candidate.path]]}), /NORMAL_RELEASE_MODIFIED_CANDIDATE_FORBIDDEN/);
   assert.throws(() => run({changes: [...files.map(path => ['M', path]), ['A', 'unexpected.txt']]}), /MIGRATION_PACKAGE_REQUIRES_PROTECTED_PATH/);
+  // The promotion allows only the reviewed release integration files: without the
+  // reviewed intent change there is no release plan at all.
+  assert.equal(run({changes: files.slice(1).map(path => ['M', path])}), null);
 });
 
-test('openai-moderation-budget enforces FairSwapTest-only apply, prerequisites, and strict postflight', async () => {
+test('openai-moderation-budget enforces environment-specific prerequisites, strict postflight and the Production recovery path', async () => {
   const candidate = getCandidate('openai-moderation-budget');
   const testDigest = 'e'.repeat(64);
   const installedName = candidate.filename.slice(15, -4);
-  const prereqs = candidate.requiredLedgerVersionsByEnv.FairSwapTest.map(([version, name], idx) => ({
+  const prereqsFor = environment => candidate.requiredLedgerVersionsByEnv[environment].map(([version, name], idx) => ({
     version,
     name,
     statementCount: idx + 1,
@@ -8281,15 +8288,15 @@ test('openai-moderation-budget enforces FairSwapTest-only apply, prerequisites, 
     statementsSha256: String(idx + 1).repeat(64),
   }));
 
-  const makeRunner = ({missingVersion, wrongName, validPostflight = true} = {}) => {
+  const makeRunner = ({environment = 'FairSwapTest', missingVersion, wrongName, validPostflight = true, alreadyApplied = false} = {}) => {
     let pushed = false;
+    const prereqs = prereqsFor(environment);
     const rows = prereqs
       .filter(r => r.version !== missingVersion)
       .map(r => (r.version === wrongName ? {...r, name: 'wrong_name'} : r));
+    const installed = {version: candidate.version, name: installedName, statementCount: 12, hasStatements: true, statementsSha256: testDigest};
     const ledgerTable = () => {
-      const list = pushed
-        ? [...rows, {version: candidate.version, name: installedName, statementCount: 12, hasStatements: true, statementsSha256: testDigest}]
-        : rows;
+      const list = pushed || alreadyApplied ? [...rows, installed] : rows;
       return `LOCAL           | REMOTE          | TIME (UTC)\n----------------+-----------------+---------------------\n${list.map(r => `${r.version}  | ${r.version}  | 2026-12-08 00:00:00`).join('\n')}\n`;
     };
     return (cmd, args) => {
@@ -8317,9 +8324,7 @@ test('openai-moderation-budget enforces FairSwapTest-only apply, prerequisites, 
         const sql = args.at(-1);
         if (sql.includes('current_database(), current_user')) return 'postgres|postgres';
         if (sql.includes('schema_migrations')) {
-          const list = pushed
-            ? [...rows, {version: candidate.version, name: installedName, statementCount: 12, hasStatements: true, statementsSha256: testDigest}]
-            : rows;
+          const list = pushed || alreadyApplied ? [...rows, installed] : rows;
           return JSON.stringify(list);
         }
         assert.match(sql, /openai_moderation_budget_state/);
@@ -8352,15 +8357,16 @@ test('openai-moderation-budget enforces FairSwapTest-only apply, prerequisites, 
 
   const dir = mkdtempSync(join(tmpdir(), 'openai-moderation-budget-release-'));
   try {
+    // A manual Production dispatch is refused before any CLI invocation.
     await assert.rejects(
       releaseReusable({
         candidateId: candidate.id,
         environment: 'FairSwapProd',
-        context: {...baseCtx, FAIRSWAP_PROD_DB_PASSWORD: 'pw', FAIRSWAP_PROD_PROJECT_REF: REFS.FairSwapProd},
+        context: {...baseCtx, TARGET: 'production'},
         receiptDir: dir,
-        runner: () => assert.fail('FairSwapProd must be rejected before any CLI invocation'),
+        runner: () => assert.fail('a Production dispatch must be rejected before any CLI invocation'),
       }),
-      /REUSABLE_RELEASE_TEST_ONLY_CANDIDATE/
+      /OPENAI_MODERATION_BUDGET_PRODUCTION_REQUIRES_TEST_DISPATCH/
     );
 
     for (const [missingVersion] of candidate.requiredLedgerVersionsByEnv.FairSwapTest) {
@@ -8397,12 +8403,51 @@ test('openai-moderation-budget enforces FairSwapTest-only apply, prerequisites, 
     assert.equal(receipt.status, 'APPLIED_CLI_LEDGER_POSTFLIGHT_VERIFIED');
     assert.equal(receipt.ledgerStatementsSha256, testDigest);
     assert.equal(receipt.environment, 'FairSwapTest');
+
+    // Production repeats the same prerequisites and the strict postflight.
+    for (const [missingVersion] of candidate.requiredLedgerVersionsByEnv.FairSwapProd) {
+      await assert.rejects(
+        releaseReusable({
+          candidateId: candidate.id,
+          environment: 'FairSwapProd',
+          context: {...baseCtx, TABLETS_CANDIDATE_LEDGER_SHA: testDigest},
+          receiptDir: dir,
+          runner: makeRunner({environment: 'FairSwapProd', missingVersion, alreadyApplied: true}),
+        }),
+        /REUSABLE_RELEASE_OPENAI_MODERATION_BUDGET_PREREQUISITE_LEDGER_MISMATCH/
+      );
+    }
+
+    // Production never trusts a Test ledger digest that does not match its own ledger row.
+    await assert.rejects(
+      releaseReusable({
+        candidateId: candidate.id,
+        environment: 'FairSwapProd',
+        context: {...baseCtx, TABLETS_CANDIDATE_LEDGER_SHA: 'f'.repeat(64)},
+        receiptDir: dir,
+        runner: makeRunner({environment: 'FairSwapProd', alreadyApplied: true}),
+      }),
+      /REUSABLE_RELEASE_OPENAI_MODERATION_BUDGET_TEST_LEDGER_MISMATCH/
+    );
+
+    // The already-applied Production migration is verified read-only and never re-applied.
+    const prodReceipt = await releaseReusable({
+      candidateId: candidate.id,
+      environment: 'FairSwapProd',
+      context: {...baseCtx, TABLETS_CANDIDATE_LEDGER_SHA: testDigest},
+      receiptDir: dir,
+      runner: makeRunner({environment: 'FairSwapProd', alreadyApplied: true}),
+    });
+    assert.equal(prodReceipt.status, 'ALREADY_APPLIED_VERIFIED');
+    assert.equal(prodReceipt.ledgerStatementsSha256, testDigest);
+    assert.equal(prodReceipt.environment, 'FairSwapProd');
+    assert.equal(prodReceipt.projectRef, REFS.FairSwapProd);
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }
 });
 
-test('coordinated moderation worker workflow_run deploy is restricted to FairSwapTest and wired after migration (#229)', async t => {
+test('coordinated moderation worker workflow_run deploy reaches FairSwapTest and FairSwapProd and stays wired after the migration (#229)', async t => {
   const {files, sha256} = verifyCandidateSha(MODERATION_WORKER_CANDIDATE);
   const validRootPem = rootCertificates.find(p => {
     const c = new X509Certificate(p);
@@ -8431,36 +8476,43 @@ test('coordinated moderation worker workflow_run deploy is restricted to FairSwa
   const receiptDir = mkdtempSync(join(tmpdir(), 'fs-worker-wfrun-'));
   t.after(() => rmSync(receiptDir, {recursive: true, force: true}));
 
-  let deployed = false;
-  const fetcher = async (url, options) => {
-    if (url === `https://${REFS.FairSwapTest}.supabase.co/functions/v1/${MODERATION_WORKER}`) {
-      return Response.json({error: 'Unauthorized'}, {status: 401});
-    }
-    const urlPath = new URL(url).pathname;
-    if (urlPath.endsWith('/deploy')) {
-      deployed = true;
-      return Response.json({}, {status: 201});
-    }
-    const prefix = '/tmp/user_fn_fixture/source/';
-    if (urlPath.endsWith('/body')) {
-      const form = new FormData();
-      form.append('metadata', JSON.stringify({deno2_entrypoint_path: prefix + MODERATION_ENTRY}));
-      for (const [path, bytes] of files) {
-        form.append('file', new Blob([deployed ? bytes : 'drifted']), prefix + path);
+  // Each environment has its own hosted function, predecessor bundle and project ref.
+  const makeFetcher = (projectRef, hostedVersion) => {
+    const state = {deployed: false, projects: new Set()};
+    const fetcher = async url => {
+      state.projects.add(new URL(url).host);
+      if (url === `https://${projectRef}.supabase.co/functions/v1/${MODERATION_WORKER}`) {
+        return Response.json({error: 'Unauthorized'}, {status: 401});
       }
-      return new Response(form);
-    }
-    return Response.json({
-      slug: MODERATION_WORKER,
-      status: 'ACTIVE',
-      version: deployed ? 52 : 51,
-      verify_jwt: false,
-      import_map: true,
-      entrypoint_path: prefix + MODERATION_ENTRY,
-      import_map_path: prefix + MODERATION_IMPORT_MAP,
-      ezbr_sha256: deployed ? 'b'.repeat(64) : '7bb3cbfda7a62abd4ddfdd8a63a51b862cc4af83bac4b790580a01606a54e016',
-    });
+      const urlPath = new URL(url).pathname;
+      if (urlPath.endsWith('/deploy')) {
+        state.deployed = true;
+        return Response.json({}, {status: 201});
+      }
+      const prefix = '/tmp/user_fn_fixture/source/';
+      if (urlPath.endsWith('/body')) {
+        const form = new FormData();
+        form.append('metadata', JSON.stringify({deno2_entrypoint_path: prefix + MODERATION_ENTRY}));
+        for (const [path, bytes] of files) {
+          form.append('file', new Blob([state.deployed ? bytes : 'drifted']), prefix + path);
+        }
+        return new Response(form);
+      }
+      return Response.json({
+        slug: MODERATION_WORKER,
+        status: 'ACTIVE',
+        version: state.deployed ? hostedVersion + 1 : hostedVersion,
+        verify_jwt: false,
+        import_map: true,
+        entrypoint_path: prefix + MODERATION_ENTRY,
+        import_map_path: prefix + MODERATION_IMPORT_MAP,
+        ezbr_sha256: state.deployed ? 'b'.repeat(64) : '7bb3cbfda7a62abd4ddfdd8a63a51b862cc4af83bac4b790580a01606a54e016',
+      });
+    };
+    return {fetcher, state};
   };
+  const test = makeFetcher(REFS.FairSwapTest, 51);
+  const prod = makeFetcher(REFS.FairSwapProd, 40);
   const runner = () => 't\n';
 
   const receipt = await releaseReusable({
@@ -8468,24 +8520,58 @@ test('coordinated moderation worker workflow_run deploy is restricted to FairSwa
     environment: 'FairSwapTest',
     context: baseContext,
     receiptDir,
-    fetcher,
+    fetcher: test.fetcher,
     runner,
   });
-  assert.equal(deployed, true);
+  assert.equal(test.state.deployed, true);
   assert.equal(verifyModerationTestReceipt(receipt, baseContext), sha256);
+  assert.equal(receipt.environment, 'FairSwapTest');
+  assert.equal(receipt.projectRef, REFS.FairSwapTest);
+  assert.equal(receipt.version, 52);
+  assert.equal(receipt.previousVersion, 51);
 
-  // Production must reject workflow_run moderation worker deploy
+  // Production requires the verified Test bundle digest of the same run.
   await assert.rejects(
     releaseReusable({
       candidateId: MODERATION_WORKER_CANDIDATE,
       environment: 'FairSwapProd',
-      context: baseContext,
+      context: {...baseContext, CHAT_DB_POOLER_HOST: 'aws-0-prod.pooler.supabase.com'},
       receiptDir,
-      fetcher,
+      fetcher: prod.fetcher,
       runner,
     }),
-    /MODERATION_WORKER_TEST_ONLY_CANNOT_DEPLOY_TO_PRODUCTION/
+    /MODERATION_WORKER_RELEASE_CONTEXT_INVALID/
   );
+  await assert.rejects(
+    releaseReusable({
+      candidateId: MODERATION_WORKER_CANDIDATE,
+      environment: 'FairSwapProd',
+      context: {...baseContext, CHAT_DB_POOLER_HOST: 'aws-0-prod.pooler.supabase.com', MODERATION_TEST_BUNDLE_SHA: 'f'.repeat(64)},
+      receiptDir,
+      fetcher: prod.fetcher,
+      runner,
+    }),
+    /MODERATION_WORKER_RELEASE_CONTEXT_INVALID/
+  );
+
+  const prodReceipt = await releaseReusable({
+    candidateId: MODERATION_WORKER_CANDIDATE,
+    environment: 'FairSwapProd',
+    context: {...baseContext, CHAT_DB_POOLER_HOST: 'aws-0-prod.pooler.supabase.com', MODERATION_TEST_BUNDLE_SHA: sha256},
+    receiptDir,
+    fetcher: prod.fetcher,
+    runner,
+  });
+  assert.equal(prod.state.deployed, true);
+  assert.equal(prodReceipt.environment, 'FairSwapProd');
+  assert.equal(prodReceipt.projectRef, REFS.FairSwapProd);
+  assert.equal(prodReceipt.bundleSha256, sha256);
+  assert.equal(prodReceipt.version, 41);
+  assert.equal(prodReceipt.previousVersion, 40);
+  // Environment isolation: the Production deploy never touched the Test function.
+  assert.ok(![...test.state.projects].some(host => host.includes(REFS.FairSwapProd)));
+  assert.ok([...prod.state.projects].some(host => host.includes(REFS.FairSwapProd)));
+  assert.ok(![...prod.state.projects].some(host => host.includes(REFS.FairSwapTest)));
 
   // Other edge workers (e.g. communication-gateway-worker-v1) must NOT accept workflow_run
   const {sha256: emailSha} = verifyCandidateSha(EMAIL_WORKER_CANDIDATE);
@@ -8495,7 +8581,7 @@ test('coordinated moderation worker workflow_run deploy is restricted to FairSwa
       environment: 'FairSwapTest',
       context: {...baseContext, EXPECTED_SHA: emailSha},
       receiptDir,
-      fetcher,
+      fetcher: test.fetcher,
       runner,
     }),
     /EMAIL_WORKER_RELEASE_CONTEXT_INVALID/
@@ -8516,6 +8602,20 @@ test('coordinated moderation worker workflow_run deploy is restricted to FairSwa
   const verifyTestSection = releaseYaml.slice(releaseYaml.indexOf('verify_test:'), releaseYaml.indexOf('production:'));
   assert.ok(verifyTestSection.includes('moderation_proof') && verifyTestSection.includes("'openai-moderation-budget'"));
   assert.ok(verifyTestSection.includes('sql_promotion_proof') && verifyTestSection.includes("'openai-moderation-budget'"));
+  // Production runs the migration first and deploys the coordinated worker afterwards.
+  const prodApplyIdx = releaseYaml.indexOf('- name: Execute Production release and automated read-only verification');
+  const prodWorkerIdx = releaseYaml.indexOf('- name: Deploy coordinated moderation worker to FairSwapProd');
+  const prodReceiptIdx = releaseYaml.indexOf('- name: Upload sanitized, immutable Production migration receipt');
+  assert.ok(prodApplyIdx > 0 && prodWorkerIdx > prodApplyIdx && prodReceiptIdx > prodWorkerIdx);
+  const prodDeployStep = releaseYaml.slice(prodWorkerIdx, prodReceiptIdx);
+  assert.ok(prodDeployStep.includes("'openai-moderation-budget'"));
+  assert.ok(prodDeployStep.includes('environment: \'FairSwapProd\''));
+  assert.ok(prodDeployStep.includes('MODERATION_TEST_BUNDLE_SHA'));
+  assert.ok(prodDeployStep.includes('openai-moderation-budget-fairswapprod.json'));
+  assert.ok(prodDeployStep.includes('SHA256SUMS_fairswapprod'));
+  // Production promotion requires both verified Test proofs of the same run.
+  const productionSection = releaseYaml.slice(releaseYaml.indexOf('\n  production:\n'), releaseYaml.indexOf('\n  routine-test:\n'));
+  assert.ok(productionSection.includes("needs.verify.outputs.candidate_id != 'openai-moderation-budget') || (needs.verify_test.outputs.sql_promotion_ledger_sha != '' && needs.verify_test.outputs.moderation_bundle_sha != '')"));
 
   // Verify backend-ci.yml executes openai-moderation-budget-pglite.test.mjs in both unit-integrity (PGlite) and ratings-native-pg17 (real PG17)
   const ciYaml = readFileSync('.github/workflows/backend-ci.yml', 'utf8');
