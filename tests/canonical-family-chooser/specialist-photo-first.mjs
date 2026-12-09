@@ -91,6 +91,10 @@ export async function verifySpecialistPhotoFirst(db) {
   await db.exec('reset role');
   await db.exec(readFileSync('supabase/forward-migrations/automatic-upload-session-rotation/supabase/migrations/20261204180114_automatic_upload_session_rotation.sql', 'utf8'));
   await db.exec(readFileSync('supabase/forward-migrations/automatic-upload-session-rotation/supabase/migrations/20261204211000_renewable_upload_session_budget.sql', 'utf8'));
+  await db.exec(readFileSync('supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261208210000_upload_session_rotation_cleanup.sql', 'utf8'));
+  // The legacy backlog left by the previous build keeps its own deadline only
+  // until this migration makes it due for the existing service-only worker.
+  assert.equal(await scalar('select cleanup_after <= now() from public.posting_upload_sessions where id=$1', [slots[0]]), true);
   const rotationOwner = randomUUID();
   await db.query('insert into auth.users values($1)', [rotationOwner]);
   const goodsSlug = await scalar('select slug from app_security.ordinary_goods_contracts_v3 where enabled order by slug limit 1');
@@ -116,7 +120,6 @@ export async function verifySpecialistPhotoFirst(db) {
     "update public.posting_upload_sessions set created_at=now()-ordinality*interval '1 minute' from unnest($1::uuid[]) with ordinality as ordered(id, ordinality) where posting_upload_sessions.id=ordered.id",
     [[last, goodsId, oldestEligible, finalizing, uploading]],
   );
-  const originalCleanup = await scalar('select cleanup_after from public.posting_upload_sessions where id=$1', [oldestEligible]);
   await actor(rotationOwner);
   await db.exec('reset role');
   await assert.rejects(() => scalar(
@@ -140,22 +143,123 @@ export async function verifySpecialistPhotoFirst(db) {
   await assert.rejects(() => call(oldestEligible, 'read'), /UPLOAD_SESSION_UNAVAILABLE/);
   await db.exec('reset role');
   assert.equal(await scalar("select count(*)::int from public.posting_upload_sessions where owner_id=$1 and state in ('open','finalizing')", [rotationOwner]), 5);
-  assert.deepEqual(await scalar('select cleanup_after from public.posting_upload_sessions where id=$1', [oldestEligible]), originalCleanup);
-  await db.exec('set role service_role');
-  assert.equal((await scalar("select public.posting_v2_cleanup('claim')")).some(entry => entry.id === oldestEligible), false);
-  await db.exec('reset role');
-  await db.query("update public.posting_upload_sessions set cleanup_after=now()-interval '1 second' where id=any($1::uuid[])", [[oldestEligible, goodsId]]);
+  // #444: a rotated session is immediately cleanup-eligible. The old build kept
+  // the original 24-hour deadline, so the rotated media waited for it.
+  assert.equal(await scalar('select cleanup_after <= now() from public.posting_upload_sessions where id=$1', [oldestEligible]), true);
   await db.exec('set role service_role');
   const rotated = (await scalar("select public.posting_v2_cleanup('claim')")).find(entry => entry.id === oldestEligible);
   assert.equal(rotated.submitted, false);
   assert.deepEqual(rotated.media.map(media => media.id), [readyPhoto]);
   await scalar("select public.posting_v2_cleanup('ack',$1)", [oldestEligible]);
+  await db.exec('reset role');
+  await db.query("update public.posting_upload_sessions set cleanup_after=now()-interval '1 second' where id=any($1::uuid[])", [[goodsId]]);
+  await db.exec('set role service_role');
+  const rotatedGoods = (await scalar("select public.posting_v2_cleanup('claim')")).find(entry => entry.id === goodsId);
+  assert.equal(rotatedGoods.submitted, false);
   await scalar("select public.posting_v2_cleanup('ack',$1)", [goodsId]);
   await actor(rotationOwner);
   await assert.rejects(() => call(nonces[2], 'create'), /UPLOAD_SESSION_EXPIRED/);
   await assert.rejects(() => goods(goodsId, 'create'), /UPLOAD_SESSION_EXPIRED/);
   await assert.rejects(() => goods(goodsId, 'read'), /UPLOAD_SESSION_EXPIRED/);
   await db.exec('reset role');
+  // ---- #444: an expired-media backlog no longer blocks rotation -----------
+  // The previous build refused to rotate a photo-bearing candidate while five
+  // or more expired sessions still retained staged media, and rotated media
+  // kept its original 24-hour cleanup deadline.
+  const backlogOwner = randomUUID();
+  await db.query('insert into auth.users values($1)', [backlogOwner]);
+  const legacyBacklog = [];
+  for (let i = 0; i < 6; i++) {
+    const legacyId = randomUUID();
+    legacyBacklog.push(legacyId);
+    await db.query(
+      "insert into public.posting_upload_sessions(id,owner_id,state,created_at,expires_at,cleanup_after) values($1,$2,'expired',now()-interval '2 days',now()-interval '1 day',now()+interval '20 hours')",
+      [legacyId, backlogOwner]);
+    await db.query(
+      "insert into public.posting_staged_media(id,session_id,state,attempt,lease_until,file_size,width,height) values($1,$2,'ready',$3,now()-interval '1 minute',1024,64,64)",
+      [randomUUID(), legacyId, randomUUID()]);
+  }
+  await actor(backlogOwner);
+  const backlogSessions = [];
+  for (let i = 0; i < 5; i++) {
+    const session = (await call(randomUUID(), 'create')).session.id;
+    const photo = randomUUID();
+    await upload(await call(session, 'reserve', photo), photo);
+    await actor(backlogOwner);
+    backlogSessions.push(session);
+  }
+  await db.exec('reset role');
+  await db.query(
+    "update public.posting_upload_sessions set created_at=now()-ordinality*interval '1 minute' from unnest($1::uuid[]) with ordinality as ordered(id, ordinality) where posting_upload_sessions.id=ordered.id",
+    [[...backlogSessions].reverse()]);
+  await actor(backlogOwner);
+  assert.ok((await call(randomUUID(), 'create')).session.id);
+  await db.exec('reset role');
+  // Six expired sessions still retain staged media and the oldest safely
+  // eligible active session is rotated anyway.
+  assert.equal(await scalar('select state from public.posting_upload_sessions where id=$1', [backlogSessions[0]]), 'expired');
+  assert.equal(await scalar("select count(*)::int from public.posting_upload_sessions where owner_id=$1 and state in ('open','finalizing') and expires_at>now()", [backlogOwner]), 5);
+  assert.equal(await scalar('select cleanup_after <= now() from public.posting_upload_sessions where id=$1', [backlogSessions[0]]), true);
+  await db.exec('set role service_role');
+  const backlogClaim = (await scalar("select public.posting_v2_cleanup('claim')")).find(entry => entry.id === backlogSessions[0]);
+  assert.ok(backlogClaim);
+  assert.equal(backlogClaim.submitted, false);
+  assert.equal(backlogClaim.media.length, 1);
+  await db.exec('reset role');
+  // An existing-ad photo edit session belongs to a saved server listing and is
+  // never rotated, so the next eligible session is used instead.
+  await db.exec(`create table if not exists app_security.listing_edit_photo_sessions (
+    session_id uuid primary key, listing_id uuid not null, owner_id uuid not null)`);
+  await db.query('insert into app_security.listing_edit_photo_sessions(session_id,listing_id,owner_id) values($1,$2,$3)',
+    [backlogSessions[1], randomUUID(), backlogOwner]);
+  await actor(backlogOwner);
+  assert.ok((await call(randomUUID(), 'create')).session.id);
+  await db.exec('reset role');
+  assert.equal(await scalar('select state from public.posting_upload_sessions where id=$1', [backlogSessions[1]]), 'open');
+  assert.equal(await scalar('select count(*)::int from public.posting_staged_media where session_id=$1', [backlogSessions[1]]), 1);
+  assert.equal(await scalar('select state from public.posting_upload_sessions where id=$1', [backlogSessions[2]]), 'expired');
+  assert.equal(await scalar('select cleanup_after <= now() from public.posting_upload_sessions where id=$1', [backlogSessions[2]]), true);
+  // Bounded cleanup-failure safeguard: pending temporary staged media is
+  // bounded per owner, so a repeatedly failing cleanup cannot grow storage
+  // without limit, and the bound releases again once cleanup drains.
+  const storageOwner = randomUUID();
+  await db.query('insert into auth.users values($1)', [storageOwner]);
+  const storageLegacy = [];
+  for (let i = 0; i < 2; i++) {
+    const legacyId = randomUUID();
+    storageLegacy.push(legacyId);
+    await db.query(
+      "insert into public.posting_upload_sessions(id,owner_id,state,created_at,expires_at,cleanup_after) values($1,$2,'expired',now()-interval '2 days',now()-interval '1 day',now()+interval '20 hours')",
+      [legacyId, storageOwner]);
+    for (let photo = 0; photo < 6; photo++) {
+      await db.query(
+        "insert into public.posting_staged_media(id,session_id,state,attempt,lease_until,file_size,width,height) values($1,$2,'ready',$3,now()-interval '1 minute',5242880,64,64)",
+        [randomUUID(), legacyId, randomUUID()]);
+    }
+  }
+  await actor(storageOwner);
+  const storageSessions = [];
+  for (let i = 0; i < 5; i++) {
+    const session = (await call(randomUUID(), 'create')).session.id;
+    for (let photo = 0; photo < 8; photo++) {
+      const media = randomUUID();
+      await upload(await call(session, 'reserve', media), media);
+      await actor(storageOwner);
+    }
+    await db.exec('reset role');
+    await db.query('update public.posting_staged_media set file_size=5242880 where session_id=$1', [session]);
+    storageSessions.push(session);
+  }
+  await db.exec('reset role');
+  assert.ok(await scalar("select coalesce(sum(case when m.file_size is null then 5242880 else m.file_size end),0) >= 268435456 from public.posting_upload_sessions s join public.posting_staged_media m on m.session_id=s.id where s.owner_id=$1 and s.state in ('open','finalizing','expired')", [storageOwner]));
+  await actor(storageOwner);
+  await assert.rejects(() => call(randomUUID(), 'create'), /UPLOAD_SESSION_LIMIT/);
+  await db.exec('reset role');
+  await db.query('delete from public.posting_staged_media where session_id = any($1::uuid[])', [storageLegacy]);
+  await actor(storageOwner);
+  assert.ok((await call(randomUUID(), 'create')).session.id);
+  await db.exec('reset role');
+  console.log('PASS: expired-media backlog no longer blocks rotation, rotated media is immediately cleanup-eligible, and existing-ad edit sessions are protected.');
   const cappedOwner = randomUUID();
   await db.query('insert into auth.users values($1)', [cappedOwner]);
   await actor(cappedOwner);

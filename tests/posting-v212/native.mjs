@@ -86,5 +86,114 @@ try {
   await assert.rejects(()=>call(randomUUID(),'create'),e=>e.code==='PT429');assert.equal(await count(),5);assert.equal((await row(ids[4])).state,'finalizing');
   assert.equal((await db.query('select state from public.posting_staged_media where id=$1',[media])).rows[0].state,'removed');
  });
+ // #444: the shared rotation function is the reviewed source of the correction.
+ // This native fixture is the reduced posting schema, so the two private
+ // dependency tables are created with their real columns before the real
+ // reviewed migration is applied.
+ await db.exec(`create table if not exists app_security.specialist_photo_receipts(
+  session_id uuid primary key,listing_id uuid not null unique references public.listings on delete cascade,
+  owner_id uuid not null,chooser text not null,category_id uuid not null,version_id uuid not null,payload_hash bytea not null);
+  create table if not exists app_security.listing_edit_photo_sessions(
+  session_id uuid primary key references public.posting_upload_sessions on delete cascade,
+  binding_key uuid not null unique default gen_random_uuid(),
+  listing_id uuid not null references public.listings on delete cascade,owner_id uuid not null,
+  expected_revision integer not null check(expected_revision>=0),created_at timestamptz not null default now());`);
+ await db.exec(readFileSync(resolve('supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261208210000_upload_session_rotation_cleanup.sql'),'utf8'));
+ const rotationOwner=randomUUID();
+ const addSession=async(id,owner,state,minutes)=>db.exec(`insert into public.posting_upload_sessions(id,owner_id,state,created_at,expires_at,cleanup_after) values(${literal(id)},${literal(owner)},'${state}',now()-interval '${minutes} minutes',now()+interval '1 hour',now()+interval '1 hour')`);
+ const stageMedia=async(id,state,lease)=>db.exec(`insert into public.posting_staged_media(id,session_id,state,lease_until,file_size,width,height) values(gen_random_uuid(),${literal(id)},'${state}',${lease},1024,64,64)`);
+ const rotationState=async id=>(await db.query('select state,cleanup_after<=now() as due,expires_at<=now() as expired from public.posting_upload_sessions where id=$1',[id])).rows[0];
+ const room=(owner,name)=>db.start(`select app_security.make_posting_session_room(${literal(owner)},false)`,{name}).done;
+ await test('#444 rotation expires the oldest safely eligible session, keeps protected work and makes rotated media immediately cleanup-eligible',async()=>{
+  await db.exec(`insert into auth.users values(${literal(rotationOwner)})`);
+  const oldest=randomUUID(),uploading=randomUUID(),finalizing=randomUUID(),editing=randomUUID(),newest=randomUUID();
+  // Six expired sessions keep staged media with a future cleanup deadline.
+  for(let i=0;i<6;i++){const legacy=randomUUID();await addSession(legacy,rotationOwner,'expired',2880);await stageMedia(legacy,'ready',"now()-interval '1 minute'");await db.exec(`update public.posting_upload_sessions set cleanup_after=now()+interval '20 hours' where id=${literal(legacy)}`);}
+  await addSession(oldest,rotationOwner,'open',10);await stageMedia(oldest,'ready',"now()-interval '1 minute'");
+  await addSession(uploading,rotationOwner,'open',9);await stageMedia(uploading,'uploading',"now()+interval '2 minutes'");
+  await addSession(finalizing,rotationOwner,'finalizing',8);
+  await addSession(editing,rotationOwner,'open',7);
+  const listing=randomUUID();await db.exec(`insert into public.listings(id,seller_id) values(${literal(listing)},${literal(rotationOwner)})`);
+  await db.exec(`insert into app_security.listing_edit_photo_sessions(session_id,listing_id,owner_id,expected_revision) values(${literal(editing)},${literal(listing)},${literal(rotationOwner)},0)`);
+  await addSession(newest,rotationOwner,'open',6);
+  await room(rotationOwner,'posting_rotate_444');
+  const rotated=await rotationState(oldest);
+  assert.equal(rotated.state,'expired');assert.equal(rotated.expired,true);assert.equal(rotated.due,true);
+  assert.equal((await rotationState(uploading)).state,'open');
+  assert.equal((await rotationState(finalizing)).state,'finalizing');
+  assert.equal((await rotationState(editing)).state,'open');
+  assert.equal((await rotationState(newest)).state,'open');
+  assert.equal((await rotationState(newest)).due,false);
+  // The expired-media backlog never blocks the rotation and keeps its own deadline.
+  assert.equal((await db.query("select count(*)::int as n from public.posting_upload_sessions where owner_id=$1 and state='expired' and cleanup_after>now()",[rotationOwner])).rows[0].n,6);
+  // The existing cleanup worker claims the rotated session immediately.
+  const claim=(await db.query("select public.posting_v2_cleanup('claim') as claimed",[],{role:'service_role',jwt:'{"role":"service_role"}'})).rows[0].claimed;
+  assert.deepEqual(claim.map(entry=>entry.id),[oldest]);assert.equal(claim[0].submitted,false);assert.equal(claim[0].media.length,1);
+ });
+ await test('#444 rotation fails closed for a concurrent connection and never rotates protected work',async()=>{
+  const owner=randomUUID();await db.exec(`insert into auth.users values(${literal(owner)})`);
+  const first=randomUUID(),second=randomUUID(),uploading=randomUUID(),finalizing=randomUUID(),editing=randomUUID();
+  await addSession(first,owner,'open',10);await stageMedia(first,'ready',"now()-interval '1 minute'");
+  await addSession(second,owner,'open',9);await stageMedia(second,'ready',"now()-interval '1 minute'");
+  await addSession(uploading,owner,'open',8);await stageMedia(uploading,'uploading',"now()+interval '2 minutes'");
+  await addSession(finalizing,owner,'finalizing',7);
+  await addSession(editing,owner,'open',6);
+  const listing=randomUUID();await db.exec(`insert into public.listings(id,seller_id) values(${literal(listing)},${literal(owner)})`);
+  await db.exec(`insert into app_security.listing_edit_photo_sessions(session_id,listing_id,owner_id,expected_revision) values(${literal(editing)},${literal(listing)},${literal(owner)},0)`);
+  // The first connection rotates the oldest eligible session and keeps its
+  // transaction open. The second connection cannot take a locked candidate and
+  // fails closed with the existing safe rejection instead of rotating twice.
+  const holder=db.start(`select app_security.make_posting_session_room(${literal(owner)},false)`,{name:'posting_rotate_444_a'},true);
+  await db.wait(holder,r=>r.state==='idle in transaction');
+  await assert.rejects(()=>room(owner,'posting_rotate_444_b'),e=>e.code==='PT429');
+  await holder.finish();
+  const rotated=await rotationState(first);
+  assert.equal(rotated.state,'expired');assert.equal(rotated.due,true);
+  assert.equal((await rotationState(second)).state,'open');
+  assert.equal((await rotationState(uploading)).state,'open');
+  assert.equal((await rotationState(finalizing)).state,'finalizing');
+  assert.equal((await rotationState(editing)).state,'open');
+  // The next genuine allocation rotates the next-oldest safely eligible session.
+  await addSession(randomUUID(),owner,'open',5);
+  await room(owner,'posting_rotate_444_c');
+  const next=await rotationState(second);
+  assert.equal(next.state,'expired');assert.equal(next.due,true);
+  assert.equal((await rotationState(uploading)).state,'open');
+  assert.equal((await rotationState(finalizing)).state,'finalizing');
+  assert.equal((await rotationState(editing)).state,'open');
+  // Every remaining candidate is protected, so the existing safe rejection returns.
+  const blocked=randomUUID();await db.exec(`insert into auth.users values(${literal(blocked)})`);
+  const leased=randomUUID(),removed=randomUUID(),finalizingBlocked=randomUUID(),committed=randomUUID(),protectedEdit=randomUUID();
+  await addSession(leased,blocked,'open',10);await stageMedia(leased,'uploading',"now()+interval '2 minutes'");
+  await addSession(removed,blocked,'open',9);await stageMedia(removed,'removed',"now()+interval '2 minutes'");
+  await addSession(finalizingBlocked,blocked,'finalizing',8);
+  await addSession(committed,blocked,'open',7);
+  const committedListing=randomUUID();await db.exec(`insert into public.listings(id,seller_id) values(${literal(committedListing)},${literal(blocked)})`);
+  await db.exec(`update public.posting_upload_sessions set listing_id=${literal(committedListing)} where id=${literal(committed)}`);
+  await addSession(protectedEdit,blocked,'open',6);
+  const editListing=randomUUID();await db.exec(`insert into public.listings(id,seller_id) values(${literal(editListing)},${literal(blocked)})`);
+  await db.exec(`insert into app_security.listing_edit_photo_sessions(session_id,listing_id,owner_id,expected_revision) values(${literal(protectedEdit)},${literal(editListing)},${literal(blocked)},0)`);
+  await assert.rejects(()=>room(blocked,'posting_rotate_444_blocked'),e=>e.code==='PT429');
+  for(const id of [leased,removed,committed,protectedEdit])assert.equal((await rotationState(id)).state,'open');
+  assert.equal((await rotationState(finalizingBlocked)).state,'finalizing');
+  // A protected submission receipt is never rotated either.
+  const receiptOwner=randomUUID();await db.exec(`insert into auth.users values(${literal(receiptOwner)})`);
+  const receipted=randomUUID(),receiptFinalizing=randomUUID(),receiptCommitted=randomUUID(),receiptEdit=randomUUID(),receiptLeased=randomUUID();
+  await addSession(receipted,receiptOwner,'open',10);
+  const receiptListing=randomUUID();await db.exec(`insert into public.listings(id,seller_id) values(${literal(receiptListing)},${literal(receiptOwner)})`);
+  await db.exec(`insert into app_security.specialist_photo_receipts(session_id,listing_id,owner_id,chooser,category_id,version_id,payload_hash) values(${literal(receipted)},${literal(receiptListing)},${literal(receiptOwner)},'v2-cars',gen_random_uuid(),gen_random_uuid(),decode('00','hex'))`);
+  await addSession(receiptFinalizing,receiptOwner,'finalizing',9);
+  await addSession(receiptCommitted,receiptOwner,'open',8);
+  const receiptCommittedListing=randomUUID();await db.exec(`insert into public.listings(id,seller_id) values(${literal(receiptCommittedListing)},${literal(receiptOwner)})`);
+  await db.exec(`update public.posting_upload_sessions set listing_id=${literal(receiptCommittedListing)} where id=${literal(receiptCommitted)}`);
+  await addSession(receiptEdit,receiptOwner,'open',7);
+  const receiptEditListing=randomUUID();await db.exec(`insert into public.listings(id,seller_id) values(${literal(receiptEditListing)},${literal(receiptOwner)})`);
+  await db.exec(`insert into app_security.listing_edit_photo_sessions(session_id,listing_id,owner_id,expected_revision) values(${literal(receiptEdit)},${literal(receiptEditListing)},${literal(receiptOwner)},0)`);
+  await addSession(receiptLeased,receiptOwner,'open',6);await stageMedia(receiptLeased,'uploading',"now()+interval '2 minutes'");
+  await assert.rejects(()=>room(receiptOwner,'posting_rotate_444_receipt'),e=>e.code==='PT429');
+  for(const id of [receipted,receiptCommitted,receiptEdit])assert.equal((await rotationState(id)).state,'open');
+  assert.equal((await rotationState(receiptFinalizing)).state,'finalizing');
+  assert.equal((await rotationState(receiptLeased)).state,'open');
+ });
  console.log(JSON.stringify({status:'PASS',postgres_version_num:version,checks,transport:'independent psql backends, private Unix socket',barriers:'observed pg_stat_activity lock waits; explicit commit/rollback',observations:db.observations}));
 } finally {db.close();}

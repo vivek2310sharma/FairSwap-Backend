@@ -1,5 +1,5 @@
 {
-  "candidate": "openai-moderation-budget",
-  "scope": "staging-only",
+  "candidate": "upload-session-rotation-cleanup",
+  "scope": "production",
   "backendOnly": true
 }

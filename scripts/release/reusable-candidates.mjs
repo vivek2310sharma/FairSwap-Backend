@@ -121,7 +121,28 @@ const ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES = Object.freeze([
   ['20261123190000', 'remaining_categories_launch_v1'],
 ].map(Object.freeze));
 
+// The rotation and renewable-budget migrations are the functional prerequisites
+// of the #444 follow-up. The FS-15 edit-session binding is probed at run time
+// instead of being a hard prerequisite, so the correction is safe in an
+// environment that never installed FS-15.
+const UPLOAD_SESSION_ROTATION_PREREQUISITES = Object.freeze([
+  ['20261204180114', 'automatic_upload_session_rotation'],
+  ['20261204211000', 'renewable_upload_session_budget'],
+].map(Object.freeze));
+
 export const CANDIDATES = Object.freeze({
+  'upload-session-rotation-cleanup': Object.freeze({
+    id: 'upload-session-rotation-cleanup', version: '20261208210000',
+    filename: '20261208210000_upload_session_rotation_cleanup.sql',
+    path: 'supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261208210000_upload_session_rotation_cleanup.sql',
+    sha256: '47ec1433851f60b7a570e2e1dba8d8e7dce92b9b0032c2e248524ce578daa725',
+    description: 'Rotate the oldest safely eligible upload session and make rotated temporary media immediately cleanup-eligible (#444)',
+    stage: 'upload-session-rotation-cleanup', autoPromote: false, orderedSql: true,
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: UPLOAD_SESSION_ROTATION_PREREQUISITES,
+      FairSwapProd: UPLOAD_SESSION_ROTATION_PREREQUISITES,
+    }),
+  }),
   'openai-moderation-budget': Object.freeze({
     id: 'openai-moderation-budget', version: '20261208180000',
     filename: '20261208180000_openai_moderation_budget.sql',
