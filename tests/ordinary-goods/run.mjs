@@ -438,10 +438,32 @@ try {
   // Verify remaining categories launch migration
   await migrate(base+"unified-publishing-v3/supabase/migrations/20261123190000_remaining_categories_launch_v1.sql");
   await migrate(base+"ordinary-goods-manual-approval/supabase/migrations/20261208115402_ordinary_goods_manual_approval.sql");
+  const applianceSlugs = ["v2-air-conditioners", "v2-refrigerators", "v2-washing-machines"];
+  const preCapacityDefs = (await db.query(
+    "select slug,fields,revision,enabled,moderation_mode from app_security.ordinary_goods_contracts_v3 where slug=any($1) order by slug",
+    [applianceSlugs])).rows;
+  // FS-05 (#446): forward-only migration that relaxes only capacity.required.
+  await migrate(base+"optional-appliance-capacity/supabase/migrations/20261209090000_optional_appliance_capacity.sql");
   const postLaunchDefs = (await db.query("select * from app_security.ordinary_goods_contracts_v3 order by slug")).rows;
   assert.equal(postLaunchDefs.length, 60);
   const remainingDraft = postLaunchDefs.filter(x => x.draft_only).map(x => x.slug).sort();
   assert.deepEqual(remainingDraft, ["v2-cars", "v2-motorcycles-scooters"]);
+  for (const before of preCapacityDefs) {
+    const after = postLaunchDefs.find(x => x.slug === before.slug);
+    assert.equal(after.revision, before.revision, before.slug + " revision must be preserved");
+    assert.equal(after.enabled, before.enabled, before.slug + " enabled must be preserved");
+    assert.equal(after.moderation_mode, before.moderation_mode, before.slug + " moderation_mode must be preserved");
+    assert.deepEqual(after.fields, before.fields.map(f => f.key === "capacity" ? { ...f, required: false } : f),
+      before.slug + " may only relax capacity.required");
+  }
+  // Listings submitted before the migration keep their stored capacity values.
+  for (const [slug, stored] of [["v2-refrigerators", "1"], ["v2-washing-machines", "1"], ["v2-air-conditioners", "0.1"]]) {
+    const value = await scalar(
+      "select l.category_attributes->>'capacity' from public.listings l join app_security.ordinary_goods_contracts_v3 g on g.category_id=l.category_id where g.slug=$1 and l.seller_id=$2 limit 1",
+      [slug, owner]);
+    assert.equal(value, stored, slug + " existing listing capacity preserved");
+  }
+  console.log("PASS FS-05 migration: capacity optional on the three appliance leaves; revisions, flags and existing values preserved");
 
   // Test dog adoption constraints
   const dogDef = postLaunchDefs.find(x => x.slug === "v2-dogs");
@@ -601,6 +623,86 @@ try {
   await validateQuality("v2-strollers-prams","Folding pram","Folding frame with working brakes.",{item_type:"Pram",brakes:"Working",folding:"Locks securely",included:"Complete"});
   await validateQuality("v2-dogs","Friendly Indie Dog","Healthy vaccinated dog for free adoption with no adoption fee.",validPetPayload.answers,null,"free",0);
   await assert.rejects(validateQuality("v2-dogs","Puppy for sale","Commercial puppy sale with kennel papers.",validPetPayload.answers,null,"free",0),{code:"22023",message:"PET_REHOMING_COMMERCIAL_FORBIDDEN"});
+
+  // FS-05 (#446): the existing validator accepts an omitted capacity on all three
+  // appliance leaves and still enforces type and numeric bounds when present.
+  for (const [slug, valid, invalid] of [
+    ["v2-refrigerators", 250, [0, 0.5, 2001, "250", Number.NaN]],
+    ["v2-washing-machines", 7, [0, 0.5, 101, "7", Number.NaN]],
+    ["v2-air-conditioners", 1.5, [0, 0.05, 26, "1.5", Number.NaN]],
+  ]) {
+    const applianceAnswers = { power_safe: true };
+    await validateQuality(slug, "Sample appliance", "Carefully used appliance in good condition.", applianceAnswers);
+    await validateQuality(slug, "Sample appliance", "Carefully used appliance in good condition.", { ...applianceAnswers, capacity: valid });
+    for (const bad of invalid) await assert.rejects(
+      validateQuality(slug, "Sample appliance", "Carefully used appliance in good condition.", { ...applianceAnswers, capacity: bad }),
+      { code: "22023", message: "ORDINARY_GOODS_INVALID_FIELD" }, slug + " capacity=" + String(bad));
+  }
+  // Unrelated required numeric fields (TV size) are unchanged and still enforced.
+  await assert.rejects(validateQuality("v2-tvs", "Sample TV", "Carefully used television in good condition.", { power_safe: true }),
+    { code: "22023", message: "ORDINARY_GOODS_INVALID_FIELD" });
+  await validateQuality("v2-tvs", "Sample TV", "Carefully used television in good condition.", { power_safe: true, screen: 55 });
+  console.log("PASS FS-05 validator: omitted capacity accepted, valid values accepted (incl. fractional tonnes), invalid/zero/out-of-range rejected, TV size still required");
+
+  // FS-05 (#446): actual session prepare/submit with omitted capacity, frozen
+  // replay (draft recovery), and a seller edit that clears capacity.
+  let applianceCount = 0;
+  for (const [slug, validCapacity] of [["v2-refrigerators", 250], ["v2-washing-machines", 7], ["v2-air-conditioners", 1.5]]) {
+    const d = postLaunchDefs.find(x => x.slug === slug);
+    const session = randomUUID(), media = randomUUID();
+    await role("authenticated", owner);
+    const created = await scalar("select public.ordinary_goods_session_v3($1,$2,'create')", [slug, session]);
+    const listing = created.session.listing_id;
+    // Invalid capacity values are rejected before freezing.
+    for (const bad of [0, 99999, "7"]) {
+      await assert.rejects(
+        scalar("select public.ordinary_goods_prepare_v3($1::jsonb)", [JSON.stringify({
+          slug, category_id: d.category_id, revision: d.revision, session_id: session, media_ids: [media],
+          title: "Sample appliance listing", description: "Carefully used appliance in good condition.", condition: "good",
+          price_type: "fixed", price_paise: 35000, pin_code: "560001", city_id: city, locality_id: locality,
+          answers: { safety_confirmed: true, power_safe: true, defects: "", capacity: bad },
+        })]), /ORDINARY_GOODS_INVALID_FIELD/, slug + " prepare capacity=" + String(bad));
+    }
+    const reserved = await scalar("select public.ordinary_goods_session_v3($1,$2,'reserve',$3)", [slug, session, media]);
+    await role("service_role");
+    await scalar("select public.posting_v2_media_ready($1,$2,$3,400,20,20)", [session, media, reserved.media[0].attempt]);
+    await db.exec("reset role");
+    for (const name of ["original", "thumb", "medium", "large"]) {
+      await db.query("insert into storage.objects values ($1,$2)", [name === "original" ? "listing-originals" : "listing-derivatives", `${listing}/${media}/${name}.webp`]);
+    }
+    await role("authenticated", owner);
+    const payload = {
+      slug, category_id: d.category_id, revision: d.revision, session_id: session, media_ids: [media],
+      title: "Sample appliance listing", description: "Carefully used appliance in good condition.", condition: "good",
+      price_type: "fixed", price_paise: 35000, pin_code: "560001", city_id: city, locality_id: locality,
+      answers: { safety_confirmed: true, power_safe: true, defects: "" },
+    };
+    // Omitted capacity freezes, submits and replays identically.
+    assert.equal((await scalar("select public.ordinary_goods_prepare_v3($1::jsonb)", [JSON.stringify(payload)])).session.state, "finalizing");
+    await assert.rejects(scalar("select public.ordinary_goods_prepare_v3($1::jsonb)", [JSON.stringify({ ...payload, answers: { ...payload.answers, capacity: validCapacity } })]), /ORDINARY_GOODS_FROZEN_CONFLICT/);
+    assert.deepEqual(await scalar("select public.ordinary_goods_submit_v3($1::jsonb)", [JSON.stringify(payload)]), { success: true, listing_id: listing });
+    assert.deepEqual(await scalar("select public.ordinary_goods_submit_v3($1::jsonb)", [JSON.stringify(payload)]), { success: true, listing_id: listing });
+    assert.equal(await scalar("select category_attributes->>'capacity' from public.listings where id=$1", [listing]), null, slug + " omitted capacity stays absent");
+    // A second session with a valid capacity still works after the relaxation.
+    const session2 = randomUUID(), media2 = randomUUID();
+    const created2 = await scalar("select public.ordinary_goods_session_v3($1,$2,'create')", [slug, session2]);
+    const reserved2 = await scalar("select public.ordinary_goods_session_v3($1,$2,'reserve',$3)", [slug, session2, media2]);
+    await role("service_role");
+    await scalar("select public.posting_v2_media_ready($1,$2,$3,400,20,20)", [session2, media2, reserved2.media[0].attempt]);
+    await role("authenticated", owner);
+    const withCapacity = { ...payload, session_id: session2, media_ids: [media2], answers: { ...payload.answers, capacity: validCapacity } };
+    assert.equal((await scalar("select public.ordinary_goods_prepare_v3($1::jsonb)", [JSON.stringify(withCapacity)])).session.state, "finalizing");
+    // Seller edit on the submitted listing: clearing capacity is accepted, an
+    // invalid capacity is rejected by the listing guard.
+    await db.query("update public.listings set category_attributes='{\"safety_confirmed\":true,\"power_safe\":true,\"defects\":\"\"}'::jsonb where id=$1", [listing]);
+    assert.equal(await scalar("select category_attributes->>'capacity' from public.listings where id=$1", [listing]), null);
+    await assert.rejects(
+      db.query("update public.listings set category_attributes='{\"safety_confirmed\":true,\"power_safe\":true,\"defects\":\"\",\"capacity\":0}'::jsonb where id=$1", [listing]),
+      /ORDINARY_GOODS_INVALID_FIELD/, slug + " edit with zero capacity must be rejected");
+    applianceCount++;
+  }
+  assert.equal(applianceCount, 3);
+  console.log("PASS FS-05 submission, frozen replay and edit: omitted/valid capacity accepted, capacity stays absent when omitted, invalid and zero rejected, clearing works");
 
   // The actual seller path (not just validation) must accept a null condition,
   // keep rehoming free, and create a pending-review listing.

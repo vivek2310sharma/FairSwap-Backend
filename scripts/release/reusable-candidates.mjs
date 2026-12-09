@@ -112,10 +112,16 @@ export const V3_BATCH_MAX_LEAVES = 5;
 const V3_BATCHES = Object.freeze(Object.fromEntries(['activate','deactivate'].map(operation => {
   const id = `v3-goods-batch-${operation}`;
   return [id, Object.freeze({id, v3Batch: operation, autoPromote: false,
-    path: 'scripts/release/v3-goods-allowlist.json', sha256: 'f3029b9faa7c61bbd67e2351fa4788f26ff2731213aabaa7c01e4a08f8f45268'})];
+    path: 'scripts/release/v3-goods-allowlist.json', sha256: '7f2227760341ea41c3ef9176904162f0e691315e85c534b2955fd3cd91f8f643'})];
 })));
 
 const ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES = Object.freeze([
+  ['20261119092042', 'ordinary_goods_v3'],
+  ['20261122213157', 'v3_provider_neutral_activation'],
+  ['20261123190000', 'remaining_categories_launch_v1'],
+].map(Object.freeze));
+
+const OPTIONAL_APPLIANCE_CAPACITY_PREREQUISITES = Object.freeze([
   ['20261119092042', 'ordinary_goods_v3'],
   ['20261122213157', 'v3_provider_neutral_activation'],
   ['20261123190000', 'remaining_categories_launch_v1'],
@@ -147,6 +153,18 @@ export const CANDIDATES = Object.freeze({
     requiredLedgerVersionsByEnv: Object.freeze({
       FairSwapTest: ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
       FairSwapProd: ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
+    }),
+  }),
+  'optional-appliance-capacity': Object.freeze({
+    id: 'optional-appliance-capacity', version: '20261209090000',
+    filename: '20261209090000_optional_appliance_capacity.sql',
+    path: 'supabase/forward-migrations/optional-appliance-capacity/supabase/migrations/20261209090000_optional_appliance_capacity.sql',
+    sha256: '67f93c4b53fad1b28a9ffe9f4bad083ccea95db13859a60617c6cab722d3d906',
+    description: 'Make capacity optional for refrigerators, washing machines and air conditioners (#446)',
+    stage: 'optional-appliance-capacity', autoPromote: false, orderedSql: true,
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: OPTIONAL_APPLIANCE_CAPACITY_PREREQUISITES,
+      FairSwapProd: OPTIONAL_APPLIANCE_CAPACITY_PREREQUISITES,
     }),
   }),
   'saved-searches-v1': Object.freeze({
