@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { setupOrdinaryGoodsFixture, setupReviewedApprovalFixture } from "./fixture.mjs";
 import { verifyExistingTestLifecycle } from "../canonical-family-chooser/test-lifecycle.mjs";
+import { verifyPetsOnlyManualReview, verifyTestLifecycleWithPetsOnly } from "./pets-only-manual-review.mjs";
 const require = createRequire(resolve(process.argv[2] ?? "tests/ratings", "package.json"));
 const { PGlite } = require("@electric-sql/pglite");
 const { pgcrypto } = require("@electric-sql/pglite/contrib/pgcrypto");
@@ -898,6 +899,8 @@ try {
   }
   console.log("PASS reviewed OpenAI failure approval in four modes, staff and evidence denials, lifecycle and material edit invalidation");
 
+  await verifyPetsOnlyManualReview({ db, scalar, role, owner, other, nonStaff, city, locality, inventory });
+
 } catch (error) {
   console.error(error.stack || error.message);
   process.exitCode=1;
@@ -906,4 +909,5 @@ try {
 // The existing CI job also exercises the specialist migration on a fresh Test-family baseline.
 if (!process.exitCode) {
   await verifyExistingTestLifecycle(PGlite, base + "unified-publishing-v3/supabase/migrations/20261123123000_canonical_family_chooser_v1.sql");
+  await verifyTestLifecycleWithPetsOnly(PGlite);
 }
