@@ -50,14 +50,14 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_TEST_SUPABASE_ACCESS_TOKEN }}
         run: |
           set +x
-          # Derive only the existing project key, in memory, from the scoped PAT.
+          # Derive only the existing modern default secret key from the scoped PAT.
           # Never log or persist the API response or pass the PAT to the worker.
           test -n "$SUPABASE_ACCESS_TOKEN"
           if ! key="$(curl --fail --silent --show-error --max-time 30 --retry 2 \
             -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
             "https://api.supabase.com/v1/projects/$PROJECT_REF/api-keys?reveal=true" \
-            | jq -er '[.[] | select(.name == "service_role")] | if length == 1 then .[0].api_key else empty end | strings | select(test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"))' 2>/dev/null)"; then
-            echo "Unable to obtain the existing scoped cleanup credential" >&2
+            | jq -er '[.[] | select(.type == "secret" and .name == "default") | .api_key | strings | select(test("^sb_secret_[A-Za-z0-9_-]+$"))] | if length == 1 then .[0] else empty end' 2>/dev/null)"; then
+            echo "Unable to obtain the existing modern default cleanup credential" >&2
             exit 1
           fi
           echo "::add-mask::$key"
@@ -100,14 +100,14 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_PROD_SUPABASE_ACCESS_TOKEN }}
         run: |
           set +x
-          # Derive only the existing project key, in memory, from the scoped PAT.
+          # Derive only the existing modern default secret key from the scoped PAT.
           # Never log or persist the API response or pass the PAT to the worker.
           test -n "$SUPABASE_ACCESS_TOKEN"
           if ! key="$(curl --fail --silent --show-error --max-time 30 --retry 2 \
             -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
             "https://api.supabase.com/v1/projects/$PROJECT_REF/api-keys?reveal=true" \
-            | jq -er '[.[] | select(.name == "service_role")] | if length == 1 then .[0].api_key else empty end | strings | select(test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"))' 2>/dev/null)"; then
-            echo "Unable to obtain the existing scoped cleanup credential" >&2
+            | jq -er '[.[] | select(.type == "secret" and .name == "default") | .api_key | strings | select(test("^sb_secret_[A-Za-z0-9_-]+$"))] | if length == 1 then .[0] else empty end' 2>/dev/null)"; then
+            echo "Unable to obtain the existing modern default cleanup credential" >&2
             exit 1
           fi
           echo "::add-mask::$key"
