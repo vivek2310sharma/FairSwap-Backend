@@ -36,6 +36,12 @@ function fixture() {
 function retainedLog(file) {
   return readFileSync(path.join(root, "docs/extraction/evidence/stage2b/r5", file.replace(".test.sql", ".tap.txt")), "utf8");
 }
+const reviewedSuite = "admin_reviewed_contract.test.sql";
+function currentFixtureLog(file) {
+  const log = retainedLog(file);
+  // Model the current verifier input without modifying the retained R5 receipt.
+  return file === reviewedSuite ? log.replace("Tests=10,", "Tests=17,") : log;
+}
 function temporary(callback) {
   const parent = realpathSync(tmpdir());
   const directory = mkdtempSync(path.join(parent, "fairswap-db-validator-"));
@@ -57,16 +63,17 @@ function writeRaw(directory, report) {
     "security-after.json": "securityAfter", "cleanup.json": "cleanup",
   })) json(file, report[key]);
   for (const suite of report.suites) {
-    writeFileSync(path.join(directory, `${suite.file}.log`), retainedLog(suite.file));
+    writeFileSync(path.join(directory, `${suite.file}.log`), currentFixtureLog(suite.file));
     writeFileSync(path.join(directory, `${suite.file}.exit`), String(suite.exitCode));
   }
 }
 
-test("accepted R5 summaries parse to exactly nine suites and 270 assertions", () => {
-  const results = Object.keys(requiredSuites).map(file => parseSuiteLog(file, retainedLog(file), 0));
+test("requires exactly nine suites and 277 assertions, rejecting the retired review count", () => {
+  const results = Object.keys(requiredSuites).map(file => parseSuiteLog(file, currentFixtureLog(file), 0));
   assert.equal(results.length, 9);
-  assert.equal(results.reduce((sum, suite) => sum + suite.assertions, 0), 270);
+  assert.equal(results.reduce((sum, suite) => sum + suite.assertions, 0), 277);
   assert.ok(!Object.hasOwn(requiredSuites, "schema_email_outbox.test.sql"));
+  assert.throws(() => parseSuiteLog(reviewedSuite, retainedLog(reviewedSuite), 0));
   assert.equal(verifyDbResults(fixture()), true);
 });
 const changes = {

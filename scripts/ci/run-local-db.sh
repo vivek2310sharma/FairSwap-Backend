@@ -493,8 +493,25 @@ then
 fi
 failure_stage=pgtap
 while IFS= read -r file; do
-  cp -- "$root/supabase/tests/$file" "$project/supabase/tests/$file"
-  cmp -- "$root/supabase/tests/$file" "$project/supabase/tests/$file"
+  if [[ $file == admin_reviewed_contract.test.sql ]]; then
+    # Exercise the canonical signed-badge gate over the full migrated schema.
+    # Keep DDL and fixtures inside the suite transaction so security-after still
+    # inspects the original migration baseline.
+    idv_sql="$raw/admin-reviewed-idv.sql"
+    for migration in 20261026183000_idv_digilocker_foundation \
+      20261117090000_idv_digilocker_direct_v1 20261119200000_idv_digilocker_oidc_v2_badge \
+      20261122100000_idv_digilocker_required_gate; do
+      awk '/^begin;$/ { begins++; next } /^commit;$/ { commits++; next } { print }
+        END { if (begins != 1 || commits != 1) exit 1 }' \
+        "$root/supabase/forward-migrations/idv/$migration.sql"
+    done >"$idv_sql"
+    marker='^-- run-local-db.sh inserts the canonical IDV migrations here inside this transaction\.$'
+    [[ $(grep -c "$marker" "$root/supabase/tests/$file") == 1 ]]
+    sed "/$marker/r $idv_sql" "$root/supabase/tests/$file" >"$project/supabase/tests/$file"
+  else
+    cp -- "$root/supabase/tests/$file" "$project/supabase/tests/$file"
+    cmp -- "$root/supabase/tests/$file" "$project/supabase/tests/$file"
+  fi
   status=0
   cli_local test db --local "supabase/tests/$file" >"$raw/$file.log" 2>&1 || status=$?
   printf '%s\n' "$status" >"$raw/$file.exit"

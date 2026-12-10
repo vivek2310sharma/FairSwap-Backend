@@ -26,7 +26,7 @@ export const expectedColumnDml = Object.freeze([
 ]);
 export const requiredSuites = Object.freeze({
   "admin_medium_operation.test.sql": 6,
-  "admin_reviewed_contract.test.sql": 10,
+  "admin_reviewed_contract.test.sql": 17,
   "listings_insert_category_eligibility.test.sql": 28,
   "moderation_vault_dispatch_auth.test.sql": 11,
   "pending_review_media_invalidation.test.sql": 31,
@@ -110,7 +110,7 @@ export function verifyDbResults(report) {
     requireCondition(suite.assertions === requiredSuites[suite.file] && suite.failedAssertions === 0
       && suite.exitCode === 0 && suite.result === "PASS");
   }
-  requireCondition(report.suites.reduce((sum, suite) => sum + suite.assertions, 0) === 270);
+  requireCondition(report.suites.reduce((sum, suite) => sum + suite.assertions, 0) === 277);
   verifySecurity(report.securityBefore);
   verifySecurity(report.securityAfter);
   requireCondition(same(report.securityBefore.migration_versions, report.securityAfter.migration_versions));
