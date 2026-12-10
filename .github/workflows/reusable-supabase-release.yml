@@ -935,8 +935,6 @@ jobs:
       ((github.event_name == 'workflow_run' && needs.verify.outputs.has_release == 'true' && needs.verify.outputs.auto_promote == 'true' && needs.test.result == 'success' && needs.verify_test.result == 'success' &&
       needs.verify_test.outputs.authenticated_artifact_id != '' &&
       needs.verify.outputs.candidate_id != 'v3-test-remaining-batch' &&
-      needs.verify.outputs.candidate_id != 'openai-moderation-budget' &&
-      needs.verify.outputs.candidate_id != 'listing-moderation-worker-v1' &&
       ((needs.verify.outputs.release_kind == 'routine') ||
       ((needs.verify.outputs.candidate_id != 'batch-photo-edits' || needs.verify_test.outputs.catalogue_ledger_sha != '') &&
       (needs.verify.outputs.candidate_id != 'automatic-upload-session-rotation' || needs.verify_test.outputs.catalogue_ledger_sha != '') &&
@@ -955,6 +953,7 @@ jobs:
       (needs.verify.outputs.candidate_id != 'moderation-v2-retirement-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (needs.verify.outputs.candidate_id != 'unified-auth-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       ((needs.verify.outputs.candidate_id != 'saved-searches-v1' && needs.verify.outputs.candidate_id != 'ordinary-goods-manual-approval' && needs.verify.outputs.candidate_id != 'optional-appliance-capacity') || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
+      ((needs.verify.outputs.candidate_id != 'openai-moderation-budget') || (needs.verify_test.outputs.sql_promotion_ledger_sha != '' && needs.verify_test.outputs.moderation_bundle_sha != '')) &&
       (needs.verify.outputs.candidate_id != 'idv-revocation-read-cleanup-v1' || needs.verify_test.outputs.sql_promotion_ledger_sha != '') &&
       (needs.verify.outputs.candidate_id != 'v3-provider-neutral-activation' || needs.verify_test.outputs.correction_ledger_sha != '') &&
       (needs.verify.outputs.candidate_id != 'mobile-catalogue-india-v1' || needs.verify_test.outputs.mobile_catalogue_ledger_sha != '') &&
@@ -1210,7 +1209,7 @@ jobs:
           ACCESSORIES_RECOVERED_FOUNDATION_SHA: ${{ needs.verify.outputs.accessories_recovered_foundation_sha }}
           TARGET: ${{ github.event_name == 'workflow_run' && 'test' || inputs.target }}
           TABLETS_FOUNDATION_LEDGER_SHA: ${{ needs.verify.outputs.foundation_ledger_sha }}
-          TABLETS_CANDIDATE_LEDGER_SHA: ${{ (needs.verify.outputs.candidate_id == 'saved-searches-v1' || needs.verify.outputs.candidate_id == 'ordinary-goods-manual-approval' || needs.verify.outputs.candidate_id == 'optional-appliance-capacity') && needs.verify_test.outputs.sql_promotion_ledger_sha || needs.verify.outputs.candidate_ledger_sha }}
+          TABLETS_CANDIDATE_LEDGER_SHA: ${{ (needs.verify.outputs.candidate_id == 'saved-searches-v1' || needs.verify.outputs.candidate_id == 'ordinary-goods-manual-approval' || needs.verify.outputs.candidate_id == 'optional-appliance-capacity' || needs.verify.outputs.candidate_id == 'openai-moderation-budget') && needs.verify_test.outputs.sql_promotion_ledger_sha || needs.verify.outputs.candidate_ledger_sha }}
           CANDIDATE: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate }}
           APPROVED_SHA: ${{ github.event_name == 'workflow_run' && github.sha || inputs.approved_sha }}
           EXPECTED_SHA: ${{ github.event_name == 'workflow_run' && needs.verify.outputs.expected_sha || inputs.expected_candidate_sha256 }}
@@ -1237,6 +1236,46 @@ jobs:
           if (process.env.TARGET === 'adopt') await adoptExistingInstallation(options);
           else if (options.candidateId === 'v3-production-disabled-batch') await releaseV3ProductionBatch(options);
           else await releaseReusable(options);
+          NODE
+
+      - name: Deploy coordinated moderation worker to FairSwapProd
+        if: ${{ (github.event_name == 'workflow_run' && needs.verify.outputs.candidate_id || inputs.candidate) == 'openai-moderation-budget' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.event_name == 'workflow_run' && 'test' || inputs.target }}
+          APPROVED_SHA: ${{ github.event_name == 'workflow_run' && github.sha || inputs.approved_sha }}
+          MODERATION_TEST_BUNDLE_SHA: ${{ needs.verify_test.outputs.moderation_bundle_sha }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_PROD_SUPABASE_ACCESS_TOKEN }}
+          CHAT_DATABASE_PASSWORD: ${{ secrets.FAIRSWAP_PROD_DB_PASSWORD }}
+          CHAT_DB_SSL_ROOT_CERT_PEM: ${{ secrets.FAIRSWAP_PROD_DB_SSL_ROOT_CERT_PEM }}
+          CHAT_DB_POOLER_HOST: ${{ vars.FAIRSWAP_PROD_DB_POOLER_HOST }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import {createHash} from 'node:crypto';
+          import {readFileSync, writeFileSync} from 'node:fs';
+          import {MODERATION_WORKER_CANDIDATE, verifyCandidateSha} from './scripts/release/reusable-candidates.mjs';
+          import {releaseReusable} from './scripts/release/reusable-supabase-release.mjs';
+          const {sha256} = verifyCandidateSha(MODERATION_WORKER_CANDIDATE);
+          await releaseReusable({
+            environment: 'FairSwapProd',
+            candidateId: MODERATION_WORKER_CANDIDATE,
+            context: {
+              ...process.env,
+              CANDIDATE: MODERATION_WORKER_CANDIDATE,
+              EXPECTED_SHA: sha256,
+              TARGET: 'test',
+            },
+            receiptDir: 'release-receipts',
+          });
+          const files = [
+            'openai-moderation-budget-fairswapprod.json',
+            `${MODERATION_WORKER_CANDIDATE}-fairswapprod.json`,
+          ];
+          const sums = files.map(name => {
+            const bytes = readFileSync(`release-receipts/${name}`);
+            return `${createHash('sha256').update(bytes).digest('hex')}  ${name}`;
+          });
+          writeFileSync('release-receipts/SHA256SUMS_fairswapprod', sums.join('\n') + '\n', {mode: 0o600});
           NODE
 
       - name: Upload sanitized, immutable Production migration receipt
