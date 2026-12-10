@@ -259,6 +259,158 @@ export async function verifySpecialistPhotoFirst(db) {
     console.log('PASS: simultaneous retry and distinct allocations on two PostgreSQL connections.');
   }
 
+  // ---- #444: upload session rotation & 256 MiB cleanup-backlog safeguard ---
+  await db.exec('reset role');
+  await db.exec(readFileSync('supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261208210000_upload_session_rotation_cleanup.sql', 'utf8'));
+  const cleanupPostflight = 'supabase/forward-migrations/upload-session-rotation-cleanup/postflight.readonly.sql';
+  const cleanupChecks = (await db.exec(readFileSync(cleanupPostflight, 'utf8'))).find(result => result.rows.length).rows[0].jsonb_build_object;
+  assert.equal(Object.keys(cleanupChecks).length, 10);
+  assert.ok(Object.values(cleanupChecks).every(Boolean));
+  for (const environment of ['FairSwapTest', 'FairSwapProd']) {
+    assert.deepEqual(await verifyRemotePostflight(environment, 'upload-session-rotation-cleanup', 'fixture', {}, (_cmd, args) => {
+      assert.equal(args.at(-1), readFileSync(cleanupPostflight, 'utf8'));
+      return JSON.stringify(cleanupChecks);
+    }), cleanupChecks);
+  }
+  await assert.rejects(() => verifyRemotePostflight('FairSwapProd', 'upload-session-rotation-cleanup', 'fixture', {},
+    () => JSON.stringify({ ...cleanupChecks, rotation_enforces_backlog_limit: false })), /REUSABLE_RELEASE_UPLOAD_SESSION_ROTATION_CLEANUP_POSTFLIGHT_FAILED/);
+
+  const backlogOwner = randomUUID();
+  await db.query('insert into auth.users values($1)', [backlogOwner]);
+  for (let i = 0; i < 6; i++) {
+    const legacyId = randomUUID();
+    await db.query(
+      "insert into public.posting_upload_sessions(id,owner_id,state,created_at,expires_at,cleanup_after) values($1,$2,'expired',now()-interval '2 days',now()-interval '1 day',now()+interval '20 hours')",
+      [legacyId, backlogOwner]);
+    await db.query(
+      "insert into public.posting_staged_media(id,session_id,state,attempt,lease_until,file_size,width,height) values($1,$2,'ready',$3,now()-interval '1 minute',1024,64,64)",
+      [randomUUID(), legacyId, randomUUID()]);
+  }
+  await actor(backlogOwner);
+  const backlogSessions = [];
+  for (let i = 0; i < 5; i++) {
+    const sessionId = (await call(randomUUID(), 'create')).session.id;
+    const photoId = randomUUID();
+    await upload(await call(sessionId, 'reserve', photoId), photoId);
+    await actor(backlogOwner);
+    backlogSessions.push(sessionId);
+  }
+  await db.exec('reset role');
+  await db.query(
+    "update public.posting_upload_sessions set created_at=now()-ordinality*interval '1 minute' from unnest($1::uuid[]) with ordinality as ordered(id, ordinality) where posting_upload_sessions.id=ordered.id",
+    [[...backlogSessions].reverse()]);
+  await actor(backlogOwner);
+  assert.ok((await call(randomUUID(), 'create')).session.id);
+  await db.exec('reset role');
+  // Six expired sessions still retain staged media and the oldest safely
+  // eligible active session is rotated with immediate cleanup eligibility.
+  assert.equal(await scalar('select state from public.posting_upload_sessions where id=$1', [backlogSessions[0]]), 'expired');
+  assert.equal(await scalar("select count(*)::int from public.posting_upload_sessions where owner_id=$1 and state in ('open','finalizing') and expires_at>now()", [backlogOwner]), 5);
+  assert.equal(await scalar('select cleanup_after <= now() from public.posting_upload_sessions where id=$1', [backlogSessions[0]]), true);
+  await db.exec('set role service_role');
+  const backlogClaim = (await scalar("select public.posting_v2_cleanup('claim')")).find(entry => entry.id === backlogSessions[0]);
+  assert.ok(backlogClaim);
+  assert.equal(backlogClaim.submitted, false);
+  assert.equal(backlogClaim.media.length, 1);
+  await db.exec('reset role');
+  // An existing-ad photo edit session belongs to a saved server listing and is
+  // never rotated, so the next eligible session is rotated instead.
+  await db.exec(`create table if not exists app_security.listing_edit_photo_sessions (
+    session_id uuid primary key, listing_id uuid not null, owner_id uuid not null)`);
+  await db.query('insert into app_security.listing_edit_photo_sessions(session_id,listing_id,owner_id) values($1,$2,$3)',
+    [backlogSessions[1], randomUUID(), backlogOwner]);
+  await actor(backlogOwner);
+  assert.ok((await call(randomUUID(), 'create')).session.id);
+  await db.exec('reset role');
+  assert.equal(await scalar('select state from public.posting_upload_sessions where id=$1', [backlogSessions[1]]), 'open');
+  assert.equal(await scalar('select count(*)::int from public.posting_staged_media where session_id=$1', [backlogSessions[1]]), 1);
+  assert.equal(await scalar('select state from public.posting_upload_sessions where id=$1', [backlogSessions[2]]), 'expired');
+  assert.equal(await scalar('select cleanup_after <= now() from public.posting_upload_sessions where id=$1', [backlogSessions[2]]), true);
+
+  // Real behavioral 256 MiB cleanup-backlog safeguard (server-controlled, no GUC).
+  const storageOwner = randomUUID();
+  await db.query('insert into auth.users values($1)', [storageOwner]);
+  const insertSizedMedia = async (sessionId, count, fileSize = 5242880) => {
+    for (let i = 0; i < count; i++) {
+      await db.query(
+        "insert into public.posting_staged_media(id,session_id,state,attempt,lease_until,file_size,width,height) values($1,$2,'ready',$3,now()-interval '1 minute',$4,64,64)",
+        [randomUUID(), sessionId, randomUUID(), fileSize]);
+    }
+  };
+  // 2 genuinely active sessions holding 50 MiB (excluded from backlog).
+  for (let i = 0; i < 2; i++) {
+    const activeId = randomUUID();
+    await db.query(
+      "insert into public.posting_upload_sessions(id,owner_id,state,created_at,expires_at,cleanup_after) values($1,$2,'open',now()-interval '10 minutes',now()+interval '1 hour',now()+interval '1 hour')",
+      [activeId, storageOwner]);
+    await insertSizedMedia(activeId, 5, 5242880);
+  }
+  // 1 submitted session holding 25 MiB (excluded from backlog).
+  const submittedListing = randomUUID();
+  const submittedSession = randomUUID();
+  await db.query(
+    "insert into public.posting_upload_sessions(id,owner_id,state,listing_id,submitted_at,created_at,expires_at,cleanup_after) values($1,$2,'submitted',$3,now(),now()-interval '1 hour',now()-interval '30 minutes',now()+interval '1 hour')",
+    [submittedSession, storageOwner, submittedListing]);
+  await insertSizedMedia(submittedSession, 5, 5242880);
+  // 8 expired sessions: 7 with 7 * 5 MiB = 245 MiB, plus 1 with 2 * 5 MiB = 10 MiB => 255 MiB < 256 MiB.
+  const firstExpired = randomUUID();
+  await db.query(
+    "insert into public.posting_upload_sessions(id,owner_id,state,created_at,expires_at,cleanup_after) values($1,$2,'expired',now()-interval '2 days',now()-interval '1 day',now()-interval '1 second')",
+    [firstExpired, storageOwner]);
+  await insertSizedMedia(firstExpired, 2, 5242880);
+  for (let i = 0; i < 7; i++) {
+    const expId = randomUUID();
+    await db.query(
+      "insert into public.posting_upload_sessions(id,owner_id,state,created_at,expires_at,cleanup_after) values($1,$2,'expired',now()-interval '2 days',now()-interval '1 day',now()+interval '20 hours')",
+      [expId, storageOwner]);
+    await insertSizedMedia(expId, 7, 5242880);
+  }
+  // Total stored across active + submitted + expired = 330 MiB > 256 MiB, while backlog = 255 MiB < 256 MiB.
+  // Allocation succeeds below the backlog limit.
+  await actor(storageOwner);
+  assert.ok((await call(randomUUID(), 'create')).session.id);
+  await db.exec('reset role');
+  assert.equal(await scalar("select count(*)::int from public.posting_upload_sessions where owner_id=$1 and state in ('open','finalizing') and expires_at>now()", [storageOwner]), 3);
+
+  // Pushing expired backlog to 260 MiB (>= 256 MiB) rejects allocation even with < 5 active sessions.
+  await insertSizedMedia(firstExpired, 1, 5242880);
+  await actor(storageOwner);
+  await assert.rejects(() => call(randomUUID(), 'create'), /UPLOAD_SESSION_LIMIT/);
+
+  // Cleanup removes firstExpired (15 MiB), dropping backlog to 245 MiB < 256 MiB, and allocation succeeds again.
+  await db.exec('set role service_role');
+  const firstClaim = (await scalar("select public.posting_v2_cleanup('claim')")).find(entry => entry.id === firstExpired);
+  assert.ok(firstClaim);
+  assert.equal(firstClaim.media.length, 3);
+  await scalar("select public.posting_v2_cleanup('ack',$1)", [firstExpired]);
+  await actor(storageOwner);
+  assert.ok((await call(randomUUID(), 'create')).session.id);
+  await db.exec('reset role');
+  assert.equal(await scalar("select count(*)::int from public.posting_upload_sessions where owner_id=$1 and state in ('open','finalizing') and expires_at>now()", [storageOwner]), 4);
+
+  // A naturally expired session whose state has not yet changed to 'expired'
+  // (plus NULL file_size counted at the 5 MiB ceiling) also counts toward the limit.
+  const naturalExpired = randomUUID();
+  await db.query(
+    "insert into public.posting_upload_sessions(id,owner_id,state,created_at,expires_at,cleanup_after) values($1,$2,'finalizing',now()-interval '2 hours',now()-interval '1 minute',now()-interval '1 second')",
+    [naturalExpired, storageOwner]);
+  await insertSizedMedia(naturalExpired, 2, 5242880);
+  await insertSizedMedia(naturalExpired, 1, null);
+  await actor(storageOwner);
+  await assert.rejects(() => call(randomUUID(), 'create'), /UPLOAD_SESSION_LIMIT/);
+
+  // Once cleanup removes the naturally expired session, allocation succeeds again.
+  await db.exec('set role service_role');
+  const naturalClaim = (await scalar("select public.posting_v2_cleanup('claim')")).find(entry => entry.id === naturalExpired);
+  assert.ok(naturalClaim);
+  assert.equal(naturalClaim.media.length, 3);
+  await scalar("select public.posting_v2_cleanup('ack',$1)", [naturalExpired]);
+  await actor(storageOwner);
+  assert.ok((await call(randomUUID(), 'create')).session.id);
+  await db.exec('reset role');
+  console.log('PASS: #444 rotation, edit-session protection, and 256 MiB cleanup-backlog safeguard behavioral checks.');
+
+
 
 
   for (const path of paths) {

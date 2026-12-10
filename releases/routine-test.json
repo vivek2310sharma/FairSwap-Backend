@@ -1,9 +1,5 @@
 {
-  "candidate": "optional-appliance-capacity",
+  "candidate": "upload-session-rotation-cleanup",
   "scope": "production",
-  "webStaging": {
-    "base": "b1b5bdca4a87b20818834eb406a2b5564b46d4bb",
-    "head": "e5d42ffb0fb6a6a9dd5fd204228865cc269fd558",
-    "tree": "36b60373da7a694415f61bb239f67557181544b4"
-  }
+  "backendOnly": true
 }

@@ -839,7 +839,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'openai-moderation-budget', 'optional-appliance-capacity', 'ordinary-goods-manual-approval', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'saved-searches-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'openai-moderation-budget', 'optional-appliance-capacity', 'ordinary-goods-manual-approval', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'saved-searches-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', 'upload-session-rotation-cleanup', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -7887,6 +7887,7 @@ async function assertOrderedSqlRelease(candidateId) {
   const label = candidateId.toUpperCase().replaceAll('-', '_');
   const manualApproval = candidateId === 'ordinary-goods-manual-approval';
   const applianceCapacity = candidateId === 'optional-appliance-capacity';
+  const rotationCleanup = candidateId === 'upload-session-rotation-cleanup';
   const installedName = candidate.filename.slice(15, -4);
   const baseRows = [
     {version: '20260914000001', name: 'create_accounts_and_profiles', statementCount: 1, hasStatements: true, statementsSha256: 'a'.repeat(64)},
@@ -7957,6 +7958,21 @@ async function assertOrderedSqlRelease(candidateId) {
           assert.match(sql, /app_security\.ordinary_goods_contracts_v3/);
           return JSON.stringify({capacity_optional: validSchema, fields_exact: validSchema, tv_screen_required: true, flags_preserved: validSchema});
         }
+        if (rotationCleanup) {
+          assert.match(sql, /make_posting_session_room/);
+          return JSON.stringify({
+            rotation_function_installed: true,
+            rotation_is_private_definer: true,
+            rotation_makes_media_cleanup_eligible: true,
+            rotation_has_no_expired_count_gate: true,
+            rotation_protects_existing_ad_edits: true,
+            rotation_keeps_active_session_cap: true,
+            rotation_enforces_backlog_limit: validSchema,
+            renewable_budget_unchanged: true,
+            cleanup_worker_contract_unchanged: true,
+            allocators_still_rotate: true,
+          });
+        }
         return JSON.stringify({table_rls_forced: true, minimal_grants: true, save_search_rpc_acl: true, export_wrapper_acl: true});
       }
       throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
@@ -8009,6 +8025,13 @@ async function assertOrderedSqlRelease(candidateId) {
         /OPTIONAL_APPLIANCE_CAPACITY_POSTFLIGHT_FAILED/
       );
     }
+    if (rotationCleanup) {
+      await assert.rejects(
+        releaseReusable({candidateId, environment: 'FairSwapTest', context: baseCtx, receiptDir: dir,
+          runner: makeRunner({environment: 'FairSwapTest', validSchema: false})}),
+        /REUSABLE_RELEASE_UPLOAD_SESSION_ROTATION_CLEANUP_POSTFLIGHT_FAILED/
+      );
+    }
 
     const testReceipt = await releaseReusable({
       candidateId,
@@ -8032,7 +8055,7 @@ async function assertOrderedSqlRelease(candidateId) {
     assert.ok(yamlLines.some(line => line.includes('TABLETS_CANDIDATE_LEDGER_SHA:') &&
       line.includes(`needs.verify.outputs.candidate_id == '${candidateId}'`) &&
       line.includes('needs.verify_test.outputs.sql_promotion_ledger_sha')));
-    if (manualApproval || applianceCapacity) {
+    if (manualApproval || applianceCapacity || rotationCleanup) {
       assert.ok(yamlLines.some(line => line.includes("inputs.target == 'production'") &&
         line.includes(`inputs.candidate != '${candidateId}'`)));
     }
@@ -8073,7 +8096,7 @@ async function assertOrderedSqlRelease(candidateId) {
   }
 }
 
-for (const id of ['saved-searches-v1', 'ordinary-goods-manual-approval', 'optional-appliance-capacity']) {
+for (const id of ['saved-searches-v1', 'ordinary-goods-manual-approval', 'optional-appliance-capacity', 'upload-session-rotation-cleanup']) {
   test(`${id} SQL-only runner enforces prerequisites, Test-to-Production evidence, and installed state`,
     () => assertOrderedSqlRelease(id));
 }
@@ -8111,6 +8134,44 @@ test('ordinary goods manual approval derives automatic Backend-only promotion fr
   assert.equal(productionJobRuns(workflow, {...normalRun, outputs: {...verified, authenticated_artifact_id: ''}}), false);
   assert.equal(productionJobRuns(workflow, {...normalRun, outputs: {...verified, sql_promotion_ledger_sha: ''}}), false);
   assert.equal(productionJobRuns(workflow, {...normalRun, test: 'failure', outputs: verified}), false);
+  assert.equal(productionJobRuns(workflow, {...normalRun, verifyTest: 'failure', outputs: verified}), false);
+  assert.equal(productionJobRuns(workflow, {
+    candidate: candidate.id, target: 'production', test: 'skipped', verifyTest: 'skipped',
+  }), false);
+});
+
+test('upload-session-rotation-cleanup (#444) derives automatic Backend-only promotion and blocks manual Production dispatch', async () => {
+  const candidate = getCandidate('upload-session-rotation-cleanup');
+  assert.equal(candidate.orderedSql, true);
+  assert.equal(candidate.autoPromote, false);
+  assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapTest.map(([version]) => version), ['20261204180114', '20261204211000']);
+  assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapProd.map(([version]) => version), ['20261204180114', '20261204211000']);
+
+  const commit = 'a'.repeat(40);
+  const base = 'e276b46c311887bef4dd2375624968c3303c5191';
+  const intentPath = 'releases/routine-test.json';
+  const intent = readFileSync(intentPath);
+  const {deriveNormalReleasePlan} = await import('../../scripts/release/reusable-workflow-guards.mjs');
+  const plan = deriveNormalReleasePlan({
+    commit,
+    readGit: args => {
+      if (args[0] === 'rev-parse') return Buffer.from(base);
+      if (args[0] === 'diff') return Buffer.from(['A', candidate.path, 'M', intentPath, ''].join('\0'));
+      if (args[0] === 'ls-tree') return Buffer.from(`100644 blob ${'c'.repeat(40)}\t${args[4]}\0`);
+      if (args[0] === 'show' && args[1] === `${commit}:${intentPath}`) return intent;
+      throw new Error(`Unexpected git call: ${args.join(' ')}`);
+    },
+  });
+  assert.deepEqual(plan, {
+    kind: 'candidate', candidateId: candidate.id, expectedSha: candidate.sha256, scope: 'production',
+    autoPromote: true, coordinatedWeb: false, backendOnly: true, webStaging: null, candidate,
+  });
+
+  const workflow = readFileSync('.github/workflows/reusable-supabase-release.yml', 'utf8');
+  const normalRun = {eventName: 'workflow_run', candidate: plan.candidateId, autoPromote: plan.autoPromote};
+  const verified = {authenticated_artifact_id: '123', sql_promotion_ledger_sha: 'd'.repeat(64)};
+  assert.equal(productionJobRuns(workflow, {...normalRun, outputs: verified}), true);
+  assert.equal(productionJobRuns(workflow, {...normalRun, outputs: {...verified, sql_promotion_ledger_sha: ''}}), false);
   assert.equal(productionJobRuns(workflow, {...normalRun, verifyTest: 'failure', outputs: verified}), false);
   assert.equal(productionJobRuns(workflow, {
     candidate: candidate.id, target: 'production', test: 'skipped', verifyTest: 'skipped',
