@@ -261,7 +261,7 @@ export async function verifySpecialistPhotoFirst(db) {
 
   // ---- #444: upload session rotation & 256 MiB cleanup-backlog safeguard ---
   await db.exec('reset role');
-  await db.exec(readFileSync('supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261208210000_upload_session_rotation_cleanup.sql', 'utf8'));
+  await db.exec(readFileSync('supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261210100000_upload_session_rotation_cleanup.sql', 'utf8'));
   const cleanupPostflight = 'supabase/forward-migrations/upload-session-rotation-cleanup/postflight.readonly.sql';
   const cleanupChecks = (await db.exec(readFileSync(cleanupPostflight, 'utf8'))).find(result => result.rows.length).rows[0].jsonb_build_object;
   assert.equal(Object.keys(cleanupChecks).length, 10);

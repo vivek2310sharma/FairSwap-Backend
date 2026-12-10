@@ -96,7 +96,7 @@ try {
   binding_key uuid not null unique default gen_random_uuid(),
   listing_id uuid not null references public.listings on delete cascade,owner_id uuid not null,
   expected_revision integer not null check(expected_revision>=0),created_at timestamptz not null default now());`);
- await db.exec(readFileSync(resolve('supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261208210000_upload_session_rotation_cleanup.sql'),'utf8'));
+ await db.exec(readFileSync(resolve('supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261210100000_upload_session_rotation_cleanup.sql'),'utf8'));
  const addSession=async(id,owner,state,minutes,expiresOffset="now()+interval '1 hour'",cleanupOffset="now()+interval '1 hour'")=>db.exec(
   `insert into public.posting_upload_sessions(id,owner_id,state,created_at,expires_at,cleanup_after) values(${literal(id)},${literal(owner)},'${state}',now()-interval '${minutes} minutes',${expiresOffset},${cleanupOffset})`);
  const stageMedia=async(id,state,lease,fileSize=5242880)=>db.exec(

@@ -149,8 +149,30 @@ export function deriveNormalReleasePlan({commit, readGit, repoRoot = process.cwd
   if (allMatched.length === 1) {
     const candidate = allMatched[0];
     requireGuard(retrySavedSearches || promoteModerationBudget || files.get(candidate.path) === 'A', 'NORMAL_RELEASE_MODIFIED_CANDIDATE_FORBIDDEN');
+    // #444 stopped before apply: re-version only the exact, never-installed
+    // migration from the failed reviewed merge. No installed history changes
+    // or general migration deletion/rename permission.
+    const retiredRotationPath = 'supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261208210000_upload_session_rotation_cleanup.sql';
+    const rotationReversion = base === 'c55b27b66d194cf89fa45c3aba2c3eaa5d95e7c2' &&
+      candidate.id === 'upload-session-rotation-cleanup' &&
+      candidate.version === '20261210100000' &&
+      candidate.path === 'supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261210100000_upload_session_rotation_cleanup.sql' &&
+      files.get(retiredRotationPath) === 'D' && files.get(candidate.path) === 'A';
+    if (rotationReversion) {
+      requireImmutableTreeEntry(readGit, base, retiredRotationPath);
+      requireImmutableTreeEntry(readGit, commit, candidate.path);
+      requireGuard(readGit(['show', `${base}:${retiredRotationPath}`]).equals(
+        readGit(['show', `${commit}:${candidate.path}`])), 'NORMAL_RELEASE_ROTATION_REVERSION_BYTES_MISMATCH');
+      requireGuard(files.get(intentPath) === 'M', 'NORMAL_RELEASE_ROTATION_REVERSION_INTENT_MISMATCH');
+      const prior = JSON.parse(readGit(['show', `${base}:${intentPath}`]).toString('utf8'));
+      const {sourceCommit, ...retryIntent} = JSON.parse(readGit(['show', `${commit}:${intentPath}`]).toString('utf8'));
+      requireGuard(sourceCommit === base &&
+        JSON.stringify(prior) === JSON.stringify({candidate: 'upload-session-rotation-cleanup', scope: 'production', backendOnly: true}) &&
+        JSON.stringify(retryIntent) === JSON.stringify(prior), 'NORMAL_RELEASE_ROTATION_REVERSION_INTENT_MISMATCH');
+    }
     requireGuard(
       ![...files.keys()].some(path => path !== candidate.path &&
+        !(rotationReversion && path === retiredRotationPath) &&
         /^supabase\/forward-migrations\/.*\/\d{14}_[^/]+\.sql$/.test(path)),
       'NORMAL_RELEASE_UNPLANNED_MIGRATION'
     );

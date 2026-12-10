@@ -8160,6 +8160,42 @@ test('upload-session-rotation-cleanup (#444) derives automatic Backend-only prom
   await assertBackendOnlyPromotion(candidate.id);
 });
 
+test('#444 re-versions only the byte-identical unapplied candidate from the failed reviewed merge', async () => {
+  const candidate = getCandidate('upload-session-rotation-cleanup');
+  const base = 'c55b27b66d194cf89fa45c3aba2c3eaa5d95e7c2';
+  const commit = 'a'.repeat(40);
+  const oldPath = 'supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261208210000_upload_session_rotation_cleanup.sql';
+  const intentPath = 'releases/routine-test.json';
+  const prior = {candidate: candidate.id, scope: 'production', backendOnly: true};
+  const retry = {...prior, sourceCommit: base};
+  const sql = readFileSync(candidate.path);
+  const changes = ['D', oldPath, 'A', candidate.path, 'M', intentPath, ''];
+  const {deriveNormalReleasePlan} = await import('../../scripts/release/reusable-workflow-guards.mjs');
+  const derive = ({parent = base, next = retry, bytes = sql, diff = changes, unsafe = false} = {}) => deriveNormalReleasePlan({
+    commit,
+    readGit: args => {
+      if (args[0] === 'rev-parse') return Buffer.from(parent);
+      if (args[0] === 'diff') return Buffer.from(diff.join('\0'));
+      if (args[0] === 'ls-tree') return Buffer.from(`${unsafe ? '120000' : '100644'} blob ${'c'.repeat(40)}\t${args[4]}\0`);
+      if (args[0] === 'show' && args[1] === `${parent}:${oldPath}`) return sql;
+      if (args[0] === 'show' && args[1] === `${commit}:${candidate.path}`) return bytes;
+      if (args[0] === 'show' && args[1] === `${parent}:${intentPath}`) return Buffer.from(JSON.stringify(prior));
+      if (args[0] === 'show' && args[1] === `${commit}:${intentPath}`) return Buffer.from(JSON.stringify(next));
+      throw new Error(`Unexpected git call: ${args.join(' ')}`);
+    },
+  });
+  assert.equal(candidate.version, '20261210100000');
+  assert.equal(derive().candidateId, candidate.id);
+  assert.equal(derive().autoPromote, true);
+  assert.equal(derive().backendOnly, true);
+  assert.throws(() => derive({parent: 'b'.repeat(40)}), /NORMAL_RELEASE_UNPLANNED_MIGRATION/);
+  assert.throws(() => derive({bytes: Buffer.from('changed SQL')}), /NORMAL_RELEASE_ROTATION_REVERSION_BYTES_MISMATCH/);
+  assert.throws(() => derive({next: prior}), /NORMAL_RELEASE_ROTATION_REVERSION_INTENT_MISMATCH/);
+  assert.throws(() => derive({next: {...retry, scope: 'staging-only'}}), /NORMAL_RELEASE_ROTATION_REVERSION_INTENT_MISMATCH/);
+  assert.throws(() => derive({unsafe: true}), /NORMAL_RELEASE_TREE_ENTRY_INVALID/);
+  assert.throws(() => derive({diff: [...changes.slice(0, -1), 'D', 'supabase/forward-migrations/other/20261210000000_other.sql', '']}), /NORMAL_RELEASE_UNPLANNED_MIGRATION/);
+});
+
 // Historical #229 intent is a test fixture, not the mutable release-intent file.
 const moderationBudgetPromotionIntent = Object.freeze({
   candidate: 'openai-moderation-budget', scope: 'production', backendOnly: true,
