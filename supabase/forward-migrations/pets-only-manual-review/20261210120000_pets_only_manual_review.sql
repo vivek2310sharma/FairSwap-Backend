@@ -648,52 +648,32 @@ end $$;
 --    a) All non-draft V3 categories (including the 8 non-pet vehicles/property leaves) accept
 --       clean quad-mode scan receipts (baseline, azure, google_cloud, dual_cloud), while
 --       v2-dogs and v2-other-pets continue to require AAL2 moderator approval + clean scan.
---    b) Non-pet V3 vehicles/property leaves share the OpenAI-failure reviewed manual-approval fallback.
+--    b) Previously submitted non-pet V3 listings already routed to admin with a clean,
+--       unflagged consumed receipt before #246 can still be approved by AAL2 staff via
+--       moderate_listing_reviewed and retain seller active/reserved/paused transitions.
+--    c) OpenAI-failure manual approval fallback (20261208115402) keeps its original goods-only eligibility.
 do $$
 declare
   def text;
+  review_needle text := $old$((g.moderation_mode is distinct from 'staff_intake' and r.decision='auto_approved' and r.outcome='no_review_flags') or (g.moderation_mode='staff_intake' and app_security.is_active_staff_aal2('moderator')))$old$;
   quad_needle text := $old$        -- Restricted contracts keep their original predicate and intake/draft guards.
         (g.macro_category <> 'goods' and s.completed_checks @> array['check_india_fraud_rules','check_openai_moderation','check_vision_nsfw','check_vision_category','check_ocr_qr'])
         or (g.macro_category='goods'
           and s.completed_checks @> array['check_india_fraud_rules','check_openai_moderation']$old$;
-  manual_needle text := $old$if tg_op = 'UPDATE' and g.macro_category = 'goods' and g.moderation_mode = 'five_check'
-      and g.posting_flow in ('generic','accessory') and g.slug not in ('v2-baby-gear-car-seats','v2-other-items')$old$;
 begin
   def := replace(pg_catalog.pg_get_functiondef('app_security.ordinary_goods_listing_guard_v3()'::regprocedure), E'\r\n', E'\n');
+  if (length(def) - length(replace(def, review_needle, ''))) <> length(review_needle) then
+    raise exception 'PETS_ONLY_LISTING_GUARD_REVIEW_DRIFT';
+  end if;
   if (length(def) - length(replace(def, quad_needle, ''))) <> length(quad_needle) then
     raise exception 'PETS_ONLY_LISTING_GUARD_QUAD_DRIFT';
   end if;
-  if (length(def) - length(replace(def, manual_needle, ''))) <> length(manual_needle) then
-    raise exception 'PETS_ONLY_LISTING_GUARD_MANUAL_DRIFT';
-  end if;
+  def := replace(def, review_needle, $patch$((g.moderation_mode is distinct from 'staff_intake' and ((r.decision='auto_approved' and r.outcome='no_review_flags') or (r.decision='routed_to_admin' and r.outcome in ('no_review_flags','needs_review') and r.flags='[]'::jsonb and (app_security.is_active_staff_aal2('moderator') or (tg_op='UPDATE' and old.status in ('active','reserved','paused')))))) or (g.moderation_mode='staff_intake' and app_security.is_active_staff_aal2('moderator')))$patch$);
   def := replace(def, quad_needle, $patch$        -- Non-draft V3 categories use quad-mode provider-neutral receipt checks; draft_only cannot auto-publish.
         (false)
         or (not g.draft_only
           and s.completed_checks @> array['check_india_fraud_rules','check_openai_moderation']$patch$);
-  def := replace(def, manual_needle, $patch$if tg_op = 'UPDATE' and not g.draft_only and g.moderation_mode = 'five_check'
-      and g.posting_flow in ('generic','accessory','property') and g.slug not in ('v2-baby-gear-car-seats','v2-other-items')$patch$);
   execute def;
-end $$;
-
--- 4. Update app_security.impl_moderate_listing_reviewed so non-pet V3 vehicles/property
---    categories share the OpenAI-failure manual approval fallback with ordinary goods.
-do $$
-declare
-  def text;
-  needle text := $old$WHERE g.category_id = v_listing.category_id AND g.macro_category = 'goods'
-      AND g.moderation_mode = 'five_check' AND g.posting_flow IN ('generic','accessory')
-      AND g.slug NOT IN ('v2-baby-gear-car-seats','v2-other-items')$old$;
-begin
-  def := replace(
-    pg_catalog.pg_get_functiondef('app_security.impl_moderate_listing_reviewed(uuid,text,text,integer,public.listing_status_enum)'::regprocedure),
-    E'\r\n', E'\n'
-  );
-  if (length(def) - length(replace(def, needle, ''))) <> length(needle) then
-    raise exception 'PETS_ONLY_REVIEWED_RPC_DRIFT';
-  end if;
-  execute replace(def, needle, $patch$WHERE g.category_id = v_listing.category_id AND NOT g.draft_only
-      AND g.moderation_mode = 'five_check' AND g.posting_flow IN ('generic','accessory','property')
-      AND g.slug NOT IN ('v2-baby-gear-car-seats','v2-other-items')$patch$);
 end $$;
 
 commit;

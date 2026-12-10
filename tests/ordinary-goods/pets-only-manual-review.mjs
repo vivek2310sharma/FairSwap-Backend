@@ -177,6 +177,160 @@ export async function verifyPetsOnlyManualReview({ db, scalar, role, owner, othe
   }
   console.log("PASS #246 contracts: only v2-dogs and v2-other-pets use staff_intake; constraint rejects drift");
 
+  // 1b. Pre-migration non-pet V3 pending_review listings are neither stranded nor bulk-published
+  const preExistingRows = (await db.query(
+    `select g.slug, l.id, l.status, l.revision, r.decision, r.outcome
+     from public.listings l
+     join app_security.ordinary_goods_contracts_v3 g on g.category_id = l.category_id
+     join public.listing_moderation_results r on r.listing_id = l.id and r.listing_revision = l.revision
+     where g.slug in ('v2-bicycles','v2-bike-accessories-parts','v2-car-accessories-parts','v2-land-plots','v2-shops-offices','v2-warehouses-godowns')
+       and l.seller_id = $1
+     order by g.slug`,
+    [owner],
+  )).rows;
+  assert.equal(preExistingRows.length, 6, "expected 6 pre-migration pending V3 non-pet listings from setup");
+  for (const row of preExistingRows) {
+    assert.equal(row.status, "pending_review", row.slug + " must not be bulk-published by migration");
+    assert.equal(row.decision, "routed_to_admin", row.slug);
+    assert.equal(row.outcome, "needs_review", row.slug);
+  }
+
+  for (const preSlug of ["v2-bicycles", "v2-shops-offices"]) {
+    await db.exec("begin");
+    try {
+      const preRow = (await db.query(
+        `select l.id, l.revision, r.request_id, s.id as receipt_id, m.id as media_id, m.original_storage_path as media_path
+         from public.listings l
+         join app_security.ordinary_goods_contracts_v3 g on g.category_id = l.category_id
+         join public.listing_moderation_results r on r.listing_id = l.id and r.listing_revision = l.revision
+         join app_security.listing_moderation_scan_receipts s on s.request_id = r.request_id
+         join public.listing_media m on m.listing_id = l.id
+         where g.slug = $1 and l.seller_id = $2
+         limit 1`,
+        [preSlug, owner],
+      )).rows[0];
+      assert.ok(preRow, "expected pre-migration row for " + preSlug);
+
+      // Direct publication & unauthorized staff calls remain blocked; flagged/tampered/stale receipts remain blocked
+      for (const [spName, action, pattern] of [
+        ["pre_direct", () => db.query("update public.listings set status='active' where id=$1", [preRow.id]), /ORDINARY_GOODS_CURRENT_CLEAN_SCAN_REQUIRED/],
+        ["pre_nonstaff", async () => {
+          await role("authenticated", nonStaff);
+          await db.query("select set_config('request.fixture_aal','aal2',false)");
+          await db.exec("select set_config('request.fixture_aal2','yes',false)");
+          return scalar("select public.moderate_listing_reviewed($1,'approve',null,$2,'pending_review')", [preRow.id, preRow.revision]);
+        }, /Staff authorization required/],
+        ["pre_owner", async () => {
+          await role("authenticated", owner);
+          await db.query("select set_config('request.fixture_aal','aal2',false)");
+          await db.exec("select set_config('request.fixture_aal2','yes',false)");
+          return scalar("select public.moderate_listing_reviewed($1,'approve',null,$2,'pending_review')", [preRow.id, preRow.revision]);
+        }, /Listing unavailable/],
+        ["pre_aal1", async () => {
+          await role("authenticated", other);
+          await db.query("select set_config('request.fixture_aal','aal1',false)");
+          await db.exec("select set_config('request.fixture_aal2','no',false)");
+          return scalar("select public.moderate_listing_reviewed($1,'approve',null,$2,'pending_review')", [preRow.id, preRow.revision]);
+        }, /Staff authorization required/],
+        ["pre_stale_rev", async () => {
+          await role("authenticated", other);
+          await db.query("select set_config('request.fixture_aal','aal2',false)");
+          await db.exec("select set_config('request.fixture_aal2','yes',false)");
+          return scalar("select public.moderate_listing_reviewed($1,'approve',null,$2,'pending_review')", [preRow.id, preRow.revision + 1]);
+        }, /MODERATION_REVIEW_CONFLICT/],
+      ]) {
+        await db.exec(`savepoint ${spName}`);
+        try {
+          await assert.rejects(action, pattern, `${preSlug} ${spName}`);
+        } finally {
+          await db.exec(`rollback to savepoint ${spName}; release savepoint ${spName}; reset role;`);
+        }
+      }
+
+      for (const [spName, tamperSql] of [
+        ["tamper_result_flags", `update public.listing_moderation_results set flags='[{"reason":"flagged"}]' where request_id='${preRow.request_id}'`],
+        ["tamper_receipt_flags", `update app_security.listing_moderation_scan_receipts set flags='[{"reason":"flagged"}]' where id='${preRow.receipt_id}'`],
+        ["tamper_receipt_verdict", `update app_security.listing_moderation_scan_receipts set verdict='FLAG' where id='${preRow.receipt_id}'`],
+        ["tamper_receipt_unconsumed", `update app_security.listing_moderation_scan_receipts set consumed=false where id='${preRow.receipt_id}'`],
+      ]) {
+        await db.exec(`savepoint ${spName}`);
+        try {
+          await db.exec(tamperSql);
+          await role("authenticated", other);
+          await db.query("select set_config('request.fixture_aal','aal2',false)");
+          await db.exec("select set_config('request.fixture_aal2','yes',false)");
+          await assert.rejects(
+            scalar("select public.moderate_listing_reviewed($1,'approve',null,$2,'pending_review')", [preRow.id, preRow.revision]),
+            /ORDINARY_GOODS_CURRENT_CLEAN_SCAN_REQUIRED/,
+            `${preSlug} ${spName}`,
+          );
+        } finally {
+          await db.exec(`rollback to savepoint ${spName}; release savepoint ${spName}; reset role;`);
+        }
+      }
+
+      // Authorized AAL2 moderator approval succeeds on pre-migration clean receipt & enqueues email
+      await role("authenticated", other);
+      await db.query("select set_config('request.fixture_aal','aal2',false)");
+      await db.exec("select set_config('request.fixture_aal2','yes',false)");
+      assert.deepEqual(
+        await scalar("select public.moderate_listing_reviewed($1,'approve',null,$2,'pending_review')", [preRow.id, preRow.revision]),
+        { success: true, status: "active" },
+        preSlug + " pre-migration clean receipt staff approval",
+      );
+      await db.exec("reset role");
+      assert.equal(await scalar("select status from public.listings where id=$1", [preRow.id]), "active");
+      assert.equal(
+        await scalar("select count(*)::integer from public.email_outbox where listing_id=$1 and event_type='listing_approved'", [preRow.id]),
+        1,
+      );
+
+      // Seller reserve / unreserve / pause / resume lifecycle works after staff approval
+      await role("authenticated", owner);
+      for (const [action, expectedStatus] of [["reserve", "reserved"], ["unreserve", "active"], ["pause", "paused"], ["resume", "active"]]) {
+        assert.deepEqual(
+          await scalar("select public.seller_transition_listing($1,$2)", [preRow.id, action]),
+          { success: true, new_status: expectedStatus },
+          `${preSlug} seller ${action}`,
+        );
+        assert.equal(await scalar("select revision from public.listings where id=$1", [preRow.id]), preRow.revision);
+      }
+      await db.exec("reset role");
+
+      // Material edit invalidates pre-migration approval and returns listing to pending_review
+      await db.query("update public.listings set title=title||' edited' where id=$1", [preRow.id]);
+      assert.deepEqual(
+        (await db.query("select status, revision from public.listings where id=$1", [preRow.id])).rows[0],
+        { status: "pending_review", revision: preRow.revision + 1 },
+      );
+      await db.exec("savepoint post_edit_direct");
+      try {
+        await assert.rejects(
+          db.query("update public.listings set status='active' where id=$1", [preRow.id]),
+          /ORDINARY_GOODS_CURRENT_CLEAN_SCAN_REQUIRED/,
+        );
+      } finally {
+        await db.exec("rollback to savepoint post_edit_direct; release savepoint post_edit_direct;");
+      }
+
+      // Unfinalized pre-migration scan now auto-approves on post-migration finalization
+      await db.exec("update public.app_system_settings set setting_value='true' where setting_key='identity_verification_required'");
+      await setProviderFlags(db, PROVIDERS[1]);
+      const { request, token } = await createScanEvidence(db, preRow.id, preRow.media_id, preRow.media_path, PROVIDERS[1]);
+      await role("service_role");
+      const reEvaluated = await scalar(
+        `select app_security.impl_finalize_moderation_result($1,$2,'no_review_flags',$3,$4,$5::text[],array[]::text[],'[]','{}')`,
+        [request.id, token, PROVIDERS[1].policy, PROVIDERS[1].scope, PROVIDERS[1].checks],
+      );
+      await db.exec("reset role");
+      assert.equal(reEvaluated.decision, "auto_approved", preSlug + " post-migration re-evaluation");
+      assert.equal(await scalar("select status from public.listings where id=$1", [preRow.id]), "active");
+    } finally {
+      await db.exec("rollback");
+    }
+  }
+  console.log("PASS #246 pre-migration non-pet V3 pending listings remain pending_review, approve safely via AAL2 staff, keep seller lifecycle & support re-evaluation");
+
   // 2. All 8 live V3 non-pet vehicles/property categories auto-approve across all 4 provider modes
   const v3NonPetSlugs = [
     "v2-bicycles",
@@ -334,12 +488,12 @@ export async function verifyPetsOnlyManualReview({ db, scalar, role, owner, othe
   assert.equal(v3AutoPublications, 8 * 4);
   console.log("PASS #246 all 8 V3 non-pet vehicles/property categories auto-approve in all 4 modes (32/32) with IDV, kill-switch & email checks");
 
-  // OpenAI-failure reviewed manual approval fallback also works for V3 non-pet vehicles & property
-  for (const slug of ["v2-bicycles", "v2-shops-offices"]) {
+  // OpenAI-failure reviewed manual approval fallback preserves goods-only eligibility (excludes vehicles & property)
+  for (const [slug, shouldAllow] of [["v2-bicycles", false], ["v2-shops-offices", false], ["v2-laptops", true]]) {
     await db.exec("begin");
     try {
       await db.exec("update public.app_system_settings set setting_value='true' where setting_key='identity_verification_required'");
-      const row = (await db.query(
+      let row = (await db.query(
         `select l.id, m.id as media_id, m.original_storage_path as path
          from public.listings l
          join app_security.ordinary_goods_contracts_v3 g on g.category_id = l.category_id
@@ -347,6 +501,7 @@ export async function verifyPetsOnlyManualReview({ db, scalar, role, owner, othe
          where g.slug = $1 and l.seller_id = $2 limit 1`,
         [slug, owner],
       )).rows[0];
+      assert.ok(row, "expected listing row for " + slug);
       const revision = await scalar("update public.listings set status='pending_review',revision=revision+1 where id=$1 returning revision", [row.id]);
       const request = (await db.query("select * from public.listing_moderation_requests where listing_id=$1 and status='pending'", [row.id])).rows[0];
       const token = randomUUID();
@@ -377,16 +532,39 @@ export async function verifyPetsOnlyManualReview({ db, scalar, role, owner, othe
       await role("authenticated", other);
       await db.query("select set_config('request.fixture_aal','aal2',false)");
       await db.exec("select set_config('request.fixture_aal2','yes',false)");
-      assert.deepEqual(
-        await scalar("select public.moderate_listing_reviewed($1,'approve',null,$2,'pending_review')", [row.id, revision]),
-        { success: true, status: "active" },
-      );
-      await db.exec("reset role");
+      if (shouldAllow) {
+        assert.deepEqual(
+          await scalar("select public.moderate_listing_reviewed($1,'approve',null,$2,'pending_review')", [row.id, revision]),
+          { success: true, status: "active" },
+          slug + " goods OpenAI-failure fallback preserved",
+        );
+        await db.exec("reset role");
+        assert.equal(
+          await scalar("select count(*)::integer from app_security.ordinary_goods_manual_approvals where listing_id=$1 and receipt_id is not null", [row.id]),
+          1,
+        );
+      } else {
+        await db.exec("savepoint openai_reject");
+        try {
+          await assert.rejects(
+            scalar("select public.moderate_listing_reviewed($1,'approve',null,$2,'pending_review')", [row.id, revision]),
+            /ORDINARY_GOODS_CURRENT_CLEAN_SCAN_REQUIRED/,
+            slug + " must NOT qualify for goods-only OpenAI-failure manual approval fallback",
+          );
+        } finally {
+          await db.exec("rollback to savepoint openai_reject; release savepoint openai_reject; reset role;");
+        }
+        assert.equal(await scalar("select status from public.listings where id=$1", [row.id]), "pending_review");
+        assert.equal(
+          await scalar("select count(*)::integer from app_security.ordinary_goods_manual_approvals where listing_id=$1", [row.id]),
+          0,
+        );
+      }
     } finally {
       await db.exec("rollback");
     }
   }
-  console.log("PASS #246 OpenAI-failure reviewed manual approval fallback verified for V3 non-pet vehicles and property");
+  console.log("PASS #246 OpenAI-failure reviewed manual approval fallback stays goods-only and excludes vehicles and property");
 
   // 3. Mobile phones & Wearables moderation preserved
   await db.exec("begin");
@@ -885,69 +1063,156 @@ export async function verifyTestLifecycleWithPetsOnly(PGlite) {
     await db.exec(read(base + "ordinary-goods-manual-approval/supabase/migrations/20261208115402_ordinary_goods_manual_approval.sql"));
     await db.exec(read(base + "optional-appliance-capacity/supabase/migrations/20261209090000_optional_appliance_capacity.sql"));
     await db.exec(read(base + "post-ad-quality-release/supabase/migrations/20261129120000_post_ad_quality_release.sql"));
+
+    const seller = randomUUID();
+    const staff = randomUUID();
+    const city = randomUUID();
+    const locality = randomUUID();
+    await db.query("insert into auth.users values ($1),($2)", [seller, staff]);
+    await db.query(
+      `insert into public.user_accounts values
+       ($1,'active','2026-09-18','2026-09-18','2026-09-18',18,now()),
+       ($2,'active','2026-09-18','2026-09-18','2026-09-18',18,now())`,
+      [seller, staff],
+    );
+    await db.query("insert into public.staff_roles values ($1,'moderator')", [staff]);
+    await db.query("insert into public.policy_acceptance_records select * from public.user_accounts");
+    await db.query("insert into public.cities values ($1,true,'Bengaluru','Karnataka')", [city]);
+    await db.query("insert into public.localities values ($1,$2,true,'Locality')", [locality, city]);
+    await db.query("insert into public.postal_pincode_localities values ('560001',$1)", [locality]);
+
+    const insertSpecialistDraft = async (kind, catSlug) => {
+      const catId = await scalar("select id from public.categories where slug=$1", [catSlug]);
+      const versionId = await scalar(`select id from public.${kind === "car" ? "car" : "property"}_contract_versions limit 1`);
+      const lId = randomUUID();
+      const mId = randomUUID();
+      const mPath = `${lId}/${mId}/original.webp`;
+      await db.query(
+        `insert into public.listings(id,seller_id,category_id,city_id,locality_id,pin_code,title,description,condition,price_type,price_paise,category_attributes,status)
+         values($1,$2,$3,$4,$5,'560001',$6,'Clean specialist listing in good condition.',$7,$8,$9,$10::jsonb,'draft')`,
+        [
+          lId, seller, catId, city, locality, `Real Test ${catSlug}`,
+          kind === "property" ? null : "good",
+          kind === "property" ? null : "fixed",
+          kind === "property" ? null : 450000,
+          kind === "car" ? "{}" : JSON.stringify({ bhk: 2, bathrooms: 2, area_sqft: 1000 }),
+        ],
+      );
+      if (kind === "car") {
+        await db.query(
+          `insert into public.listing_car_contexts(listing_id,category_id,version_id,mode,brand_text,model_text)
+           values($1,$2,$3,'not_listed','CustomMake','CustomModel')`,
+          [lId, catId, versionId],
+        );
+      } else {
+        await role("authenticated", seller);
+        await db.query(
+          `insert into public.listing_property_contexts(listing_id,category_id,version_id,financial)
+           values($1,$2,$3,'{"currency":"INR","period":"month","basis":"dwelling","rent":{"state":"known","amount_paise":2000000}}'::jsonb)`,
+          [lId, catId, versionId],
+        );
+        await db.exec("reset role");
+      }
+      await db.query(
+        `insert into public.listing_media(id,listing_id,uploader_id,original_filename,content_type,file_size_bytes,original_storage_path,processing_status)
+         values($1,$2,$3,'photo.webp','image/webp',1024,$4,'ready')`,
+        [mId, lId, seller, mPath],
+      );
+      await db.query(
+        "insert into app_security.test_submission_permits(listing_id,transaction_id,operation) values($1,txid_current(),'submit')",
+        [lId],
+      );
+      await db.query("update public.listings set status='pending_review' where id=$1", [lId]);
+      await db.query("delete from app_security.test_submission_permits where listing_id=$1 and transaction_id=txid_current()", [lId]);
+      return { lId, mId, mPath };
+    };
+
+    // Pre-migration specialist listings: one finalized pre-migration as routed_to_admin, one left pending
+    let preSpecFinalized;
+    let preSpecPending;
+    await db.exec("begin");
+    try {
+      await setProviderFlags(db, PROVIDERS[1]);
+      preSpecFinalized = await insertSpecialistDraft("car", "car-hatchback");
+      const preEv = await createScanEvidence(db, preSpecFinalized.lId, preSpecFinalized.mId, preSpecFinalized.mPath, PROVIDERS[1]);
+      await role("service_role");
+      const preSpecRes = await scalar(
+        `select app_security.impl_finalize_moderation_result($1,$2,'no_review_flags',$3,$4,$5::text[],array[]::text[],'[]','{}')`,
+        [preEv.request.id, preEv.token, PROVIDERS[1].policy, PROVIDERS[1].scope, PROVIDERS[1].checks],
+      );
+      await db.exec("reset role");
+      assert.equal(preSpecRes.decision, "routed_to_admin");
+      assert.equal(await scalar("select status from public.listings where id=$1", [preSpecFinalized.lId]), "pending_review");
+
+      preSpecPending = await insertSpecialistDraft("property", "rental-apartment-or-flat");
+      await db.exec("commit");
+    } catch (error) {
+      await db.exec("rollback");
+      throw error;
+    }
+
     await db.exec(read(MIGRATION_PATH));
+
+    // Neither pre-migration specialist listing was bulk-published
+    assert.equal(await scalar("select status from public.listings where id=$1", [preSpecFinalized.lId]), "pending_review");
+    assert.equal(await scalar("select status from public.listings where id=$1", [preSpecPending.lId]), "pending_review");
+
+    // Pre-migration finalized specialist listing approves safely via AAL2 moderate_family_reviewed
+    await db.exec("begin");
+    try {
+      await db.exec("savepoint spec_aal1");
+      try {
+        await role("authenticated", staff);
+        await db.query("select set_config('request.fixture_aal','aal1',false)");
+        await assert.rejects(
+          scalar("select public.get_staff_family_review($1)", [preSpecFinalized.lId]),
+          /Authorized AAL2 staff required/,
+        );
+      } finally {
+        await db.exec("rollback to savepoint spec_aal1; release savepoint spec_aal1; reset role;");
+      }
+      await role("authenticated", staff);
+      await db.query("select set_config('request.fixture_aal','aal2',false)");
+      const reviewPayload = await scalar("select public.get_staff_family_review($1)", [preSpecFinalized.lId]);
+      assert.deepEqual(
+        await scalar(
+          "select public.moderate_family_reviewed($1,'approve',null,$2,$3)",
+          [preSpecFinalized.lId, reviewPayload.identity.revision, reviewPayload.fingerprint],
+        ),
+        { success: true, status: "active" },
+      );
+      await db.exec("reset role");
+      assert.equal(await scalar("select status from public.listings where id=$1", [preSpecFinalized.lId]), "active");
+    } finally {
+      await db.exec("rollback");
+    }
+
+    // Pre-migration unfinalized specialist listing auto-approves on post-migration finalization
+    await db.exec("begin");
+    try {
+      const pendEv = await createScanEvidence(db, preSpecPending.lId, preSpecPending.mId, preSpecPending.mPath, PROVIDERS[1]);
+      await role("service_role");
+      const postSpecRes = await scalar(
+        `select app_security.impl_finalize_moderation_result($1,$2,'no_review_flags',$3,$4,$5::text[],array[]::text[],'[]','{}')`,
+        [pendEv.request.id, pendEv.token, PROVIDERS[1].policy, PROVIDERS[1].scope, PROVIDERS[1].checks],
+      );
+      await db.exec("reset role");
+      assert.equal(postSpecRes.decision, "auto_approved");
+      assert.equal(await scalar("select status from public.listings where id=$1", [preSpecPending.lId]), "active");
+    } finally {
+      await db.exec("rollback");
+    }
 
     // Chooser readiness preserved on real Test lifecycle
     for (const slug of ["v2-cars", "v2-motorcycles-scooters", "v2-houses-apartments", "v2-pg-hostels-guest-houses", "v2-flatmates-shared-rooms"]) {
       assert.equal(await scalar("select app_security.canonical_family_chooser_v1($1)", [slug]), true, slug);
     }
 
-    const seller = randomUUID();
-    const city = randomUUID();
-    const locality = randomUUID();
-    await db.query("insert into auth.users values ($1)", [seller]);
-    await db.query("insert into public.user_accounts values ($1,'active','2026-09-18','2026-09-18','2026-09-18',18,now())", [seller]);
-    await db.query("insert into public.cities values ($1,true,'Bengaluru','Karnataka')", [city]);
-    await db.query("insert into public.localities values ($1,$2,true,'Locality')", [locality, city]);
-    await db.query("insert into public.postal_pincode_localities values ('560001',$1)", [locality]);
-
     // Real Test-lifecycle specialist car & property listings auto-approve via z_0_test_submission_lifecycle + family_review_permits
-    await setProviderFlags(db, PROVIDERS[1]);
     for (const [kind, catSlug] of [["car", "car-hatchback"], ["property", "rental-apartment-or-flat"]]) {
       await db.exec("begin");
       try {
-        const catId = await scalar("select id from public.categories where slug=$1", [catSlug]);
-        const versionId = await scalar(`select id from public.${kind === "car" ? "car" : "property"}_contract_versions limit 1`);
-        const lId = randomUUID();
-        const mId = randomUUID();
-        const mPath = `${lId}/${mId}/original.webp`;
-        await db.query(
-          `insert into public.listings(id,seller_id,category_id,city_id,locality_id,pin_code,title,description,condition,price_type,price_paise,category_attributes,status)
-           values($1,$2,$3,$4,$5,'560001',$6,'Clean specialist listing in good condition.',$7,$8,$9,$10::jsonb,'draft')`,
-          [
-            lId, seller, catId, city, locality, `Real Test ${catSlug}`,
-            kind === "property" ? null : "good",
-            kind === "property" ? null : "fixed",
-            kind === "property" ? null : 450000,
-            kind === "car" ? "{}" : JSON.stringify({ bhk: 2, bathrooms: 2, area_sqft: 1000 }),
-          ],
-        );
-        if (kind === "car") {
-          await db.query(
-            `insert into public.listing_car_contexts(listing_id,category_id,version_id,mode,brand_text,model_text)
-             values($1,$2,$3,'not_listed','CustomMake','CustomModel')`,
-            [lId, catId, versionId],
-          );
-        } else {
-          await role("authenticated", seller);
-          await db.query(
-            `insert into public.listing_property_contexts(listing_id,category_id,version_id,financial)
-             values($1,$2,$3,'{"currency":"INR","period":"month","basis":"dwelling","rent":{"state":"known","amount_paise":2000000}}'::jsonb)`,
-            [lId, catId, versionId],
-          );
-          await db.exec("reset role");
-        }
-        await db.query(
-          `insert into public.listing_media(id,listing_id,uploader_id,original_filename,content_type,file_size_bytes,original_storage_path,processing_status)
-           values($1,$2,$3,'photo.webp','image/webp',1024,$4,'ready')`,
-          [mId, lId, seller, mPath],
-        );
-        await db.query(
-          "insert into app_security.test_submission_permits(listing_id,transaction_id,operation) values($1,txid_current(),'submit')",
-          [lId],
-        );
-        await db.query("update public.listings set status='pending_review' where id=$1", [lId]);
-        await db.query("delete from app_security.test_submission_permits where listing_id=$1 and transaction_id=txid_current()", [lId]);
+        const { lId, mId, mPath } = await insertSpecialistDraft(kind, catSlug);
 
         const { request, token } = await createScanEvidence(db, lId, mId, mPath, PROVIDERS[1]);
         await role("service_role");
@@ -963,7 +1228,7 @@ export async function verifyTestLifecycleWithPetsOnly(PGlite) {
         await db.exec("rollback");
       }
     }
-    console.log("PASS #246 real untouched Test specialist lifecycle (z_0_test_submission_lifecycle + chooser readiness) verified");
+    console.log("PASS #246 real untouched Test specialist lifecycle (pre-migration staff/re-eval, z_0_test_submission_lifecycle + chooser readiness) verified");
   } finally {
     await db.close();
   }
