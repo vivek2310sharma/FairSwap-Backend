@@ -1,4 +1,4 @@
-// Operator-only, low-frequency cleanup. No env files are loaded. No schedule is installed.
+// Operator-only, low-frequency cleanup. No env files are loaded. Scheduled by .github/workflows/backend-maintenance.yml on trusted main.
 // POSTING_CLEANUP_SUPABASE_URL / POSTING_CLEANUP_SERVICE_ROLE_KEY supplied privately
 // by the scheduler. Run: node scripts/cleanup-posting-v2.mjs --execute --project-ref=<ref>
 import { createClient } from '@supabase/supabase-js';

@@ -8,7 +8,7 @@ const archived = name => readFileSync(new URL(`../../docs/operations/archived-wo
 
 test('at most five workflows are active and every retired workflow is archived, not active', () => {
   const active = readdirSync(new URL('../../.github/workflows/', import.meta.url)).sort();
-  assert.deepEqual(active, ['backend-ci.yml', 'backend-scoped-token-check.yml', 'reusable-supabase-release.yml']);
+  assert.deepEqual(active, ['backend-ci.yml', 'backend-maintenance.yml', 'backend-scoped-token-check.yml', 'reusable-supabase-release.yml']);
   assert.ok(active.length <= 5);
   for (const name of ['azure-moderation-ci', 'chat-v2-inbox-release', 'deploy-azure-moderation', 'deploy-google-moderation',
     'fsw-sec-003-evidence-audit', 'fsw-sec-003-prelaunch', 'fsw-sec-003-protected-release']) {
@@ -106,4 +106,36 @@ test('cloud build and publish entry jobs are disabled and OIDC subjects stay env
     assert.match(yaml, /^    environment: FairSwapProd$/m);
     assert.doesNotMatch(yaml, /secrets\.(?:SUPABASE_(?:TEST_|PROD_)?SERVICE_ROLE_KEY|SUPABASE_SERVICE_KEY)\b/);
   }
+});
+
+test('posting maintenance is trusted-main only, separated by project, and preserves cleanup retry safety', () => {
+  const yaml = workflow('backend-maintenance');
+  assert.match(yaml, /schedule:\n    - cron: '17 \* \* \* \*'/);
+  assert.match(yaml, /workflows: \[Reusable Supabase CLI release\]/);
+  assert.doesNotMatch(yaml, /^  (?:pull_request(?:_target)?|push|workflow_dispatch):/m);
+  assert.match(yaml, /^permissions:\n  contents: read$/m);
+  assert.match(yaml, /cancel-in-progress: false/);
+  const jobs = yaml.split('\njobs:\n')[1].split(/\n(?=  [\w-]+:\n)/).filter(Boolean);
+  assert.equal(jobs.length, 2);
+  for (const [id, target, ref] of [
+    ['cleanup-test', 'TEST', 'wpppxlnbzqynvhpeuavd'],
+    ['cleanup-prod', 'PROD', 'kriuhwppxgxsyyrbjsau'],
+  ]) {
+    const job = jobs.find(block => block.startsWith(`  ${id}:\n`));
+    assert.ok(job, id);
+    assert.ok(job.includes("github.repository == 'vivek2310sharma/FairSwap-Backend'"));
+    assert.ok(job.includes("github.ref == 'refs/heads/main'"));
+    assert.ok(job.includes("github.event_name == 'schedule'"));
+    assert.ok(job.includes("github.event.workflow_run.conclusion == 'success'"));
+    assert.ok(job.includes('github.event.workflow_run.head_sha == github.sha'));
+    assert.ok(job.includes('github.event.workflow_run.head_repository.full_name == github.repository'));
+    assert.ok(job.includes('persist-credentials: false'));
+    assert.ok(job.includes(`PROJECT_REF: ${ref}`));
+    assert.deepEqual([...job.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(m => m[1]), [`FAIRSWAP_${target}_SUPABASE_ACCESS_TOKEN`]);
+    assert.ok(job.includes('api-keys?reveal=true'));
+    assert.ok(job.includes('::add-mask::$key'));
+    assert.ok(job.indexOf('unset SUPABASE_ACCESS_TOKEN') < job.indexOf('node scripts/cleanup-posting-v2.mjs --execute'));
+    assert.ok(job.includes('node scripts/cleanup-posting-v2.mjs --execute --project-ref="$PROJECT_REF"'));
+  }
+  assert.match(jobs[1], /^    needs: cleanup-test$/m);
 });

@@ -146,16 +146,16 @@ Web: new server-only `POST_AD_MOBILES_V2_ENABLED` (unset/false until activation)
 
 Admin: no new environment variable; existing environment/project validation, production release controls, host-only sessions, staff MFA and current-policy checks continue.
 
-Cleanup worker: `POSTING_CLEANUP_SUPABASE_URL`, `POSTING_CLEANUP_SERVICE_ROLE_KEY`, privately injected by a separately configured operator scheduler. Once daily is sufficient; objects expire after about 24 hours and are removed on the next successful run (normally 24–48 hours). A short grace period protects in-flight preparation. A failure is retried idempotently on the next run; do not acknowledge failed Storage deletion.
+Cleanup worker: `POSTING_CLEANUP_SUPABASE_URL`, `POSTING_CLEANUP_SERVICE_ROLE_KEY`, privately injected by `.github/workflows/backend-maintenance.yml`. The trusted-main workflow is configured to run hourly and after a successful automatic Backend release, Test before Production, using separate existing project-scoped PATs to obtain each existing service-role key without storing or logging it. New #444 rotations become immediately cleanup-eligible; ordinary expiry and preparation grace periods are unchanged. Objects are removed on the next successful run, not by the rotation transaction. A failure is retried idempotently on the next run; do not acknowledge failed Storage deletion. Actual execution is evidenced by successful Actions jobs.
 
-Example commands, to be configured by ChatGPT in the respective private scheduling environment, not run during this task:
+Existing worker commands used by the scheduler (not manual release instructions):
 
 ```text
 node scripts/cleanup-posting-v2.mjs --execute --project-ref=wpppxlnbzqynvhpeuavd
 node scripts/cleanup-posting-v2.mjs --execute --project-ref=kriuhwppxgxsyyrbjsau
 ```
 
-The script validates the exact URL/project pairing, loads no environment files, limits each run to 1,000 sessions, enumerates all temporary attempt prefixes before deletion, and preserves committed media. No 15-minute schedule, Vercel Hobby cron or avatar-cleanup change is included. Scheduler setup itself was not performed.
+The script validates the exact URL/project pairing, loads no environment files, limits each run to 1,000 sessions, enumerates all temporary attempt prefixes before deletion, and preserves committed media. No new server, application runtime dependency, or avatar-cleanup change is included. The schedule becomes active when the reviewed workflow is merged into main.
 
 ## ChatGPT release sequence
 
