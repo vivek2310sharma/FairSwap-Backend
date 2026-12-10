@@ -320,10 +320,13 @@ export async function verifySpecialistPhotoFirst(db) {
   // Bounded cleanup-failure safeguard: pending temporary staged media is
   // bounded per owner, so a repeatedly failing cleanup cannot grow storage
   // without limit, and the bound releases again once cleanup drains.
+  // The safeguard only counts EXPIRED sessions' media, so we need enough
+  // expired sessions to exceed 256 MiB (52 photos * 5 MiB = 260 MiB).
   const storageOwner = randomUUID();
   await db.query('insert into auth.users values($1)', [storageOwner]);
   const storageLegacy = [];
-  for (let i = 0; i < 2; i++) {
+  // Create 11 expired sessions with 6 photos each = 66 photos * 5 MiB = 330 MiB > 256 MiB
+  for (let i = 0; i < 11; i++) {
     const legacyId = randomUUID();
     storageLegacy.push(legacyId);
     await db.query(
@@ -349,7 +352,8 @@ export async function verifySpecialistPhotoFirst(db) {
     storageSessions.push(session);
   }
   await db.exec('reset role');
-  assert.ok(await scalar("select coalesce(sum(case when m.file_size is null then 5242880 else m.file_size end),0) >= 268435456 from public.posting_upload_sessions s join public.posting_staged_media m on m.session_id=s.id where s.owner_id=$1 and s.state in ('open','finalizing','expired')", [storageOwner]));
+  // Verify expired backlog exceeds 256 MiB (11 * 6 * 5 MiB = 330 MiB)
+  assert.ok(await scalar("select coalesce(sum(case when m.file_size is null then 5242880 else m.file_size end),0) >= 268435456 from public.posting_upload_sessions s join public.posting_staged_media m on m.session_id=s.id where s.owner_id=$1 and s.state = 'expired'", [storageOwner]));
   await actor(storageOwner);
   await assert.rejects(() => call(randomUUID(), 'create'), /UPLOAD_SESSION_LIMIT/);
   await db.exec('reset role');

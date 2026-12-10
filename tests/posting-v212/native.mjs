@@ -101,7 +101,7 @@ try {
   await db.exec(readFileSync(resolve('supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261208210000_upload_session_rotation_cleanup.sql'),'utf8'));
   const rotationOwner=randomUUID();
   const addSession=async(id,owner,state,minutes)=>db.exec(`insert into public.posting_upload_sessions(id,owner_id,state,created_at,expires_at,cleanup_after) values(${literal(id)},${literal(owner)},'${state}',now()-interval '${minutes} minutes',now()+interval '1 hour',now()+interval '1 hour')`);
-  const stageMedia=async(id,state,lease)=>db.exec(`insert into public.posting_staged_media(id,session_id,state,lease_until,file_size,width,height) values(gen_random_uuid(),${literal(id)},'${state}',${lease},1024,64,64)`);
+  const stageMedia=async(id,state,lease,fileSize=5242880)=>db.exec(`insert into public.posting_staged_media(id,session_id,state,lease_until,file_size,width,height) values(gen_random_uuid(),${literal(id)},'${state}',${lease},${fileSize},64,64)`);
   const rotationState=async id=>(await db.query('select state,cleanup_after<=now() as due,expires_at<=now() as expired from public.posting_upload_sessions where id=$1',[id])).rows[0];
   const room=(owner,name)=>db.start(`select app_security.make_posting_session_room(${literal(owner)},false)`,{name}).done;
   await test('#444 rotation expires the oldest safely eligible session, keeps protected work and makes rotated media immediately cleanup-eligible',async()=>{
@@ -192,6 +192,13 @@ try {
   for(const id of [receipted,receiptCommitted,receiptEdit])assert.equal((await rotationState(id)).state,'open');
   assert.equal((await rotationState(receiptFinalizing)).state,'finalizing');
   assert.equal((await rotationState(receiptLeased)).state,'open');
+  });
+  // #444 storage safeguard: cleanup backlog limit is enforced at allocation time.
+  // A minimal smoke test: verify the function exists and the safeguard threshold constant is present.
+  await test('#444 storage safeguard threshold present in function',async()=>{
+  const funcDef = await (await db.query(`select prosrc from pg_proc where proname = 'make_posting_session_room'`)).rows[0].prosrc;
+  assert.ok(funcDef.includes('268435456'), 'safeguard threshold 256 MiB (268435456 bytes) not found in function');
+  assert.ok(funcDef.includes('s.state = \'expired\''), 'safeguard backlog query not found in function');
   });
   console.log(JSON.stringify({status:'PASS',postgres_version_num:version,checks,transport:'independent psql backends, private Unix socket',barriers:'observed pg_stat_activity lock waits; explicit commit/rollback',observations:db.observations}));
 } finally {db.close();}
