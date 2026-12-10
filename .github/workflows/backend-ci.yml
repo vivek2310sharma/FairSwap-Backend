@@ -191,7 +191,7 @@ jobs:
 
       - name: Verify moderation providers and Backend cleanup migration
         run: |
-          node --test tests/release/backend-cleanup-v1.test.mjs
+          node --test tests/release/backend-cleanup-v1.test.mjs tests/release/openai-moderation-budget-pglite.test.mjs
 
       - name: Require all 115 public search regression checks (pinned PGlite)
         timeout-minutes: 2
@@ -503,7 +503,7 @@ jobs:
         env:
           REQUIRE_REAL_PG: '1'
           FSW_TEST_PG_BIN: ${{ github.workspace }}/artifacts/ratings/pg17-source/install/bin
-        run: node --test tests/release/reusable-supabase-release.test.mjs tests/release/batch-photo-edits-release.test.mjs
+        run: node --test tests/release/reusable-supabase-release.test.mjs tests/release/batch-photo-edits-release.test.mjs tests/release/openai-moderation-budget-pglite.test.mjs
 
       - name: Ratings independent-session PostgreSQL regression (DTO contract and tsc run once in unit-integrity)
         shell: bash /tmp/fairswap-native-shell/run {0}

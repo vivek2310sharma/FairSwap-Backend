@@ -106,6 +106,18 @@ describe("FairSwap Google Cloud Moderation V1 - Scoped Automated Tests", () => {
             error: null,
           });
         }
+        if (fn === "load_openai_moderation_progress") {
+          return Promise.resolve({ data: { items: [], budget_defer_count: 0 }, error: null });
+        }
+        if (fn === "acquire_openai_moderation_budget") {
+          return Promise.resolve({ data: { allowed: true, reservation_id: "res-test-1" }, error: null });
+        }
+        if (fn === "complete_openai_moderation_budget" || fn === "save_openai_moderation_subcheck") {
+          return Promise.resolve({ data: { ok: true }, error: null });
+        }
+        if (fn === "defer_moderation_request_for_budget") {
+          return Promise.resolve({ data: { deferred: true, status: "retry", next_attempt_at: "2026-12-08T18:01:00.000Z" }, error: null });
+        }
         return Promise.resolve({ error: null });
       }),
       _rpcCalls: rpcCalls,

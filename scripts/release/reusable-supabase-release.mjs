@@ -450,6 +450,42 @@ COMMIT;`,
     if (verified !== 'true') throw new Error('ORDINARY_GOODS_MANUAL_APPROVAL_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
+  if (candidate.id === 'optional-appliance-capacity') {
+    const result = JSON.parse(psqlQuery(`begin read only;
+      set local statement_timeout = '15s';
+      select jsonb_build_object(
+        'capacity_optional',(select count(*) = 3 and bool_and(f->>'kind' = 'number' and f->'required' = 'false'::jsonb
+            and f->>'label' = e.label and (f->>'min')::numeric = e.min and (f->>'max')::numeric = e.max)
+          from app_security.ordinary_goods_contracts_v3 g
+          join (values ('v2-refrigerators','Capacity (litres)',1.0::numeric,2000.0::numeric),
+                      ('v2-washing-machines','Load capacity (kg)',1.0::numeric,100.0::numeric),
+                      ('v2-air-conditioners','Cooling capacity (tonnes)',0.1::numeric,25.0::numeric)) as e(slug,label,min,max) on e.slug = g.slug
+          cross join lateral jsonb_array_elements(g.fields) f
+          where f->>'key' = 'capacity'),
+        'fields_exact',(select count(*) = 3 and bool_and(g.fields = e.fields)
+          from app_security.ordinary_goods_contracts_v3 g
+          join (values ('v2-refrigerators','[{"key":"brand","label":"Brand","required":false,"kind":"text"},{"key":"model","label":"Model","required":false,"kind":"text"},{"key":"capacity","label":"Capacity (litres)","required":false,"kind":"number","min":1.0,"max":2000.0},{"key":"door_type","label":"Door type","required":false,"kind":"text"}]'::jsonb),
+                      ('v2-washing-machines','[{"key":"brand","label":"Brand","required":false,"kind":"text"},{"key":"model","label":"Model","required":false,"kind":"text"},{"key":"capacity","label":"Load capacity (kg)","required":false,"kind":"number","min":1.0,"max":100.0},{"key":"load_type","label":"Load type","required":false,"kind":"text"}]'::jsonb),
+                      ('v2-air-conditioners','[{"key":"brand","label":"Brand","required":false,"kind":"text"},{"key":"model","label":"Model","required":false,"kind":"text"},{"key":"capacity","label":"Cooling capacity (tonnes)","required":false,"kind":"number","min":0.1,"max":25.0},{"key":"unit_type","label":"Unit type","required":false,"kind":"text"}]'::jsonb)) as e(slug,fields) on e.slug = g.slug),
+        'tv_screen_required',exists(select 1 from app_security.ordinary_goods_contracts_v3 g, jsonb_array_elements(g.fields) f
+          where g.slug = 'v2-tvs' and f->>'key' = 'screen' and f->'required' = 'true'::jsonb),
+        'flags_preserved',(select count(*) = 3 and bool_and(g.revision = 1 and g.posting_flow = 'generic'
+            and g.moderation_mode = 'five_check' and not g.draft_only)
+          from app_security.ordinary_goods_contracts_v3 g
+          where g.slug in ('v2-refrigerators','v2-washing-machines','v2-air-conditioners'))
+      )::text;
+      commit;`, psqlUrl, env, runner, 'postflight_sql').trim());
+    if (!result || !['capacity_optional', 'fields_exact', 'tv_screen_required', 'flags_preserved'].every(key => result[key] === true))
+      throw new Error('OPTIONAL_APPLIANCE_CAPACITY_POSTFLIGHT_FAILED');
+    return {status: 'PASS'};
+  }
+  if (candidate.id === 'openai-moderation-budget') {
+    const sql = readFileSync(new URL('../../supabase/forward-migrations/openai-moderation-budget/postflight.readonly.sql', import.meta.url), 'utf8');
+    const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
+    if (!checks || Object.keys(checks).length !== 4 || !Object.values(checks).every(value => value === true))
+      throw new Error('REUSABLE_RELEASE_OPENAI_MODERATION_BUDGET_POSTFLIGHT_FAILED');
+    return checks;
+  }
   if (candidate.id === 'saved-searches-v1') {
     const sql = readFileSync(new URL('../../supabase/forward-migrations/saved-searches-v1/postflight.readonly.sql', import.meta.url), 'utf8');
     const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
@@ -1331,7 +1367,12 @@ export function assertRemainingCategoriesLedger(environment, candidate, ledger) 
 }
 
 const moderationWorkflow = 'vivek2310sharma/FairSwap-Backend/.github/workflows/reusable-supabase-release.yml@refs/heads/main';
-const previousModerationBundle = 'a1007e9d6c9286cbcf7d9caa75e9fdaa62e3273e3414df4d2b7016e5583cffdd';
+const previousModerationBundles = Object.freeze({
+  // FairSwapTest v55 and FairSwapProd v40: the same 13 hosted source files,
+  // matching the reviewed pre-#229 commit 216acbe5b0bd3dfc4928222e399933a95350cdbf.
+  FairSwapTest: '7bb3cbfda7a62abd4ddfdd8a63a51b862cc4af83bac4b790580a01606a54e016',
+  FairSwapProd: '7bb3cbfda7a62abd4ddfdd8a63a51b862cc4af83bac4b790580a01606a54e016',
+});
 const previousEmailBundles = Object.freeze({
   FairSwapTest: 'a8e2bb50f1d572fe931660646bfd07d925a35ba0679a5661bfc127961b55923a',
   FairSwapProd: 'a8e2bb50f1d572fe931660646bfd07d925a35ba0679a5661bfc127961b55923a',
@@ -1346,15 +1387,39 @@ const EDGE_WORKER_SPECS = Object.freeze({
     bundleShaFn: moderationBundleSha,
     prefix: 'MODERATION_WORKER',
     testBundleEnvKey: 'MODERATION_TEST_BUNDLE_SHA',
-    previousBundle: () => previousModerationBundle,
+    previousBundle: environment => previousModerationBundles[environment],
     dbCheckName: 'moderation_cloud_flags',
     dbError: 'MODERATION_WORKER_CLOUD_FLAGS_NOT_DISABLED',
     dbSql: `BEGIN READ ONLY;
       SET LOCAL statement_timeout = '15s';
-      SELECT current_database() = 'postgres' AND current_user = 'postgres' AND
-        count(*) = 2 AND bool_and(setting_value IS NOT DISTINCT FROM 'false')
-      FROM public.app_system_settings
-      WHERE setting_key IN ('moderation_azure_enabled', 'moderation_google_cloud_enabled');
+      SELECT current_database() = 'postgres' AND current_user = 'postgres'
+        AND (
+          SELECT count(*) = 2 AND bool_and(setting_value IS NOT DISTINCT FROM 'false')
+          FROM public.app_system_settings
+          WHERE setting_key IN ('moderation_azure_enabled', 'moderation_google_cloud_enabled')
+        )
+        AND (
+          SELECT count(*) = 4
+          FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'listing_moderation_requests'
+            AND column_name IN ('budget_defer_count', 'last_moderation_error_code', 'last_moderation_diagnostics', 'openai_progress')
+        )
+        AND (
+          SELECT count(*) = 1 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity)
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'app_security'
+            AND c.relname = 'openai_moderation_budget_state'
+        )
+        AND (
+          SELECT bool_and(to_regprocedure(s) IS NOT NULL AND has_function_privilege('service_role', to_regprocedure(s), 'EXECUTE'))
+          FROM (VALUES
+            ('public.acquire_openai_moderation_budget(uuid,uuid,integer,integer,integer,integer,integer)'),
+            ('public.complete_openai_moderation_budget(uuid,text,integer,text,integer,integer)'),
+            ('public.load_openai_moderation_progress(uuid,uuid,integer,uuid,text)'),
+            ('public.save_openai_moderation_subcheck(uuid,uuid,integer,uuid,text,text,text,text,text,boolean,boolean,jsonb,jsonb)'),
+            ('public.defer_moderation_request_for_budget(uuid,uuid,timestamptz,text,jsonb,boolean)')
+          ) AS rpcs(s)
+        );
       ROLLBACK;`,
     receiptFields: Object.freeze({cloudFlagsDisabled: true}),
   },
@@ -1451,8 +1516,24 @@ export function verifyEmailWorkerTestReceipt(receipt, context) {
 async function releaseEdgeWorker({candidateId, environment, context, runner, fetcher, receiptDir}) {
   const spec = EDGE_WORKER_SPECS[candidateId];
   if (!spec) throw new Error(`REUSABLE_RELEASE_UNKNOWN_EDGE_WORKER: ${candidateId}`);
-  const {files, sha256} = verifyCandidateSha(spec.candidateId, root);
-  if (context.GITHUB_ACTIONS !== 'true' || context.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
+  const {candidate, files, sha256} = verifyCandidateSha(spec.candidateId, root);
+  const projectRef = REFS[environment];
+  if (candidate.testOnly && environment !== 'FairSwapTest') {
+    throw new Error(`${spec.prefix}_TEST_ONLY_CANNOT_DEPLOY_TO_PRODUCTION`);
+  }
+  if (candidate.allowedProjectRef !== undefined &&
+      (projectRef !== candidate.allowedProjectRef || candidate.testOnly !== true || candidate.autoPromote !== false)) {
+    throw new Error('REUSABLE_RELEASE_PROJECT_REF_NOT_ALLOWED');
+  }
+  const allowedEvent =
+    context.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
+    // The moderation worker follows the automatic reviewed-merge release: to
+    // FairSwapTest and, after the owner approved #229, to FairSwapProd. Every
+    // other edge worker stays dispatch-only.
+    (context.GITHUB_EVENT_NAME === 'workflow_run' &&
+      candidateId === MODERATION_WORKER_CANDIDATE &&
+      (environment === 'FairSwapTest' || environment === 'FairSwapProd'));
+  if (context.GITHUB_ACTIONS !== 'true' || !allowedEvent ||
       context.GITHUB_WORKFLOW_REF !== moderationWorkflow || context.GITHUB_REF !== 'refs/heads/main' ||
       context.GITHUB_REPOSITORY !== 'vivek2310sharma/FairSwap-Backend' ||
       context.GITHUB_ACTOR !== 'vivek2310sharma' || context.GITHUB_TRIGGERING_ACTOR !== 'vivek2310sharma' ||
@@ -1462,8 +1543,6 @@ async function releaseEdgeWorker({candidateId, environment, context, runner, fet
       (environment === 'FairSwapProd' && context[spec.testBundleEnvKey] !== sha256)) {
     throw new Error(`${spec.prefix}_RELEASE_CONTEXT_INVALID`);
   }
-
-  const projectRef = REFS[environment];
   const {SUPABASE_ACCESS_TOKEN: token, CHAT_DATABASE_PASSWORD: password,
     CHAT_DB_SSL_ROOT_CERT_PEM: ca, CHAT_DB_POOLER_HOST: pooler} = context;
   if (!token || !password || !ca || !/^aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(pooler ?? '')) {
@@ -1779,6 +1858,10 @@ export async function releaseReusable({
   if (v3IdentityPrerequisite && !v3Production) throw new Error('V3_PRODUCTION_BATCH_REQUIRED');
   if (candidate.testOnly && environment !== 'FairSwapTest' && !v3Production) {
     throw new Error('REUSABLE_RELEASE_TEST_ONLY_CANDIDATE');
+  }
+  // #229 reaches Production only as the automatic promotion of its verified Test release.
+  if (candidateId === 'openai-moderation-budget' && environment === 'FairSwapProd' && context.TARGET !== 'test') {
+    throw new Error('OPENAI_MODERATION_BUDGET_PRODUCTION_REQUIRES_TEST_DISPATCH');
   }
   if (candidate.postAdFamilyPhotoParity && (environment !== 'FairSwapTest' || context.TARGET !== 'test')) {
     throw new Error('REUSABLE_RELEASE_POST_AD_FAMILY_PHOTO_PARITY_TEST_ONLY');

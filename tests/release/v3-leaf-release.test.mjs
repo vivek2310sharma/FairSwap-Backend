@@ -371,6 +371,8 @@ test('V3 correction preserves all other functions, RLS, grants, contracts and ca
     const afterBodies=await bodies();
     const changed=afterBodies.filter((row,i)=>row.digest!==beforeBodies[i].digest);
     assert.deepEqual(changed.map(row=>row.digest).sort(),correction.functions.map(row=>row[1]).sort());
+    // FS-05 (#446): the registered forward migration relaxes appliance capacity before any leaf activation.
+    await db.exec(readFileSync(getCandidate('optional-appliance-capacity').path,'utf8'));
     // Add only synthetic normal identity policy hooks; do not turn the global requirement on.
     await db.exec(`create function app_security.enforce_verified_actor(uuid,boolean) returns void language plpgsql as $$begin return; end$$;`);
     for(const [table,fn] of [['listings','listings'],['listing_media','by_listing'],['posting_upload_sessions','posting_session'],['posting_staged_media','staged_media']]) {

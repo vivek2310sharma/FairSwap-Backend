@@ -112,10 +112,16 @@ export const V3_BATCH_MAX_LEAVES = 5;
 const V3_BATCHES = Object.freeze(Object.fromEntries(['activate','deactivate'].map(operation => {
   const id = `v3-goods-batch-${operation}`;
   return [id, Object.freeze({id, v3Batch: operation, autoPromote: false,
-    path: 'scripts/release/v3-goods-allowlist.json', sha256: 'f3029b9faa7c61bbd67e2351fa4788f26ff2731213aabaa7c01e4a08f8f45268'})];
+    path: 'scripts/release/v3-goods-allowlist.json', sha256: '7f2227760341ea41c3ef9176904162f0e691315e85c534b2955fd3cd91f8f643'})];
 })));
 
 const ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES = Object.freeze([
+  ['20261119092042', 'ordinary_goods_v3'],
+  ['20261122213157', 'v3_provider_neutral_activation'],
+  ['20261123190000', 'remaining_categories_launch_v1'],
+].map(Object.freeze));
+
+const OPTIONAL_APPLIANCE_CAPACITY_PREREQUISITES = Object.freeze([
   ['20261119092042', 'ordinary_goods_v3'],
   ['20261122213157', 'v3_provider_neutral_activation'],
   ['20261123190000', 'remaining_categories_launch_v1'],
@@ -139,6 +145,28 @@ export const CANDIDATES = Object.freeze({
       FairSwapProd: LISTING_REVIEW_OUTCOME_EMAIL_PREREQUISITES,
     }),
   }),
+  'openai-moderation-budget': Object.freeze({
+    id: 'openai-moderation-budget', version: '20261208180000',
+    filename: '20261208180000_openai_moderation_budget.sql',
+    path: 'supabase/forward-migrations/openai-moderation-budget/supabase/migrations/20261208180000_openai_moderation_budget.sql',
+    sha256: '1d21a42b51b1d8458ee52a8a9d1cc72f1acdfa89679d538e781d4511a2ca07de',
+    description: 'OpenAI moderation 5,000 TPM budget, resumable sub-check progress, and clean queue deferral (#229)',
+    stage: 'openai-moderation-budget', autoPromote: true,
+    orderedSql: true,
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: Object.freeze([
+        ...ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
+        Object.freeze(['20261208115402', 'ordinary_goods_manual_approval']),
+      ]),
+      // The owner approved the Production promotion of #229 only after the
+      // reviewed Staging release succeeded. Every Production write is refused
+      // unless these exact prerequisite ledger rows are present in FairSwapProd.
+      FairSwapProd: Object.freeze([
+        ...ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
+        Object.freeze(['20261208115402', 'ordinary_goods_manual_approval']),
+      ]),
+    }),
+  }),
   'ordinary-goods-manual-approval': Object.freeze({
     id: 'ordinary-goods-manual-approval', version: '20261208115402',
     filename: '20261208115402_ordinary_goods_manual_approval.sql',
@@ -149,6 +177,18 @@ export const CANDIDATES = Object.freeze({
     requiredLedgerVersionsByEnv: Object.freeze({
       FairSwapTest: ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
       FairSwapProd: ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
+    }),
+  }),
+  'optional-appliance-capacity': Object.freeze({
+    id: 'optional-appliance-capacity', version: '20261209090000',
+    filename: '20261209090000_optional_appliance_capacity.sql',
+    path: 'supabase/forward-migrations/optional-appliance-capacity/supabase/migrations/20261209090000_optional_appliance_capacity.sql',
+    sha256: '67f93c4b53fad1b28a9ffe9f4bad083ccea95db13859a60617c6cab722d3d906',
+    description: 'Make capacity optional for refrigerators, washing machines and air conditioners (#446)',
+    stage: 'optional-appliance-capacity', autoPromote: false, orderedSql: true,
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: OPTIONAL_APPLIANCE_CAPACITY_PREREQUISITES,
+      FairSwapProd: OPTIONAL_APPLIANCE_CAPACITY_PREREQUISITES,
     }),
   }),
   'saved-searches-v1': Object.freeze({

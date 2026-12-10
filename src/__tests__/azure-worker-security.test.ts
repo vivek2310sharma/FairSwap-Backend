@@ -1,6 +1,22 @@
 import { describe, it, expect, vi } from "vitest";
 import { processClaimedAzureJob, type AzureWorkerConfig } from "../../supabase/functions/_shared/azure-moderation-worker";
 
+function handleOpenAiBudgetRpc(fn: string) {
+  if (fn === "load_openai_moderation_progress") {
+    return Promise.resolve({ data: { items: [], budget_defer_count: 0 }, error: null });
+  }
+  if (fn === "acquire_openai_moderation_budget") {
+    return Promise.resolve({ data: { allowed: true, reservation_id: "res-test-1" }, error: null });
+  }
+  if (fn === "complete_openai_moderation_budget" || fn === "save_openai_moderation_subcheck") {
+    return Promise.resolve({ data: { ok: true }, error: null });
+  }
+  if (fn === "defer_moderation_request_for_budget") {
+    return Promise.resolve({ data: { deferred: true, status: "retry", next_attempt_at: "2026-12-08T18:01:00.000Z" }, error: null });
+  }
+  return Promise.resolve({ error: null });
+}
+
 const mockConfig: AzureWorkerConfig = {
   supabaseUrl: "https://wpppxlnbzqynvhpeuavd.supabase.co",
   supabaseServiceRoleKey: "service-role-test-key",
@@ -68,7 +84,7 @@ describe("Azure Moderation Worker - Response Validation & Security Gates", () =>
       rpc: vi.fn().mockImplementation((fn: string) => {
         if (fn === "register_moderation_scan_receipt") return Promise.resolve({ error: null });
         if (fn === "impl_finalize_moderation_result") return Promise.resolve({ data: { decision: "routed_to_admin" }, error: null });
-        return Promise.resolve({ error: null });
+        return handleOpenAiBudgetRpc(fn);
       }),
     };
 
@@ -147,7 +163,7 @@ describe("Azure Moderation Worker - Response Validation & Security Gates", () =>
       rpc: vi.fn().mockImplementation((fn: string) => {
         if (fn === "register_moderation_scan_receipt") return Promise.resolve({ error: null });
         if (fn === "impl_finalize_moderation_result") return Promise.resolve({ data: { decision: "routed_to_admin" }, error: null });
-        return Promise.resolve({ error: null });
+        return handleOpenAiBudgetRpc(fn);
       }),
     };
 
@@ -212,7 +228,7 @@ describe("Azure Moderation Worker - Response Validation & Security Gates", () =>
       rpc: vi.fn().mockImplementation((fn: string) => {
         if (fn === "register_moderation_scan_receipt") return Promise.resolve({ error: null });
         if (fn === "impl_finalize_moderation_result") return Promise.resolve({ data: { decision: "auto_approved" }, error: null });
-        return Promise.resolve({ error: null });
+        return handleOpenAiBudgetRpc(fn);
       }),
     };
 
@@ -271,7 +287,7 @@ describe("Azure Moderation Worker - Response Validation & Security Gates", () =>
       rpc: vi.fn().mockImplementation((fn: string) => {
         if (fn === "register_moderation_scan_receipt") return Promise.resolve({ error: null });
         if (fn === "impl_finalize_moderation_result") return Promise.resolve({ data: { decision: "awaiting_retry" }, error: null });
-        return Promise.resolve({ error: null });
+        return handleOpenAiBudgetRpc(fn);
       }),
     };
 
@@ -329,7 +345,7 @@ describe("Azure Moderation Worker - Response Validation & Security Gates", () =>
       rpc: vi.fn().mockImplementation((fn: string) => {
         if (fn === "register_moderation_scan_receipt") return Promise.resolve({ error: null });
         if (fn === "impl_finalize_moderation_result") return Promise.resolve({ data: { decision: "routed_to_admin" }, error: null });
-        return Promise.resolve({ error: null });
+        return handleOpenAiBudgetRpc(fn);
       }),
     };
 
@@ -424,7 +440,7 @@ describe("Azure Moderation Worker - Response Validation & Security Gates", () =>
       rpc: vi.fn().mockImplementation((fn: string) => {
         if (fn === "register_moderation_scan_receipt") return Promise.resolve({ error: null });
         if (fn === "impl_finalize_moderation_result") return Promise.resolve({ data: { decision: "auto_approved" }, error: null });
-        return Promise.resolve({ error: null });
+        return handleOpenAiBudgetRpc(fn);
       }),
     };
 
@@ -521,7 +537,7 @@ describe("Azure Moderation Worker - Response Validation & Security Gates", () =>
       rpc: vi.fn().mockImplementation((fn: string) => {
         if (fn === "register_moderation_scan_receipt") return Promise.resolve({ error: null });
         if (fn === "impl_finalize_moderation_result") return Promise.resolve({ data: { decision: "routed_to_admin" }, error: null });
-        return Promise.resolve({ error: null });
+        return handleOpenAiBudgetRpc(fn);
       }),
     };
 
@@ -608,7 +624,7 @@ describe("Azure Moderation Worker - Response Validation & Security Gates", () =>
       rpc: vi.fn().mockImplementation((fn: string) => {
         if (fn === "register_moderation_scan_receipt") return Promise.resolve({ error: null });
         if (fn === "impl_finalize_moderation_result") return Promise.resolve({ data: { decision: "routed_to_admin" }, error: null });
-        return Promise.resolve({ error: null });
+        return handleOpenAiBudgetRpc(fn);
       }),
     };
 
