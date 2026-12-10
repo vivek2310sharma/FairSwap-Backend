@@ -5,8 +5,8 @@ create temp table review_email_users as
 select label, gen_random_uuid() as id
 from (values ('seller'), ('admin'), ('moderator'), ('support'), ('suspended')) u(label);
 
-insert into auth.users (id, email, raw_user_meta_data)
-select id, id::text || '@example.invalid',
+insert into auth.users (id, email, created_at, updated_at, raw_user_meta_data)
+select id, id::text || '@example.invalid', clock_timestamp(), clock_timestamp(),
   '{"display_name":"Review email fixture","terms_accepted":"true","terms_version":"2026-09-18","privacy_policy_version":"2026-09-18","acceptable_use_version":"2026-09-18","age_confirmed":"true"}'
 from review_email_users;
 insert into public.staff_roles (user_id, role)
