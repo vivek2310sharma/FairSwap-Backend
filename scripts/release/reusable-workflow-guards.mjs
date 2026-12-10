@@ -112,37 +112,43 @@ export function deriveNormalReleasePlan({commit, readGit, repoRoot = process.cwd
       readGit(['show', `${commit}:${candidate.path}`])), 'NORMAL_RELEASE_SAVED_SEARCHES_RETRY_BYTES_MISMATCH');
     allMatched.push(candidate);
   }
-  // One-time recovery of reviewed #229: run 48251326680 applied and verified
-  // the Test migration but stopped before worker upload on its stale predecessor pin.
-  // Resume only from the exact reviewed recovery merge, with the original
-  // migration, worker bundle, candidate and staging-only intent unchanged.
-  // Do not generalize this to old releases.
-  const moderationBudgetBase = '26f4ff4e9f1e4853edef77975f07a6f9745dc00e';
-  const moderationBudgetFiles = [
+  // One-time owner-approved Production promotion of reviewed #229: the earlier
+  // staging-only recovery was consumed by the successful Test release (run
+  // 48377301224, receipt artifact 16321926717) and the owner approved the
+  // Production deployment. Promote only from the exact approved baseline, with
+  // the original migration, worker bundle and candidate unchanged, the
+  // staging-only intent of that baseline, and only the reviewed release
+  // integration files changed. The file allowlist keeps the tested moderation
+  // worker bytes unchanged. Do not generalize this to old releases.
+  const moderationBudgetProductionBase = '8ea1b042e3e610739fece572fe7517a782a3db8f';
+  const moderationBudgetProductionFiles = [
     intentPath,
+    'scripts/release/reusable-candidates.mjs',
     'scripts/release/reusable-supabase-release.mjs',
     'scripts/release/reusable-workflow-guards.mjs',
+    '.github/workflows/reusable-supabase-release.yml',
     'tests/release/reusable-supabase-release.test.mjs',
   ];
-  const retryModerationBudget = allMatched.length === 0 && base === moderationBudgetBase &&
-    files.size === moderationBudgetFiles.length && moderationBudgetFiles.every(path => files.get(path) === 'M');
-  if (retryModerationBudget) {
+  const promoteModerationBudget = allMatched.length === 0 && base === moderationBudgetProductionBase &&
+    files.size === moderationBudgetProductionFiles.length &&
+    moderationBudgetProductionFiles.every(path => files.get(path) === 'M');
+  if (promoteModerationBudget) {
     const {sourceCommit: priorSourceCommit, ...prior} = JSON.parse(readGit(['show', `${base}:${intentPath}`]).toString('utf8'));
-    const {sourceCommit, ...retryIntent} = JSON.parse(readGit(['show', `${commit}:${intentPath}`]).toString('utf8'));
-    requireGuard(sourceCommit === base && priorSourceCommit === 'aa3c77c681ba49a34a8c1985f80c0d96874e82a0' &&
-      prior.candidate === 'openai-moderation-budget' &&
-      prior.scope === 'staging-only' && prior.backendOnly === true &&
-      JSON.stringify(retryIntent) === JSON.stringify(prior), 'NORMAL_RELEASE_MODERATION_BUDGET_RETRY_INTENT_MISMATCH');
+    const {sourceCommit, ...promotionIntent} = JSON.parse(readGit(['show', `${commit}:${intentPath}`]).toString('utf8'));
+    requireGuard(sourceCommit === base && priorSourceCommit === '26f4ff4e9f1e4853edef77975f07a6f9745dc00e' &&
+      prior.candidate === 'openai-moderation-budget' && prior.scope === 'staging-only' && prior.backendOnly === true &&
+      JSON.stringify(promotionIntent) === JSON.stringify({candidate: 'openai-moderation-budget', scope: 'production', backendOnly: true}),
+    'NORMAL_RELEASE_MODERATION_BUDGET_PROMOTION_INTENT_MISMATCH');
     const candidate = CANDIDATES['openai-moderation-budget'];
     requireImmutableTreeEntry(readGit, base, candidate.path);
     requireImmutableTreeEntry(readGit, base, intentPath);
     requireGuard(readGit(['show', `${base}:${candidate.path}`]).equals(
-      readGit(['show', `${commit}:${candidate.path}`])), 'NORMAL_RELEASE_MODERATION_BUDGET_RETRY_BYTES_MISMATCH');
+      readGit(['show', `${commit}:${candidate.path}`])), 'NORMAL_RELEASE_MODERATION_BUDGET_PROMOTION_BYTES_MISMATCH');
     allMatched.push(candidate);
   }
   if (allMatched.length === 1) {
     const candidate = allMatched[0];
-    requireGuard(retrySavedSearches || retryModerationBudget || files.get(candidate.path) === 'A', 'NORMAL_RELEASE_MODIFIED_CANDIDATE_FORBIDDEN');
+    requireGuard(retrySavedSearches || promoteModerationBudget || files.get(candidate.path) === 'A', 'NORMAL_RELEASE_MODIFIED_CANDIDATE_FORBIDDEN');
     requireGuard(
       ![...files.keys()].some(path => path !== candidate.path &&
         /^supabase\/forward-migrations\/.*\/\d{14}_[^/]+\.sql$/.test(path)),

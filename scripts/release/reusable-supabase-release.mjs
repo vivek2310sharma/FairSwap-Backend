@@ -426,7 +426,6 @@ COMMIT;`,
     return {status: 'verified'};
   }
   if (candidate.id === 'openai-moderation-budget') {
-    if (environment !== 'FairSwapTest') throw new Error('REUSABLE_RELEASE_TEST_ONLY_CANDIDATE');
     const sql = readFileSync(new URL('../../supabase/forward-migrations/openai-moderation-budget/postflight.readonly.sql', import.meta.url), 'utf8');
     const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
     if (!checks || Object.keys(checks).length !== 4 || !Object.values(checks).every(value => value === true))
@@ -1315,9 +1314,10 @@ export function assertRemainingCategoriesLedger(environment, candidate, ledger) 
 
 const moderationWorkflow = 'vivek2310sharma/FairSwap-Backend/.github/workflows/reusable-supabase-release.yml@refs/heads/main';
 const previousModerationBundles = Object.freeze({
-  // FairSwapTest v55: all 13 hosted source files matched reviewed pre-#229 commit 216acbe5b0bd3dfc4928222e399933a95350cdbf.
+  // FairSwapTest v55 and FairSwapProd v40: the same 13 hosted source files,
+  // matching the reviewed pre-#229 commit 216acbe5b0bd3dfc4928222e399933a95350cdbf.
   FairSwapTest: '7bb3cbfda7a62abd4ddfdd8a63a51b862cc4af83bac4b790580a01606a54e016',
-  FairSwapProd: 'a1007e9d6c9286cbcf7d9caa75e9fdaa62e3273e3414df4d2b7016e5583cffdd',
+  FairSwapProd: '7bb3cbfda7a62abd4ddfdd8a63a51b862cc4af83bac4b790580a01606a54e016',
 });
 const previousEmailBundles = Object.freeze({
   FairSwapTest: 'a8e2bb50f1d572fe931660646bfd07d925a35ba0679a5661bfc127961b55923a',
@@ -1473,10 +1473,12 @@ async function releaseEdgeWorker({candidateId, environment, context, runner, fet
   }
   const allowedEvent =
     context.GITHUB_EVENT_NAME === 'workflow_dispatch' ||
+    // The moderation worker follows the automatic reviewed-merge release: to
+    // FairSwapTest and, after the owner approved #229, to FairSwapProd. Every
+    // other edge worker stays dispatch-only.
     (context.GITHUB_EVENT_NAME === 'workflow_run' &&
       candidateId === MODERATION_WORKER_CANDIDATE &&
-      environment === 'FairSwapTest' &&
-      candidate.testOnly === true);
+      (environment === 'FairSwapTest' || environment === 'FairSwapProd'));
   if (context.GITHUB_ACTIONS !== 'true' || !allowedEvent ||
       context.GITHUB_WORKFLOW_REF !== moderationWorkflow || context.GITHUB_REF !== 'refs/heads/main' ||
       context.GITHUB_REPOSITORY !== 'vivek2310sharma/FairSwap-Backend' ||
@@ -1802,6 +1804,10 @@ export async function releaseReusable({
   if (v3IdentityPrerequisite && !v3Production) throw new Error('V3_PRODUCTION_BATCH_REQUIRED');
   if (candidate.testOnly && environment !== 'FairSwapTest' && !v3Production) {
     throw new Error('REUSABLE_RELEASE_TEST_ONLY_CANDIDATE');
+  }
+  // #229 reaches Production only as the automatic promotion of its verified Test release.
+  if (candidateId === 'openai-moderation-budget' && environment === 'FairSwapProd' && context.TARGET !== 'test') {
+    throw new Error('OPENAI_MODERATION_BUDGET_PRODUCTION_REQUIRES_TEST_DISPATCH');
   }
   if (candidate.postAdFamilyPhotoParity && (environment !== 'FairSwapTest' || context.TARGET !== 'test')) {
     throw new Error('REUSABLE_RELEASE_POST_AD_FAMILY_PHOTO_PARITY_TEST_ONLY');

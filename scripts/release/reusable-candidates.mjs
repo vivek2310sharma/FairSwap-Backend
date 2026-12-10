@@ -127,11 +127,18 @@ export const CANDIDATES = Object.freeze({
     filename: '20261208180000_openai_moderation_budget.sql',
     path: 'supabase/forward-migrations/openai-moderation-budget/supabase/migrations/20261208180000_openai_moderation_budget.sql',
     sha256: '1d21a42b51b1d8458ee52a8a9d1cc72f1acdfa89679d538e781d4511a2ca07de',
-    description: 'OpenAI moderation 5,000 TPM budget, resumable sub-check progress, and clean queue deferral (#229, STAGING ONLY)',
-    stage: 'openai-moderation-budget', autoPromote: false, testOnly: true,
-    allowedProjectRef: 'wpppxlnbzqynvhpeuavd', orderedSql: true,
+    description: 'OpenAI moderation 5,000 TPM budget, resumable sub-check progress, and clean queue deferral (#229)',
+    stage: 'openai-moderation-budget', autoPromote: true,
+    orderedSql: true,
     requiredLedgerVersionsByEnv: Object.freeze({
       FairSwapTest: Object.freeze([
+        ...ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
+        Object.freeze(['20261208115402', 'ordinary_goods_manual_approval']),
+      ]),
+      // The owner approved the Production promotion of #229 only after the
+      // reviewed Staging release succeeded. Every Production write is refused
+      // unless these exact prerequisite ledger rows are present in FairSwapProd.
+      FairSwapProd: Object.freeze([
         ...ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
         Object.freeze(['20261208115402', 'ordinary_goods_manual_approval']),
       ]),
@@ -222,9 +229,7 @@ export const CANDIDATES = Object.freeze({
   [MODERATION_WORKER_CANDIDATE]: Object.freeze({
     id: MODERATION_WORKER_CANDIDATE,
     edgeWorker: true,
-    autoPromote: false,
-    testOnly: true,
-    allowedProjectRef: 'wpppxlnbzqynvhpeuavd',
+    autoPromote: true,
   }),
   [EMAIL_WORKER_CANDIDATE]: Object.freeze({
     id: EMAIL_WORKER_CANDIDATE,
