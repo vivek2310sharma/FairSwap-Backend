@@ -1,0 +1,117 @@
+name: Backend maintenance
+
+# Periodic runtime maintenance, not a deployment or PR workflow.
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_run:
+    workflows: [Reusable Supabase CLI release]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-posting-maintenance
+  cancel-in-progress: false
+
+jobs:
+  cleanup-test:
+    if: >-
+      github.repository == 'vivek2310sharma/FairSwap-Backend' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_sha == github.sha &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Checkout trusted main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.15.0'
+      - run: corepack enable
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts --engine-strict
+      - name: Clean due temporary posting media
+        env:
+          PROJECT_REF: wpppxlnbzqynvhpeuavd
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_TEST_SUPABASE_ACCESS_TOKEN }}
+        run: |
+          set +x
+          # Derive only the existing project key, in memory, from the scoped PAT.
+          # Never log or persist the API response or pass the PAT to the worker.
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          if ! key="$(curl --fail --silent --show-error --max-time 30 --retry 2 \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF/api-keys?reveal=true" \
+            | jq -er '[.[] | select(.name == "service_role")] | if length == 1 then .[0].api_key else empty end | strings | select(test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"))' 2>/dev/null)"; then
+            echo "Unable to obtain the existing scoped cleanup credential" >&2
+            exit 1
+          fi
+          echo "::add-mask::$key"
+          unset SUPABASE_ACCESS_TOKEN
+          POSTING_CLEANUP_SUPABASE_URL="https://$PROJECT_REF.supabase.co" \
+          POSTING_CLEANUP_SERVICE_ROLE_KEY="$key" \
+            node scripts/cleanup-posting-v2.mjs --execute --project-ref="$PROJECT_REF"
+
+  cleanup-prod:
+    needs: cleanup-test
+    if: >-
+      github.repository == 'vivek2310sharma/FairSwap-Backend' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_sha == github.sha &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Checkout trusted main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.15.0'
+      - run: corepack enable
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts --engine-strict
+      - name: Clean due temporary posting media
+        env:
+          PROJECT_REF: kriuhwppxgxsyyrbjsau
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.FAIRSWAP_PROD_SUPABASE_ACCESS_TOKEN }}
+        run: |
+          set +x
+          # Derive only the existing project key, in memory, from the scoped PAT.
+          # Never log or persist the API response or pass the PAT to the worker.
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          if ! key="$(curl --fail --silent --show-error --max-time 30 --retry 2 \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF/api-keys?reveal=true" \
+            | jq -er '[.[] | select(.name == "service_role")] | if length == 1 then .[0].api_key else empty end | strings | select(test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"))' 2>/dev/null)"; then
+            echo "Unable to obtain the existing scoped cleanup credential" >&2
+            exit 1
+          fi
+          echo "::add-mask::$key"
+          unset SUPABASE_ACCESS_TOKEN
+          POSTING_CLEANUP_SUPABASE_URL="https://$PROJECT_REF.supabase.co" \
+          POSTING_CLEANUP_SERVICE_ROLE_KEY="$key" \
+            node scripts/cleanup-posting-v2.mjs --execute --project-ref="$PROJECT_REF"

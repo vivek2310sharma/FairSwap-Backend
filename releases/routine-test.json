@@ -1,5 +1,5 @@
 {
-  "candidate": "listing-review-outcome-email",
+  "candidate": "upload-session-rotation-cleanup",
   "scope": "production",
   "backendOnly": true
 }
