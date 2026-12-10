@@ -839,7 +839,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-review-outcome-email', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'openai-moderation-budget', 'optional-appliance-capacity', 'ordinary-goods-manual-approval', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'saved-searches-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', 'upload-session-rotation-cleanup', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-review-outcome-email', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'openai-moderation-budget', 'optional-appliance-capacity', 'ordinary-goods-manual-approval', 'pets-only-manual-review', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'saved-searches-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', 'upload-session-rotation-cleanup', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -7886,6 +7886,7 @@ async function assertOrderedSqlRelease(candidateId) {
   const {candidate} = verifyCandidateSha(candidateId);
   const label = candidateId.toUpperCase().replaceAll('-', '_');
   const manualApproval = candidateId === 'ordinary-goods-manual-approval';
+  const petsOnly = candidateId === 'pets-only-manual-review';
   const applianceCapacity = candidateId === 'optional-appliance-capacity';
   const reviewOutcomeEmail = candidateId === 'listing-review-outcome-email';
   const rotationCleanup = candidateId === 'upload-session-rotation-cleanup';
@@ -7950,6 +7951,11 @@ async function assertOrderedSqlRelease(candidateId) {
             ? [...rows, {version: candidate.version, name: installedName, statementCount: 1, hasStatements: true, statementsSha256: environment === 'FairSwapTest' ? testDigest : prodLedgerDigest}]
             : rows;
           return JSON.stringify(list);
+        }
+        if (petsOnly) {
+          assert.match(sql, /goods_v3_macro_check/);
+          assert.match(sql, /family_review_permits/);
+          return validSchema ? 'true' : 'false';
         }
         if (manualApproval) {
           assert.match(sql, /ordinary_goods_manual_approvals/);
@@ -8016,7 +8022,7 @@ async function assertOrderedSqlRelease(candidateId) {
         }
       }
     }
-    if (manualApproval || reviewOutcomeEmail) {
+    if (manualApproval || reviewOutcomeEmail || petsOnly) {
       await assert.rejects(
         releaseReusable({candidateId, environment: 'FairSwapTest', context: baseCtx, receiptDir: dir,
           runner: makeRunner({environment: 'FairSwapTest', validSchema: false})}),
@@ -8061,7 +8067,7 @@ async function assertOrderedSqlRelease(candidateId) {
     assert.ok(yamlLines.some(line => line.includes('TABLETS_CANDIDATE_LEDGER_SHA:') &&
       line.includes(`needs.verify.outputs.candidate_id == '${candidateId}'`) &&
       line.includes('needs.verify_test.outputs.sql_promotion_ledger_sha')));
-    if (manualApproval || applianceCapacity || reviewOutcomeEmail || rotationCleanup) {
+    if (manualApproval || applianceCapacity || reviewOutcomeEmail || rotationCleanup || petsOnly) {
       assert.ok(yamlLines.some(line => line.includes("inputs.target == 'production'") &&
         line.includes(`inputs.candidate != '${candidateId}'`)));
     }
@@ -8102,7 +8108,7 @@ async function assertOrderedSqlRelease(candidateId) {
   }
 }
 
-for (const id of ['saved-searches-v1', 'ordinary-goods-manual-approval', 'optional-appliance-capacity', 'listing-review-outcome-email', 'upload-session-rotation-cleanup']) {
+for (const id of ['saved-searches-v1', 'ordinary-goods-manual-approval', 'pets-only-manual-review', 'optional-appliance-capacity', 'listing-review-outcome-email', 'upload-session-rotation-cleanup']) {
   test(`${id} SQL-only runner enforces prerequisites, Test-to-Production evidence, and installed state`,
     () => assertOrderedSqlRelease(id));
 }
@@ -8148,6 +8154,8 @@ async function assertBackendOnlyPromotion(id) {
 
 test('ordinary goods manual approval derives automatic Backend-only promotion from the release intent',
   () => assertBackendOnlyPromotion('ordinary-goods-manual-approval'));
+test('pets-only manual review derives automatic Backend-only promotion and requires Test evidence',
+  () => assertBackendOnlyPromotion('pets-only-manual-review'));
 test('listing review outcome email requires authenticated Test evidence for Production promotion',
   () => assertBackendOnlyPromotion('listing-review-outcome-email'));
 

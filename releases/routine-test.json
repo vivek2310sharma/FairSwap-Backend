@@ -1,6 +1,5 @@
 {
-  "candidate": "upload-session-rotation-cleanup",
+  "candidate": "pets-only-manual-review",
   "scope": "production",
-  "backendOnly": true,
-  "sourceCommit": "c55b27b66d194cf89fa45c3aba2c3eaa5d95e7c2"
+  "backendOnly": true
 }
