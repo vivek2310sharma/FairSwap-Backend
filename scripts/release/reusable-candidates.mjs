@@ -188,6 +188,26 @@ export const CANDIDATES = Object.freeze({
       FairSwapProd: ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
     }),
   }),
+  'pets-only-manual-review': Object.freeze({
+    id: 'pets-only-manual-review', version: '20261210120000',
+    filename: '20261210120000_pets_only_manual_review.sql',
+    path: 'supabase/forward-migrations/pets-only-manual-review/20261210120000_pets_only_manual_review.sql',
+    sha256: 'ad61f199c95cbe927e6bf89a4065c87b26afc0e337724a87170573137bf0c9af',
+    description: 'Auto-approve eligible non-pet listings with existing moderation checks (#246)',
+    stage: 'pets-only-manual-review', autoPromote: false, orderedSql: true,
+    requiredLedgerVersionsByEnv: Object.freeze(Object.fromEntries(
+      ['FairSwapTest', 'FairSwapProd'].map(environment => [environment, Object.freeze([
+        ...ORDINARY_GOODS_MANUAL_APPROVAL_PREREQUISITES,
+        ...[
+          ['20261104120000', 'posting_v2_wearables'],
+          ['20261120000000', 'google_cloud_moderation_v1'],
+          ['20261123123000', 'canonical_family_chooser_v1'],
+          ['20261208115402', 'ordinary_goods_manual_approval'],
+          ['20261210004740', 'listing_review_outcome_email'],
+        ].map(Object.freeze),
+      ])])
+    )),
+  }),
   'optional-appliance-capacity': Object.freeze({
     id: 'optional-appliance-capacity', version: '20261209090000',
     filename: '20261209090000_optional_appliance_capacity.sql',

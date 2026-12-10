@@ -450,6 +450,42 @@ COMMIT;`,
     if (verified !== 'true') throw new Error('ORDINARY_GOODS_MANUAL_APPROVAL_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
+  if (candidate.id === 'pets-only-manual-review') {
+    const verified = psqlQuery(`begin read only;
+      set local statement_timeout = '15s';
+      select (
+        (select count(*) = 2 from app_security.ordinary_goods_contracts_v3
+          where slug in ('v2-dogs','v2-other-pets') and moderation_mode = 'staff_intake')
+        and not exists (select 1 from app_security.ordinary_goods_contracts_v3
+          where slug not in ('v2-dogs','v2-other-pets') and moderation_mode is distinct from 'five_check')
+        and exists (select 1 from pg_catalog.pg_constraint
+          where conrelid = 'app_security.ordinary_goods_contracts_v3'::regclass
+            and conname = 'goods_v3_macro_check' and convalidated)
+        and exists (
+          select 1 from pg_catalog.pg_proc p
+          where p.oid = 'app_security.impl_finalize_moderation_result_azure_v1(uuid,uuid,text,text,text,text[],text[],jsonb,jsonb)'::regprocedure
+            and p.prosecdef and 'search_path=""' = any(p.proconfig)
+            and not pg_catalog.has_function_privilege('anon', p.oid, 'EXECUTE')
+            and not pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE')
+            and pg_catalog.strpos(p.prosrc, 'RESTRICTED_CATEGORY_MANUAL_REVIEW') = 0
+            and pg_catalog.strpos(p.prosrc, 'family_review_permits') > 0
+            and pg_catalog.strpos(p.prosrc, $needle$v_category_record.slug in ('v2-dogs', 'v2-other-pets')$needle$) > 0
+        )
+        and exists (
+          select 1 from pg_catalog.pg_proc p
+          where p.oid = 'app_security.ordinary_goods_listing_guard_v3()'::regprocedure
+            and p.prosecdef and 'search_path=""' = any(p.proconfig)
+            and not pg_catalog.has_function_privilege('anon', p.oid, 'EXECUTE')
+            and not pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE')
+            and pg_catalog.strpos(p.prosrc, $needle$r.decision='routed_to_admin'$needle$) > 0
+            and pg_catalog.strpos(p.prosrc, 'not g.draft_only') > 0
+            and pg_catalog.strpos(p.prosrc, $needle$g.macro_category = 'goods' and g.moderation_mode = 'five_check'$needle$) > 0
+        )
+      )::text;
+      commit;`, psqlUrl, env, runner, 'postflight_sql').trim();
+    if (verified !== 'true') throw new Error('PETS_ONLY_MANUAL_REVIEW_POSTFLIGHT_FAILED');
+    return {status: 'verified'};
+  }
   if (candidate.id === 'optional-appliance-capacity') {
     const result = JSON.parse(psqlQuery(`begin read only;
       set local statement_timeout = '15s';
