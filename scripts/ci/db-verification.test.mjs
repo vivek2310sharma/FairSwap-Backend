@@ -355,6 +355,7 @@ test("forward-package suites each run on their own clean baseline stack", () => 
   const script = readFileSync(path.join(root, "scripts/ci/run-forward-packages-db.sh"), "utf8");
   const calls = script.match(/^run_suite \S+ \S+_DB_URL run-\S+\.mjs$/gm);
   assert.deepEqual(calls?.map(call => call.split(" ")[1]), ["moderation-analytics", "profile-onboarding", "unified-auth-v1", "saved-searches-v1"]);
+  assert.match(script, /^run_suite listing-review-outcome-email "" pgtap$/m);
   // The stack, ports, project id and baseline migration are created inside run_suite, once per package.
   const body = script.slice(script.indexOf("run_suite() {"), script.indexOf("\nrun_suite moderation-analytics"));
   for (const needle of ["db start", "migration up --local", "project_id=", "stop_stack", "unset \"$url_var\"",
