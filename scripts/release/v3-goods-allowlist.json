@@ -54,7 +54,7 @@
       {
         "key": "capacity",
         "label": "Cooling capacity (tonnes)",
-        "required": true,
+        "required": false,
         "kind": "number",
         "min": 0.1,
         "max": 25.0
@@ -1011,7 +1011,7 @@
       {
         "key": "capacity",
         "label": "Capacity (litres)",
-        "required": true,
+        "required": false,
         "kind": "number",
         "min": 1.0,
         "max": 2000.0
@@ -1412,7 +1412,7 @@
       {
         "key": "capacity",
         "label": "Load capacity (kg)",
-        "required": true,
+        "required": false,
         "kind": "number",
         "min": 1.0,
         "max": 100.0

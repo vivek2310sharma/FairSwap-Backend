@@ -425,6 +425,35 @@ COMMIT;`,
     if (verified !== 'true') throw new Error('ORDINARY_GOODS_MANUAL_APPROVAL_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
+  if (candidate.id === 'optional-appliance-capacity') {
+    const result = JSON.parse(psqlQuery(`begin read only;
+      set local statement_timeout = '15s';
+      select jsonb_build_object(
+        'capacity_optional',(select count(*) = 3 and bool_and(f->>'kind' = 'number' and f->'required' = 'false'::jsonb
+            and f->>'label' = e.label and (f->>'min')::numeric = e.min and (f->>'max')::numeric = e.max)
+          from app_security.ordinary_goods_contracts_v3 g
+          join (values ('v2-refrigerators','Capacity (litres)',1.0::numeric,2000.0::numeric),
+                      ('v2-washing-machines','Load capacity (kg)',1.0::numeric,100.0::numeric),
+                      ('v2-air-conditioners','Cooling capacity (tonnes)',0.1::numeric,25.0::numeric)) as e(slug,label,min,max) on e.slug = g.slug
+          cross join lateral jsonb_array_elements(g.fields) f
+          where f->>'key' = 'capacity'),
+        'fields_exact',(select count(*) = 3 and bool_and(g.fields = e.fields)
+          from app_security.ordinary_goods_contracts_v3 g
+          join (values ('v2-refrigerators','[{"key":"brand","label":"Brand","required":false,"kind":"text"},{"key":"model","label":"Model","required":false,"kind":"text"},{"key":"capacity","label":"Capacity (litres)","required":false,"kind":"number","min":1.0,"max":2000.0},{"key":"door_type","label":"Door type","required":false,"kind":"text"}]'::jsonb),
+                      ('v2-washing-machines','[{"key":"brand","label":"Brand","required":false,"kind":"text"},{"key":"model","label":"Model","required":false,"kind":"text"},{"key":"capacity","label":"Load capacity (kg)","required":false,"kind":"number","min":1.0,"max":100.0},{"key":"load_type","label":"Load type","required":false,"kind":"text"}]'::jsonb),
+                      ('v2-air-conditioners','[{"key":"brand","label":"Brand","required":false,"kind":"text"},{"key":"model","label":"Model","required":false,"kind":"text"},{"key":"capacity","label":"Cooling capacity (tonnes)","required":false,"kind":"number","min":0.1,"max":25.0},{"key":"unit_type","label":"Unit type","required":false,"kind":"text"}]'::jsonb)) as e(slug,fields) on e.slug = g.slug),
+        'tv_screen_required',exists(select 1 from app_security.ordinary_goods_contracts_v3 g, jsonb_array_elements(g.fields) f
+          where g.slug = 'v2-tvs' and f->>'key' = 'screen' and f->'required' = 'true'::jsonb),
+        'flags_preserved',(select count(*) = 3 and bool_and(g.revision = 1 and g.posting_flow = 'generic'
+            and g.moderation_mode = 'five_check' and not g.draft_only)
+          from app_security.ordinary_goods_contracts_v3 g
+          where g.slug in ('v2-refrigerators','v2-washing-machines','v2-air-conditioners'))
+      )::text;
+      commit;`, psqlUrl, env, runner, 'postflight_sql').trim());
+    if (!result || !['capacity_optional', 'fields_exact', 'tv_screen_required', 'flags_preserved'].every(key => result[key] === true))
+      throw new Error('OPTIONAL_APPLIANCE_CAPACITY_POSTFLIGHT_FAILED');
+    return {status: 'PASS'};
+  }
   if (candidate.id === 'openai-moderation-budget') {
     const sql = readFileSync(new URL('../../supabase/forward-migrations/openai-moderation-budget/postflight.readonly.sql', import.meta.url), 'utf8');
     const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
