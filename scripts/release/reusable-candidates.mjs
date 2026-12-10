@@ -201,9 +201,9 @@ export const CANDIDATES = Object.freeze({
     }),
   }),
   'upload-session-rotation-cleanup': Object.freeze({
-    id: 'upload-session-rotation-cleanup', version: '20261208210000',
-    filename: '20261208210000_upload_session_rotation_cleanup.sql',
-    path: 'supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261208210000_upload_session_rotation_cleanup.sql',
+    id: 'upload-session-rotation-cleanup', version: '20261210100000',
+    filename: '20261210100000_upload_session_rotation_cleanup.sql',
+    path: 'supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261210100000_upload_session_rotation_cleanup.sql',
     sha256: 'c5fb85f0e2b03e1a22de7750e81efac7986748934010deb1e9fc2f2ffc6f83f6',
     description: 'Rotate photo-bearing upload sessions past expired-media backlog, make rotated media immediately cleanup-eligible, protect existing-ad edits, and enforce 256 MiB cleanup-backlog safeguard (#444)',
     stage: 'upload-session-rotation-cleanup', autoPromote: false, orderedSql: true,
