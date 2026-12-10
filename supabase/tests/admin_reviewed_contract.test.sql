@@ -87,20 +87,30 @@ WHERE setting_key = 'identity_verification_required';
 
 SET LOCAL ROLE authenticated;
 DO $test$
+DECLARE
+  paused boolean := false;
 BEGIN
   PERFORM set_config('request.jwt.claims',
     '{"sub":"61000000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal1"}', true);
   BEGIN
-    UPDATE public.listings SET title = 'Blocked owner edit'
-    WHERE id = '61000000-0000-4000-8000-000000000005';
-    RAISE EXCEPTION 'UNVERIFIED_OWNER_EDIT_UNEXPECTED_SUCCESS';
+    -- The identity trigger runs before the listing edit trigger. A title
+    -- update still presents active -> active to IDV. Resume presents a real
+    -- paused -> active transition and must require the owner's signed badge.
+    paused := public.seller_transition_listing(
+      '61000000-0000-4000-8000-000000000005', 'pause'
+    ) @> '{"success":true,"new_status":"paused"}'::jsonb;
+    IF paused IS DISTINCT FROM true THEN RAISE EXCEPTION 'OWNER_PAUSE_UNEXPECTED_RESULT'; END IF;
+    PERFORM public.seller_transition_listing('61000000-0000-4000-8000-000000000005', 'resume');
+    RAISE EXCEPTION 'UNVERIFIED_OWNER_RESUME_UNEXPECTED_SUCCESS';
   EXCEPTION WHEN insufficient_privilege THEN
-    IF SQLERRM <> 'IDENTITY_VERIFICATION_REQUIRED' THEN RAISE; END IF;
+    -- The failed subtransaction also rolls back the pause, leaving the
+    -- original active listing and review revision for the moderator.
+    IF paused IS DISTINCT FROM true OR SQLERRM <> 'IDENTITY_VERIFICATION_REQUIRED' THEN RAISE; END IF;
   END;
 END;
 $test$;
 RESET ROLE;
-SELECT pass('real identity gate denies the unverified legacy owner');
+SELECT pass('real identity gate denies the unverified legacy owner from resuming');
 
 SET LOCAL ROLE anon;
 DO $test$
