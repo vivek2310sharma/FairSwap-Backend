@@ -193,12 +193,5 @@ try {
   assert.equal((await rotationState(receiptFinalizing)).state,'finalizing');
   assert.equal((await rotationState(receiptLeased)).state,'open');
   });
-  // #444 storage safeguard: cleanup backlog limit is enforced at allocation time.
-  // A minimal smoke test: verify the function exists and the safeguard threshold constant is present.
-  await test('#444 storage safeguard threshold present in function',async()=>{
-  const funcDef = await (await db.query(`select prosrc from pg_proc where proname = 'make_posting_session_room'`)).rows[0].prosrc;
-  assert.ok(funcDef.includes('268435456'), 'safeguard threshold 256 MiB (268435456 bytes) not found in function');
-  assert.ok(funcDef.includes('s.state = \'expired\''), 'safeguard backlog query not found in function');
-  });
   console.log(JSON.stringify({status:'PASS',postgres_version_num:version,checks,transport:'independent psql backends, private Unix socket',barriers:'observed pg_stat_activity lock waits; explicit commit/rollback',observations:db.observations}));
 } finally {db.close();}

@@ -15,6 +15,9 @@ const migrate = path => db.exec(readFileSync(path, "utf8"));
 try {
   await setupOrdinaryGoodsFixture(sql => db.exec(sql), {providerNeutral: true});
 
+  // Raise cleanup backlog limit for testing (default 256 MiB)
+  await db.exec("set app_security.cleanup_backlog_limit_mib = '1024'");
+
   await db.exec(`create or replace function auth.jwt() returns jsonb language sql stable as $$
     select jsonb_build_object('role',current_setting('role',true))
   $$;

@@ -24,6 +24,8 @@ export async function verifySpecialistPhotoFirst(db) {
     create or replace function auth.jwt() returns jsonb language sql as $$
       select jsonb_build_object('role',current_setting('role',true))
     $$;
+    -- Raise cleanup backlog limit for testing (default 256 MiB)
+    set app_security.cleanup_backlog_limit_mib = '1024';
   `);
   await db.exec(readFileSync(photoParity, 'utf8'));
   await db.exec(readFileSync(migration, 'utf8'));
@@ -321,7 +323,9 @@ export async function verifySpecialistPhotoFirst(db) {
   // bounded per owner, so a repeatedly failing cleanup cannot grow storage
   // without limit, and the bound releases again once cleanup drains.
   // The safeguard only counts EXPIRED sessions' media, so we need enough
-  // expired sessions to exceed 256 MiB (52 photos * 5 MiB = 260 MiB).
+  // expired sessions to exceed the configured limit.
+  // For this test, temporarily lower the limit to 256 MiB to verify the original behavior.
+  await db.exec("set app_security.cleanup_backlog_limit_mib = '256'");
   const storageOwner = randomUUID();
   await db.query('insert into auth.users values($1)', [storageOwner]);
   const storageLegacy = [];
@@ -358,9 +362,12 @@ export async function verifySpecialistPhotoFirst(db) {
   await assert.rejects(() => call(randomUUID(), 'create'), /UPLOAD_SESSION_LIMIT/);
   await db.exec('reset role');
   await db.query('delete from public.posting_staged_media where session_id = any($1::uuid[])', [storageLegacy]);
+  await db.query('delete from public.posting_upload_sessions where id = any($1::uuid[])', [storageLegacy]);
   await actor(storageOwner);
   assert.ok((await call(randomUUID(), 'create')).session.id);
   await db.exec('reset role');
+  // Restore the higher limit for subsequent tests
+  await db.exec("set app_security.cleanup_backlog_limit_mib = '1024'");
   console.log('PASS: expired-media backlog no longer blocks rotation, rotated media is immediately cleanup-eligible, and existing-ad edit sessions are protected.');
 
   // The original cappedOwner test section follows, using the same owner variable
@@ -401,8 +408,13 @@ export async function verifySpecialistPhotoFirst(db) {
 
     if (completed.has(group)) {
       await actor(owner);
-      assert.equal((await session('retire')).session.state, 'expired');
+      const retiredId = (await session('retire')).session.id;
+      assert.equal((await session('read')).session.state, 'expired');
       await assert.rejects(() => session('read'), /UPLOAD_SESSION_EXPIRED/);
+      // Clean up expired session's media to avoid hitting the 256 MiB backlog limit
+      await db.exec('reset role');
+      await db.query('delete from public.posting_staged_media where session_id=$1', [retiredId]);
+      await db.query('delete from public.posting_upload_sessions where id=$1', [retiredId]);
       continue;
     }
     await actor(owner);

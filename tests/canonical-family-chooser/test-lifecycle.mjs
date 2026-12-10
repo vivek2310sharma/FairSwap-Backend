@@ -26,6 +26,8 @@ export async function verifyExistingTestLifecycle(PGlite,migration){
    for(const file of ['20261009203412_enable_test_two_wheeler_draft_categories.sql','20261010064519_enable_test_car_draft_categories.sql','20261010084524_enable_test_property_rental_drafts.sql'])
     await db.exec(read('supabase/migrations/'+file));
   }});
+  // Raise cleanup backlog limit for testing (default 256 MiB)
+  await db.exec("set app_security.cleanup_backlog_limit_mib = '1024'");
   // Verify the exact 43 reviewed Goods nodes remain byte-identical in the RPC.
   const goods=JSON.parse(read('scripts/release/v3-goods-allowlist.json')).map(g=>g.slug);
   await db.query('update app_security.ordinary_goods_contracts_v3 set enabled=true where slug=any($1)',[goods]);

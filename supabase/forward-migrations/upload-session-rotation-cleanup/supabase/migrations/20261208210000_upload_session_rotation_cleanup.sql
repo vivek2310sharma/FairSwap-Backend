@@ -19,15 +19,13 @@
 -- photo-bearing sessions once the owner's pending *cleanup-backlog* temporary
 -- staged media reaches 256 MiB. That safeguard applies at allocation time
 -- regardless of the active session count: expired sessions awaiting cleanup
--- no longer stop a seller from posting, while a genuinely failing cleanup
--- still cannot grow temporary storage without limit. Normal active photos
+-- (including naturally expired sessions) are counted, while normal active photos
 -- (open/finalizing sessions with ready/uploading media) are excluded from the
 -- backlog calculation.
 --
 -- No row, object or replay key is deleted here. Rotation is a logical expiry
 -- only, and physical removal stays with the existing service-only
--- posting_v2_cleanup worker (runs via cron job `cleanup_posting_v2` every
--- 5 minutes), which keeps retrying failed deletions.
+-- posting_v2_cleanup worker, which keeps retrying failed deletions.
 begin;
 set local lock_timeout = '5s';
 set local statement_timeout = '30s';
@@ -52,6 +50,10 @@ begin
   from public.posting_upload_sessions s
   join public.posting_staged_media m on m.session_id = s.id
   where s.owner_id = p_owner and s.state = 'expired';
+
+  if backlog_bytes >= 268435456 then
+    raise exception using errcode = 'PT429', message = 'UPLOAD_SESSION_LIMIT';
+  end if;
 
   select count(*) into active_count from public.posting_upload_sessions
     where owner_id = p_owner and state in ('open', 'finalizing') and expires_at > now();
@@ -84,8 +86,6 @@ begin
       or exists (select 1 from app_security.specialist_photo_receipts r where r.session_id = candidate.id)
       or exists (select 1 from public.posting_staged_media m where m.session_id = candidate.id
                  and m.state in ('uploading', 'removed') and m.lease_until > now())
-      or (backlog_bytes >= 268435456
-          and exists (select 1 from public.posting_staged_media m where m.session_id = candidate.id))
       then
       continue;
     end if;

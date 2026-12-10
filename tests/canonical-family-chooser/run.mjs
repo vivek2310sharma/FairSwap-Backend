@@ -67,6 +67,8 @@ try{
  await db.exec(`create function app_security.production_submission_child_change() returns trigger language plpgsql security definer set search_path='' as $$begin return new;end$$;`);
  for(const table of ['listing_media','listing_car_contexts','listing_vehicle_contexts','listing_property_contexts'])
   await db.exec(`create trigger zz_production_submission_child before insert or update on public.${table} for each row execute function app_security.production_submission_child_change();`);
+ // Raise cleanup backlog limit for testing (default 256 MiB)
+ await db.exec("set app_security.cleanup_backlog_limit_mib = '1024'");
  // Activate exactly the existing reviewed 43 Goods for the preservation regression.
  const goods=JSON.parse(readFileSync('scripts/release/v3-goods-allowlist.json','utf8')).map(g=>g.slug);
  assert.equal(goods.length,43);

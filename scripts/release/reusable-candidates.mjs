@@ -327,8 +327,8 @@ export const CANDIDATES = Object.freeze({
     id: 'upload-session-rotation-cleanup', version: '20261208210000',
     filename: '20261208210000_upload_session_rotation_cleanup.sql',
     path: 'supabase/forward-migrations/upload-session-rotation-cleanup/supabase/migrations/20261208210000_upload_session_rotation_cleanup.sql',
-    sha256: 'ad2e38003769f0126517c428612de7e90d27ced15fd6ad1a023fc68fb9930d17',
-    description: 'Rotate the oldest safely eligible upload session and make rotated temporary media immediately cleanup-eligible; enforce cleanup-backlog limit at allocation time (#444)',
+    sha256: 'e7fac643a21ea82f1ba6e6d0ee9906971d25d8fe9b28d0e1f93d07e5728a5c11',
+    description: 'Rotate the oldest safely eligible upload session and make rotated temporary media immediately cleanup-eligible; enforce cleanup-backlog limit at allocation time before active session check (#444)',
     stage: 'upload-session-rotation-cleanup', autoPromote: false, orderedSql: true,
     requiredLedgerVersionsByEnv: Object.freeze({
       FairSwapTest: UPLOAD_SESSION_ROTATION_PREREQUISITES,
