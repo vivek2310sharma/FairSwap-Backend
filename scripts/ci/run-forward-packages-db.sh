@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disposable-DB driver for the Moderation Analytics V1 and profile-onboarding forward packages.
+# Disposable-DB driver for forward migration packages.
 # One verified CLI install, then each package gets its OWN fresh throwaway stack (`db start` + baseline
 # `migration up`), so no package's applied migrations or fixtures can mask failures in the other. Before each
 # suite the ledger is asserted to hold exactly the repo baseline. Supersedes the two former per-package drivers.
@@ -104,11 +104,20 @@ CONFIG
     -c 'select version from supabase_migrations.schema_migrations order by version')
   [[ $ledger == "$baseline_versions" ]] || { echo "FAIL: $name stack does not match the baseline ledger" >&2; exit 1; }
 
-  export "$url_var=$db_url"
-  node "$root/scripts/ci/$runner" --self-test
-  node "$root/scripts/ci/$runner" --static
-  node "$root/scripts/ci/$runner" --execute
-  unset "$url_var"
+  if [[ $runner == pgtap ]]; then
+    local package="$root/supabase/forward-migrations/$name"
+    cp -- "$package"/supabase/migrations/*.sql "$project/supabase/migrations/"
+    cli_local migration up --local
+    mkdir -p "$project/supabase/tests"
+    cp -- "$package"/tests/*.test.sql "$project/supabase/tests/"
+    cli_local test db --local
+  else
+    export "$url_var=$db_url"
+    node "$root/scripts/ci/$runner" --self-test
+    node "$root/scripts/ci/$runner" --static
+    node "$root/scripts/ci/$runner" --execute
+    unset "$url_var"
+  fi
   stop_stack
 }
 
@@ -116,3 +125,4 @@ run_suite moderation-analytics MODERATION_ANALYTICS_DB_URL run-moderation-analyt
 run_suite profile-onboarding PROFILE_ONBOARDING_DB_URL run-profile-onboarding-tests.mjs
 run_suite unified-auth-v1 UNIFIED_AUTH_V1_DB_URL run-unified-auth-v1-tests.mjs
 run_suite saved-searches-v1 SAVED_SEARCHES_V1_DB_URL run-saved-searches-v1-tests.mjs
+run_suite listing-review-outcome-email "" pgtap

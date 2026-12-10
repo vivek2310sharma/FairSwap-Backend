@@ -127,7 +127,24 @@ const OPTIONAL_APPLIANCE_CAPACITY_PREREQUISITES = Object.freeze([
   ['20261123190000', 'remaining_categories_launch_v1'],
 ].map(Object.freeze));
 
+const LISTING_REVIEW_OUTCOME_EMAIL_PREREQUISITES = Object.freeze([
+  ['20260926000022', 'listing_email_notifications'],
+  ['20261011000038', 'create_moderation_queue_and_results'],
+].map(Object.freeze));
+
 export const CANDIDATES = Object.freeze({
+  'listing-review-outcome-email': Object.freeze({
+    id: 'listing-review-outcome-email', version: '20261210004740',
+    filename: '20261210004740_listing_review_outcome_email.sql',
+    path: 'supabase/forward-migrations/listing-review-outcome-email/supabase/migrations/20261210004740_listing_review_outcome_email.sql',
+    sha256: '466286131d41041420c28f9fb1e944ff84f4769c20273f47a53f78ca2a82748a',
+    description: 'Enqueue staff emails after moderation routes or escalates a listing (#240)',
+    stage: 'listing-review-outcome-email', autoPromote: false, orderedSql: true,
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: LISTING_REVIEW_OUTCOME_EMAIL_PREREQUISITES,
+      FairSwapProd: LISTING_REVIEW_OUTCOME_EMAIL_PREREQUISITES,
+    }),
+  }),
   'openai-moderation-budget': Object.freeze({
     id: 'openai-moderation-budget', version: '20261208180000',
     filename: '20261208180000_openai_moderation_budget.sql',

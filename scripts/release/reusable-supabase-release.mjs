@@ -407,6 +407,31 @@ COMMIT;`,
     if (status !== 'secure') throw new Error('FS01_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
+  if (candidate.id === 'listing-review-outcome-email') {
+    const verified = psqlQuery(`begin read only;
+      set local statement_timeout = '15s';
+      select (
+        exists (
+          select 1 from pg_catalog.pg_trigger t
+          join pg_catalog.pg_proc p on p.oid = t.tgfoid
+          where t.tgrelid = 'public.listing_status_transitions'::regclass
+            and t.tgname = 'trg_email_outbox_listing_transition' and t.tgenabled = 'O'
+            and pg_catalog.md5(p.prosrc) = 'e2cbb0d26aa8af33ab46f96cd545db33'
+        ) and exists (
+          select 1 from pg_catalog.pg_trigger t
+          join pg_catalog.pg_proc p on p.oid = t.tgfoid
+          where t.tgrelid = 'public.listing_moderation_results'::regclass
+            and t.tgname = 'trg_email_outbox_listing_review_outcome' and t.tgenabled = 'O'
+            and pg_catalog.md5(p.prosrc) = '4694187193da8586664f601770153dfe'
+            and p.prosecdef and 'search_path=""' = any(p.proconfig)
+            and not pg_catalog.has_function_privilege('anon', p.oid, 'EXECUTE')
+            and not pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE')
+        )
+      )::text;
+      commit;`, psqlUrl, env, runner, 'postflight_sql').trim();
+    if (verified !== 'true') throw new Error('LISTING_REVIEW_OUTCOME_EMAIL_POSTFLIGHT_FAILED');
+    return {status: 'verified'};
+  }
   if (candidate.id === 'ordinary-goods-manual-approval') {
     const verified = psqlQuery(`begin read only;
       set local statement_timeout = '15s';
