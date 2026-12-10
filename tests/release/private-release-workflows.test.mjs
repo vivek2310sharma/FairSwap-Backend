@@ -133,6 +133,10 @@ test('posting maintenance is trusted-main only, separated by project, and preser
     assert.ok(job.includes(`PROJECT_REF: ${ref}`));
     assert.deepEqual([...job.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(m => m[1]), [`FAIRSWAP_${target}_SUPABASE_ACCESS_TOKEN`]);
     assert.ok(job.includes('api-keys?reveal=true'));
+    assert.ok(job.includes('select(.type == "secret" and .name == "default")'));
+    assert.ok(job.includes('test("^sb_secret_[A-Za-z0-9_-]+$")'));
+    assert.ok(job.includes('if length == 1 then .[0] else empty end'));
+    assert.ok(!job.includes('select(.name == "service_role")'));
     assert.ok(job.includes('::add-mask::$key'));
     assert.ok(job.indexOf('unset SUPABASE_ACCESS_TOKEN') < job.indexOf('node scripts/cleanup-posting-v2.mjs --execute'));
     assert.ok(job.includes('node scripts/cleanup-posting-v2.mjs --execute --project-ref="$PROJECT_REF"'));
