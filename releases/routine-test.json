@@ -1,5 +1,5 @@
 {
-  "candidate": "ordinary-goods-manual-approval",
+  "candidate": "listing-review-outcome-email",
   "scope": "production",
   "backendOnly": true
 }
