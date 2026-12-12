@@ -215,13 +215,18 @@ export const CANDIDATES = Object.freeze({
     sha256: 'b55d8f45c05bea3091e9fe48f81895e9fcd8569b81469d368fa9232df826c73e',
     description: 'Validate model-specific phone storage and rental floor counts (#459)',
     stage: 'posting-validation', autoPromote: false, orderedSql: true,
-    requiredLedgerVersionsByEnv: Object.freeze(Object.fromEntries(
-      ['FairSwapTest', 'FairSwapProd'].map(environment => [environment, Object.freeze([
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: Object.freeze([
         Object.freeze(['20261010084523', 'property_rental_draft_v1']),
-        Object.freeze(['20261025131116', 'posting_v2_mobiles']),
+        Object.freeze(['20261025195136', 'posting_v2_mobiles_foundation_20261025131116']),
         Object.freeze(['20261105213015', 'posting_v2_mobile_catalogue_india']),
-      ])])
-    )),
+      ]),
+      FairSwapProd: Object.freeze([
+        Object.freeze(['20261017205805', 'category_foundation_06_property_rental_draft_v1']),
+        Object.freeze(['20261025200401', 'posting_v2_mobiles_foundation_20261025131116']),
+        Object.freeze(['20261105213015', 'posting_v2_mobile_catalogue_india']),
+      ]),
+    }),
   }),
   'optional-appliance-capacity': Object.freeze({
     id: 'optional-appliance-capacity', version: '20261209090000',

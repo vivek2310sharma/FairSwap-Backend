@@ -7888,6 +7888,7 @@ async function assertOrderedSqlRelease(candidateId) {
   const manualApproval = candidateId === 'ordinary-goods-manual-approval';
   const petsOnly = candidateId === 'pets-only-manual-review';
   const applianceCapacity = candidateId === 'optional-appliance-capacity';
+  const postingValidation = candidateId === 'posting-validation';
   const reviewOutcomeEmail = candidateId === 'listing-review-outcome-email';
   const rotationCleanup = candidateId === 'upload-session-rotation-cleanup';
   const installedName = candidate.filename.slice(15, -4);
@@ -7969,6 +7970,10 @@ async function assertOrderedSqlRelease(candidateId) {
           assert.match(sql, /app_security\.ordinary_goods_contracts_v3/);
           return JSON.stringify({capacity_optional: validSchema, fields_exact: validSchema, tv_screen_required: true, flags_preserved: validSchema});
         }
+        if (postingValidation) {
+          assert.match(sql, /validate_phone_storage/);
+          return JSON.stringify({iphone_15_capacities: true, storage_write_guard: validSchema, catalogue_contract: true, property_floor_contract: true});
+        }
         if (rotationCleanup) {
           assert.match(sql, /make_posting_session_room/);
           return JSON.stringify({
@@ -8037,6 +8042,13 @@ async function assertOrderedSqlRelease(candidateId) {
       );
     }
 
+    if (postingValidation) {
+      await assert.rejects(
+        releaseReusable({candidateId, environment: 'FairSwapTest', context: baseCtx, receiptDir: dir,
+          runner: makeRunner({environment: 'FairSwapTest', validSchema: false})}),
+        /POSTING_VALIDATION_POSTFLIGHT_FAILED/
+      );
+    }
     if (rotationCleanup) {
       await assert.rejects(
         releaseReusable({candidateId, environment: 'FairSwapTest', context: baseCtx, receiptDir: dir,
@@ -8067,7 +8079,7 @@ async function assertOrderedSqlRelease(candidateId) {
     assert.ok(yamlLines.some(line => line.includes('TABLETS_CANDIDATE_LEDGER_SHA:') &&
       line.includes(`needs.verify.outputs.candidate_id == '${candidateId}'`) &&
       line.includes('needs.verify_test.outputs.sql_promotion_ledger_sha')));
-    if (manualApproval || applianceCapacity || reviewOutcomeEmail || rotationCleanup || petsOnly) {
+    if (manualApproval || applianceCapacity || reviewOutcomeEmail || rotationCleanup || petsOnly || postingValidation) {
       assert.ok(yamlLines.some(line => line.includes("inputs.target == 'production'") &&
         line.includes(`inputs.candidate != '${candidateId}'`)));
     }
@@ -8108,7 +8120,7 @@ async function assertOrderedSqlRelease(candidateId) {
   }
 }
 
-for (const id of ['saved-searches-v1', 'ordinary-goods-manual-approval', 'pets-only-manual-review', 'optional-appliance-capacity', 'listing-review-outcome-email', 'upload-session-rotation-cleanup']) {
+for (const id of ['saved-searches-v1', 'ordinary-goods-manual-approval', 'pets-only-manual-review', 'optional-appliance-capacity', 'listing-review-outcome-email', 'upload-session-rotation-cleanup', 'posting-validation']) {
   test(`${id} SQL-only runner enforces prerequisites, Test-to-Production evidence, and installed state`,
     () => assertOrderedSqlRelease(id));
 }
@@ -8735,7 +8747,16 @@ test('posting validation is hash-pinned and uses ordered Test-to-Production rele
   const { candidate } = verifyCandidateSha('posting-validation');
   assert.equal(candidate.orderedSql, true);
   assert.equal(candidate.autoPromote, false);
-  assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapTest, candidate.requiredLedgerVersionsByEnv.FairSwapProd);
+  assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapTest, [
+    ['20261010084523', 'property_rental_draft_v1'],
+    ['20261025195136', 'posting_v2_mobiles_foundation_20261025131116'],
+    ['20261105213015', 'posting_v2_mobile_catalogue_india'],
+  ]);
+  assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapProd, [
+    ['20261017205805', 'category_foundation_06_property_rental_draft_v1'],
+    ['20261025200401', 'posting_v2_mobiles_foundation_20261025131116'],
+    ['20261105213015', 'posting_v2_mobile_catalogue_india'],
+  ]);
   assert.equal(planDispatch({candidateId: candidate.id, target: 'test'}).target, 'test');
   assert.throws(() => planDispatch({candidateId: candidate.id, target: 'production'}), /TARGET_NOT_SUPPORTED/);
 });
