@@ -413,6 +413,55 @@ export async function verifySpecialistPhotoFirst(db) {
 
 
 
+  // At the audited shape (five protected sessions with ready media), only the
+  // speculative blank allocation is expected to fail. Each genuine allocator
+  // can rotate another safe session and reserve its first photo.
+  await db.exec(readFileSync('supabase/forward-migrations/posting-v2/activation/supabase/migrations/20261025135152_activate_posting_v2_mobiles.sql', 'utf8'));
+  await db.exec(readFileSync('supabase/forward-migrations/tablets-v1/activation/supabase/migrations/20261102170611_activate_tablets_v1.sql', 'utf8'));
+  const mixedOwner = randomUUID();
+  await db.query('insert into auth.users values($1)', [mixedOwner]);
+  const phone = (id, operation, mediaId = null) =>
+    scalar('select public.posting_v2_session($1,$2,$3)', [id, operation, mediaId]);
+  for (let i = 0; i < 5; i++) {
+    await actor(mixedOwner);
+    const id = (await phone(randomUUID(), 'create')).session.id;
+    const mediaId = randomUUID();
+    await upload(await phone(id, 'reserve', mediaId), mediaId);
+    await db.query("update public.posting_upload_sessions set created_at=now()-$2::int*interval '1 minute' where id=$1", [id, 10 - i]);
+  }
+  await actor(mixedOwner);
+  await assert.rejects(() => phone(randomUUID(), 'create_empty'), /UPLOAD_SESSION_LIMIT/);
+  const genuineAllocators = [
+    phone,
+    (id, operation, mediaId = null) => operation === 'reserve'
+      ? phone(id, operation, mediaId)
+      : scalar('select public.tablet_v1_session($1,$2)', [id, operation]),
+    (id, operation, mediaId = null) => scalar('select public.wearable_v1_session($1,$2,$3)', [id, operation, mediaId]),
+    (id, operation, mediaId = null) => scalar('select public.ordinary_goods_session_v3($1,$2,$3,$4)', [goodsSlug, id, operation, mediaId]),
+    call,
+  ];
+  for (const [index, allocate] of genuineAllocators.entries()) {
+    await actor(mixedOwner);
+    const request = randomUUID();
+    const operation = index === 1 || index === 2 ? 'acquire_draft' : 'create';
+    const id = (await allocate(request, operation)).session.id;
+    assert.equal((await allocate(request, operation)).session.id, id);
+    const mediaId = randomUUID();
+    await upload(await allocate(id, 'reserve', mediaId), mediaId);
+    assert.equal(await scalar("select count(*)::int from public.posting_upload_sessions where owner_id=$1 and state='open'", [mixedOwner]), 5);
+  }
+  assert.equal(await scalar("select count(*)::int from public.posting_upload_sessions where owner_id=$1 and state='expired' and cleanup_after <= now()", [mixedOwner]), 5);
+  console.log('PASS: speculative capacity rejected, genuine phone, tablet, wearable, goods and specialist uploads rotated eligible protected sessions.');
+
+  const validationMigration = 'supabase/forward-migrations/posting-validation/supabase/migrations/20261212120000_posting_validation.sql';
+  await db.exec(readFileSync(validationMigration, 'utf8'));
+  const postflightSql = readFileSync('supabase/forward-migrations/posting-validation/postflight.readonly.sql', 'utf8');
+  const postingValidationChecks = (await db.exec(postflightSql)).find(result => result.rows.length).rows[0].jsonb_build_object;
+  assert.ok(Object.values(postingValidationChecks).every(Boolean));
+  await verifyRemotePostflight('FairSwapTest', 'posting-validation', 'fixture', {}, () => JSON.stringify(postingValidationChecks));
+  await assert.rejects(() => verifyRemotePostflight('FairSwapProd', 'posting-validation', 'fixture', {},
+    () => JSON.stringify({ ...postingValidationChecks, storage_write_guard: false })), /POSTFLIGHT_FAILED/);
+
   for (const path of paths) {
     const { chooser, category_id, version_id, source_path, fields, basis } = path;
     const nonce = randomUUID();
@@ -495,6 +544,12 @@ export async function verifySpecialistPhotoFirst(db) {
     await actor(owner);
     await assert.rejects(() => submit({ ...listing, description: 'short' }), /Complete a title and description/);
     assert.equal(await scalar('select count(*)::int from public.listings where id=$1', [listingId]), 0);
+    if (property && fields.includes('floor') && fields.includes('total_floors')) {
+      await assert.rejects(() => submit({ ...listing, category_attributes: { floor: 4, total_floors: 3 } }),
+        /Floor level cannot exceed the total number of floors/);
+      assert.equal(await scalar('select count(*)::int from public.listings where id=$1', [listingId]), 0);
+      listing.category_attributes = { floor: -1, total_floors: 3 };
+    }
     assert.deepEqual(await submit(), { listing_id: listingId });
     assert.deepEqual(await submit(), { listing_id: listingId });
     await rejectLegacySubmissions();

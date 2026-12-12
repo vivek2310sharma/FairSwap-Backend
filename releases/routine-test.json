@@ -1,5 +1,9 @@
 {
-  "candidate": "pets-only-manual-review",
+  "candidate": "posting-validation",
   "scope": "production",
-  "backendOnly": true
+  "webStaging": {
+    "base": "d558116adac917e9e85ab0ac4817665333c1af1a",
+    "head": "abaadea680680d569cc4eb7cdb23d925c48244c3",
+    "tree": "a2087cfabf5f42914761f3ac08e88ff76b0cbcc2"
+  }
 }

@@ -209,13 +209,37 @@ export const CANDIDATES = Object.freeze({
     )),
   }),
   'catalogue-fields-461': Object.freeze({
-    id: 'catalogue-fields-461', version: '20261212113431',
-    filename: '20261212113431_catalogue_fields_461.sql',
-    path: 'supabase/forward-migrations/tablets-v2/supabase/migrations/20261212113431_catalogue_fields_461.sql',
+    id: 'catalogue-fields-461', version: '20261212151000',
+    filename: '20261212151000_catalogue_fields_461.sql',
+    path: 'supabase/forward-migrations/tablets-v2/supabase/migrations/20261212151000_catalogue_fields_461.sql',
     sha256: 'eab260e246b476f31aa13d546b92a81bbfae60cca8f1f929611b7b2a4fd42448',
     description: 'Add verified India tablet variants and optional ordinary goods fields (#461)',
     stage: 'catalogue-fields-461', autoPromote: false, orderedSql: true,
-    requiredLedgerVersions: Object.freeze(['20261104215253', '20261119092042']),
+    requiredLedgerVersionsByEnv: Object.freeze(Object.fromEntries(['FairSwapTest', 'FairSwapProd'].map(environment => [environment, Object.freeze([
+      Object.freeze(['20261104215253', 'tablets_v2_india_catalogue']),
+      Object.freeze(['20261119092042', 'ordinary_goods_v3']),
+      Object.freeze(['20261212120000', 'posting_validation']),
+    ])]))),
+  }),
+  'posting-validation': Object.freeze({
+    id: 'posting-validation', version: '20261212120000',
+    filename: '20261212120000_posting_validation.sql',
+    path: 'supabase/forward-migrations/posting-validation/supabase/migrations/20261212120000_posting_validation.sql',
+    sha256: 'b55d8f45c05bea3091e9fe48f81895e9fcd8569b81469d368fa9232df826c73e',
+    description: 'Validate model-specific phone storage and rental floor counts (#459)',
+    stage: 'posting-validation', autoPromote: false, orderedSql: true,
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: Object.freeze([
+        Object.freeze(['20261010084523', 'property_rental_draft_v1']),
+        Object.freeze(['20261025195136', 'posting_v2_mobiles_foundation_20261025131116']),
+        Object.freeze(['20261105213015', 'posting_v2_mobile_catalogue_india']),
+      ]),
+      FairSwapProd: Object.freeze([
+        Object.freeze(['20261017205805', 'category_foundation_06_property_rental_draft_v1']),
+        Object.freeze(['20261025200401', 'posting_v2_mobiles_foundation_20261025131116']),
+        Object.freeze(['20261105213015', 'posting_v2_mobile_catalogue_india']),
+      ]),
+    }),
   }),
   'optional-appliance-capacity': Object.freeze({
     id: 'optional-appliance-capacity', version: '20261209090000',
@@ -1001,13 +1025,6 @@ export function planDispatch({candidateId, target = 'test', inputs = {}, context
     need(!coordinated || /^[a-f0-9]{40}$/.test(inputs.web_staging_sha ?? ''), 'FS15_WEB_STAGING_SHA_REQUIRED');
     return {candidate, target, priorRuns,
       webStagingSha: coordinated ? inputs.web_staging_sha : null, webProductionSha: null};
-  }
-  if (candidate.id === 'catalogue-fields-461') {
-    need(target !== 'adopt', 'CATALOGUE_FIELDS_461_INVALID_TARGET');
-    need(target !== 'production' || RUN_ID.test(inputs.test_catalogue_run_id ?? ''), 'CATALOGUE_FIELDS_461_TEST_EVIDENCE_REQUIRED');
-    const priorRuns = target === 'production'
-      ? [{key: 'test_catalogue_run_id', runId: inputs.test_catalogue_run_id, candidateId, environment: 'test'}] : [];
-    return {candidate, target, priorRuns, webStagingSha: null, webProductionSha: null};
   }
   if (candidate.postAdQualityRelease) {
     need(target !== 'adopt', 'POST_AD_QUALITY_INVALID_TARGET');
