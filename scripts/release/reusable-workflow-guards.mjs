@@ -36,7 +36,7 @@ const isNormalCandidate = candidate => Boolean(
 
 const requiresMandatoryCoordination = candidate => Boolean(
   candidate.coordinatedBatchPhotoEdits ||
-  [FS01.id, FS01_BUDGET.id, 'tablets-v2-catalogue', 'wearables-v11-catalogue', 'saved-searches-v1', 'posting-validation'].includes(candidate.id)
+  [FS01.id, FS01_BUDGET.id, 'tablets-v2-catalogue', 'wearables-v11-catalogue', 'saved-searches-v1', 'posting-validation', 'catalogue-fields-461'].includes(candidate.id)
 );
 
 const validWebPin = pin => Boolean(

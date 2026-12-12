@@ -522,6 +522,13 @@ COMMIT;`,
       throw new Error('REUSABLE_RELEASE_OPENAI_MODERATION_BUDGET_POSTFLIGHT_FAILED');
     return checks;
   }
+  if (candidate.id === 'catalogue-fields-461') {
+    const sql = readFileSync(new URL('../../supabase/forward-migrations/tablets-v2/catalogue-fields-461.postflight.readonly.sql', import.meta.url), 'utf8');
+    const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
+    if (!checks || Object.keys(checks).length !== 2 || checks.tablet_catalogue !== true || checks.ordinary_goods_fields !== true)
+      throw new Error('REUSABLE_RELEASE_CATALOGUE_FIELDS_461_POSTFLIGHT_FAILED');
+    return checks;
+  }
   if (candidate.id === 'posting-validation') {
     const sql = readFileSync(new URL('../../supabase/forward-migrations/posting-validation/postflight.readonly.sql', import.meta.url), 'utf8');
     const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());

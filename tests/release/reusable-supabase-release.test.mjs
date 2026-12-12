@@ -839,7 +839,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-review-outcome-email', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'openai-moderation-budget', 'optional-appliance-capacity', 'ordinary-goods-manual-approval', 'pets-only-manual-review', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'posting-validation', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'saved-searches-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', 'upload-session-rotation-cleanup', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'catalogue-fields-461', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-review-outcome-email', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'openai-moderation-budget', 'optional-appliance-capacity', 'ordinary-goods-manual-approval', 'pets-only-manual-review', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'posting-validation', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'saved-searches-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', 'upload-session-rotation-cleanup', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -7889,6 +7889,7 @@ async function assertOrderedSqlRelease(candidateId) {
   const petsOnly = candidateId === 'pets-only-manual-review';
   const applianceCapacity = candidateId === 'optional-appliance-capacity';
   const postingValidation = candidateId === 'posting-validation';
+  const catalogue461 = candidateId === 'catalogue-fields-461';
   const reviewOutcomeEmail = candidateId === 'listing-review-outcome-email';
   const rotationCleanup = candidateId === 'upload-session-rotation-cleanup';
   const installedName = candidate.filename.slice(15, -4);
@@ -7970,6 +7971,11 @@ async function assertOrderedSqlRelease(candidateId) {
           assert.match(sql, /app_security\.ordinary_goods_contracts_v3/);
           return JSON.stringify({capacity_optional: validSchema, fields_exact: validSchema, tv_screen_required: true, flags_preserved: validSchema});
         }
+        if (catalogue461) {
+          assert.match(sql, /tablet_models_v1/);
+          assert.match(sql, /ordinary_goods_contracts_v3/);
+          return JSON.stringify({tablet_catalogue: true, ordinary_goods_fields: validSchema});
+        }
         if (postingValidation) {
           assert.match(sql, /validate_phone_storage/);
           return JSON.stringify({iphone_15_capacities: true, storage_write_guard: validSchema, catalogue_contract: true, property_floor_contract: true});
@@ -8042,6 +8048,13 @@ async function assertOrderedSqlRelease(candidateId) {
       );
     }
 
+    if (catalogue461) {
+      await assert.rejects(
+        releaseReusable({candidateId, environment: 'FairSwapTest', context: baseCtx, receiptDir: dir,
+          runner: makeRunner({environment: 'FairSwapTest', validSchema: false})}),
+        /CATALOGUE_FIELDS_461_POSTFLIGHT_FAILED/
+      );
+    }
     if (postingValidation) {
       await assert.rejects(
         releaseReusable({candidateId, environment: 'FairSwapTest', context: baseCtx, receiptDir: dir,
@@ -8079,7 +8092,7 @@ async function assertOrderedSqlRelease(candidateId) {
     assert.ok(yamlLines.some(line => line.includes('TABLETS_CANDIDATE_LEDGER_SHA:') &&
       line.includes(`needs.verify.outputs.candidate_id == '${candidateId}'`) &&
       line.includes('needs.verify_test.outputs.sql_promotion_ledger_sha')));
-    if (manualApproval || applianceCapacity || reviewOutcomeEmail || rotationCleanup || petsOnly || postingValidation) {
+    if (manualApproval || applianceCapacity || reviewOutcomeEmail || rotationCleanup || petsOnly || postingValidation || catalogue461) {
       assert.ok(yamlLines.some(line => line.includes("inputs.target == 'production'") &&
         line.includes(`inputs.candidate != '${candidateId}'`)));
     }
@@ -8120,7 +8133,7 @@ async function assertOrderedSqlRelease(candidateId) {
   }
 }
 
-for (const id of ['saved-searches-v1', 'ordinary-goods-manual-approval', 'pets-only-manual-review', 'optional-appliance-capacity', 'listing-review-outcome-email', 'upload-session-rotation-cleanup', 'posting-validation']) {
+for (const id of ['saved-searches-v1', 'ordinary-goods-manual-approval', 'pets-only-manual-review', 'optional-appliance-capacity', 'listing-review-outcome-email', 'upload-session-rotation-cleanup', 'posting-validation', 'catalogue-fields-461']) {
   test(`${id} SQL-only runner enforces prerequisites, Test-to-Production evidence, and installed state`,
     () => assertOrderedSqlRelease(id));
 }
@@ -8759,4 +8772,35 @@ test('posting validation is hash-pinned and uses ordered Test-to-Production rele
   ]);
   assert.equal(planDispatch({candidateId: candidate.id, target: 'test'}).target, 'test');
   assert.throws(() => planDispatch({candidateId: candidate.id, target: 'production'}), /TARGET_NOT_SUPPORTED/);
+});
+
+test('catalogue fields #461 uses the same protected coordinated delivery as posting validation', async () => {
+  const { candidate } = verifyCandidateSha('catalogue-fields-461');
+  assert.equal(candidate.orderedSql, true);
+  assert.equal(candidate.autoPromote, false);
+  assert.equal(candidate.version, '20261212151000');
+  for (const environment of ['FairSwapTest', 'FairSwapProd']) {
+    assert.deepEqual(candidate.requiredLedgerVersionsByEnv[environment], [
+      ['20261104215253', 'tablets_v2_india_catalogue'],
+      ['20261119092042', 'ordinary_goods_v3'],
+      ['20261212120000', 'posting_validation'],
+    ]);
+  }
+  assert.equal(planDispatch({candidateId: candidate.id, target: 'test'}).target, 'test');
+  assert.throws(() => planDispatch({candidateId: candidate.id, target: 'production'}), /TARGET_NOT_SUPPORTED/);
+  const {deriveNormalReleasePlan} = await import('../../scripts/release/reusable-workflow-guards.mjs');
+  const commit = 'a'.repeat(40), base = 'b'.repeat(40), intentPath = 'releases/routine-test.json';
+  const derive = intent => deriveNormalReleasePlan({commit, readGit: args => {
+    if (args[0] === 'rev-parse') return Buffer.from(base);
+    if (args[0] === 'diff') return Buffer.from(['A', candidate.path, 'M', intentPath, ''].join('\0'));
+    if (args[0] === 'ls-tree') return Buffer.from('100644 blob ' + 'c'.repeat(40) + '\t' + args[4] + '\0');
+    if (args[0] === 'show' && args[1] === commit + ':' + intentPath) return Buffer.from(JSON.stringify(intent));
+    throw new Error('Unexpected git call');
+  }});
+  assert.throws(() => derive({candidate: candidate.id, scope: 'production', backendOnly: true}), /NORMAL_RELEASE_COORDINATION_REQUIRED/);
+  const webStaging = {base, head: commit, tree: 'c'.repeat(40)};
+  const plan = derive({candidate: candidate.id, scope: 'production', webStaging});
+  assert.equal(plan.autoPromote, true);
+  assert.equal(plan.coordinatedWeb, true);
+  assert.deepEqual(plan.webStaging, webStaging);
 });

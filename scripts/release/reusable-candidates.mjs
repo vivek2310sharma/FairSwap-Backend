@@ -208,6 +208,19 @@ export const CANDIDATES = Object.freeze({
       ])])
     )),
   }),
+  'catalogue-fields-461': Object.freeze({
+    id: 'catalogue-fields-461', version: '20261212151000',
+    filename: '20261212151000_catalogue_fields_461.sql',
+    path: 'supabase/forward-migrations/tablets-v2/supabase/migrations/20261212151000_catalogue_fields_461.sql',
+    sha256: 'eab260e246b476f31aa13d546b92a81bbfae60cca8f1f929611b7b2a4fd42448',
+    description: 'Add verified India tablet variants and optional ordinary goods fields (#461)',
+    stage: 'catalogue-fields-461', autoPromote: false, orderedSql: true,
+    requiredLedgerVersionsByEnv: Object.freeze(Object.fromEntries(['FairSwapTest', 'FairSwapProd'].map(environment => [environment, Object.freeze([
+      Object.freeze(['20261104215253', 'tablets_v2_india_catalogue']),
+      Object.freeze(['20261119092042', 'ordinary_goods_v3']),
+      Object.freeze(['20261212120000', 'posting_validation']),
+    ])]))),
+  }),
   'posting-validation': Object.freeze({
     id: 'posting-validation', version: '20261212120000',
     filename: '20261212120000_posting_validation.sql',
