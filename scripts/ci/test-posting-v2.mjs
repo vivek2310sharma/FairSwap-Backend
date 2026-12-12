@@ -74,6 +74,18 @@ try {
  for(const name of ['original','thumb','medium','large'])await db.query(`insert into storage.objects values($1,$2)`,[name==='original'?'listing-originals':'listing-derivatives',base+name+'.webp']);
  await test('giveaway with a price rejected server-side',()=>rejects('select public.submit_mobile_v2($1::jsonb)',[JSON.stringify({...payload,trade:'giveaway'})]));
  await test('invalid PIN/locality mapping rejected',()=>rejects('select public.submit_mobile_v2($1::jsonb)',[JSON.stringify({...payload,pin_code:'110001'})]));
+ await db.exec('reset role');
+ await db.exec(readFileSync(resolve(root,'supabase/forward-migrations/posting-validation/supabase/migrations/20261212120000_posting_validation.sql'),'utf8'));
+ await test('authoritative iPhone 15 catalogue declares supported capacities and rejects an unsupported configuration',async()=>{
+  const models=(await scalar('select public.posting_v2_catalogue()')).models;
+  assert.deepEqual(models.find(entry=>entry.id===model.id).storage_options,['128 GB','256 GB','512 GB']);
+  assert.deepEqual(models.find(entry=>entry.name==='iPhone 15 Pro Max').storage_options,['256 GB','512 GB','1 TB']);
+  assert.ok(models.some(entry=>entry.id!==model.id&&entry.storage_options===null));
+  await db.exec('set role authenticated');
+  await assert.rejects(()=>db.query('select public.submit_mobile_v2($1::jsonb)',[JSON.stringify({...payload,storage:'64 GB'})]),/Choose a storage capacity available for this model/);
+  await db.exec('reset role');
+  assert.equal(await scalar('select count(*)::int from public.listings'),0);
+ });
  await test('atomic finalizer enters existing pending review lifecycle',async()=>{const result=await scalar('select public.submit_mobile_v2($1::jsonb)',[JSON.stringify(payload)]);assert.equal(result.success,true);assert.equal(await scalar('select status from public.listings'),'pending_review');assert.equal(await scalar('select count(*)::int from public.listing_media where processing_status=\'ready\''),1);});
  await test('lost-response finalization retry does not duplicate listing',async()=>{await scalar('select public.submit_mobile_v2($1::jsonb)',[JSON.stringify(payload)]);assert.equal(await scalar('select count(*)::int from public.listings'),1);});
  await db.exec('set role authenticated');

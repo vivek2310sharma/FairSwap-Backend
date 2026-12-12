@@ -839,7 +839,7 @@ test('unrecognized or non-strict candidates can never pass through a NO_SPECIFIC
   const src = readFileSync(join(process.cwd(), 'scripts/release/reusable-supabase-release.mjs'), 'utf8');
   assert(!/return\s*\{\s*status:\s*'NO_SPECIFIC_POSTFLIGHT'/.test(src));
   assert(src.includes('REUSABLE_RELEASE_NO_POSTFLIGHT_IMPLEMENTED'));
-  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-review-outcome-email', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'openai-moderation-budget', 'optional-appliance-capacity', 'ordinary-goods-manual-approval', 'pets-only-manual-review', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'saved-searches-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', 'upload-session-rotation-cleanup', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
+  assert.deepEqual(Object.values(CANDIDATES).filter(candidate => !candidate.unifiedPublishingV3).map(candidate => candidate.id).sort(), ['accessories-v1-activation', 'accessories-v1-foundation', 'account-security-email-v2', 'automatic-upload-session-rotation', 'backend-cleanup-v1', 'backend-trigger-acl-v1', 'batch-photo-edits', 'canonical-family-chooser-v1', 'communication-gateway-v1', 'communication-gateway-v2', 'communication-gateway-worker-v1', 'idv-digilocker-aadhaar-acr', 'idv-digilocker-acr-request-only', 'idv-digilocker-oidc-v2', 'idv-digilocker-prod-parity', 'idv-digilocker-required-gate', 'idv-digilocker-v1', 'idv-revocation-read-cleanup-v1', 'listing-moderation-worker-v1', 'listing-review-outcome-email', 'listing-validity-365', 'mobile-catalogue-india-v1', 'moderation-analytics-v1', 'moderation-azure-v1', 'moderation-google-cloud-v1', 'moderation-switching-v1', 'moderation-v2-retirement-v1', 'openai-moderation-budget', 'optional-appliance-capacity', 'ordinary-goods-manual-approval', 'pets-only-manual-review', 'post-ad-database-parity-v1', 'post-ad-family-photo-parity', 'post-ad-quality-release', 'posting-validation', 'remaining-categories-launch-v1', 'renewable-upload-session-budget', 'saved-searches-v1', 'specialist-photo-first', 'tablets-v1-activation', 'tablets-v1-foundation', 'tablets-v2-catalogue', 'taxonomy-v2-catalogue', 'taxonomy-v2-foundation', 'unified-auth-v1', 'upload-session-rotation-cleanup', V3_IDENTITY_PREREQUISITE, 'v3-provider-neutral-activation', 'wearables-v1-activation', 'wearables-v1-foundation', 'wearables-v11-catalogue']);
 });
 
 test('moderation postflight still passes when every check is true', async () => {
@@ -8729,4 +8729,13 @@ test('coordinated moderation worker workflow_run deploy reaches FairSwapTest and
   assert.ok(unitIntegritySection.includes('tests/release/openai-moderation-budget-pglite.test.mjs'));
   assert.ok(pg17Section.includes('tests/release/openai-moderation-budget-pglite.test.mjs'));
   assert.ok(pg17Section.includes("REQUIRE_REAL_PG: '1'"));
+});
+
+test('posting validation is hash-pinned and uses ordered Test-to-Production release', () => {
+  const { candidate } = verifyCandidateSha('posting-validation');
+  assert.equal(candidate.orderedSql, true);
+  assert.equal(candidate.autoPromote, false);
+  assert.deepEqual(candidate.requiredLedgerVersionsByEnv.FairSwapTest, candidate.requiredLedgerVersionsByEnv.FairSwapProd);
+  assert.equal(planDispatch({candidateId: candidate.id, target: 'test'}).target, 'test');
+  assert.throws(() => planDispatch({candidateId: candidate.id, target: 'production'}), /TARGET_NOT_SUPPORTED/);
 });

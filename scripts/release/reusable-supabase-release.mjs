@@ -522,6 +522,13 @@ COMMIT;`,
       throw new Error('REUSABLE_RELEASE_OPENAI_MODERATION_BUDGET_POSTFLIGHT_FAILED');
     return checks;
   }
+  if (candidate.id === 'posting-validation') {
+    const sql = readFileSync(new URL('../../supabase/forward-migrations/posting-validation/postflight.readonly.sql', import.meta.url), 'utf8');
+    const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
+    if (!checks || Object.keys(checks).length !== 4 || !Object.values(checks).every(value => value === true))
+      throw new Error('REUSABLE_RELEASE_POSTING_VALIDATION_POSTFLIGHT_FAILED');
+    return checks;
+  }
   if (candidate.id === 'upload-session-rotation-cleanup') {
     const sql = readFileSync(new URL('../../supabase/forward-migrations/upload-session-rotation-cleanup/postflight.readonly.sql', import.meta.url), 'utf8');
     const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
