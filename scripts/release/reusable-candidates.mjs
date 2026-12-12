@@ -208,6 +208,26 @@ export const CANDIDATES = Object.freeze({
       ])])
     )),
   }),
+  'posting-validation': Object.freeze({
+    id: 'posting-validation', version: '20261212120000',
+    filename: '20261212120000_posting_validation.sql',
+    path: 'supabase/forward-migrations/posting-validation/supabase/migrations/20261212120000_posting_validation.sql',
+    sha256: 'b55d8f45c05bea3091e9fe48f81895e9fcd8569b81469d368fa9232df826c73e',
+    description: 'Validate model-specific phone storage and rental floor counts (#459)',
+    stage: 'posting-validation', autoPromote: false, orderedSql: true,
+    requiredLedgerVersionsByEnv: Object.freeze({
+      FairSwapTest: Object.freeze([
+        Object.freeze(['20261010084523', 'property_rental_draft_v1']),
+        Object.freeze(['20261025195136', 'posting_v2_mobiles_foundation_20261025131116']),
+        Object.freeze(['20261105213015', 'posting_v2_mobile_catalogue_india']),
+      ]),
+      FairSwapProd: Object.freeze([
+        Object.freeze(['20261017205805', 'category_foundation_06_property_rental_draft_v1']),
+        Object.freeze(['20261025200401', 'posting_v2_mobiles_foundation_20261025131116']),
+        Object.freeze(['20261105213015', 'posting_v2_mobile_catalogue_india']),
+      ]),
+    }),
+  }),
   'optional-appliance-capacity': Object.freeze({
     id: 'optional-appliance-capacity', version: '20261209090000',
     filename: '20261209090000_optional_appliance_capacity.sql',
