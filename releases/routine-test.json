@@ -1,9 +1,9 @@
 {
-  "candidate": "posting-validation",
+  "candidate": "catalogue-fields-461",
   "scope": "production",
   "webStaging": {
-    "base": "d558116adac917e9e85ab0ac4817665333c1af1a",
-    "head": "abaadea680680d569cc4eb7cdb23d925c48244c3",
-    "tree": "a2087cfabf5f42914761f3ac08e88ff76b0cbcc2"
+    "base": "4cfa493e0a207422f4064aad32eea84fc14603d0",
+    "head": "564b126bed26257ce8d068f68de5504dd9a21d8d",
+    "tree": "fc520ac8e6277c285d1f65e091e6395d3e1d0ae6"
   }
 }
