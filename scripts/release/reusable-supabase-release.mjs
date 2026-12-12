@@ -486,6 +486,14 @@ COMMIT;`,
     if (verified !== 'true') throw new Error('PETS_ONLY_MANUAL_REVIEW_POSTFLIGHT_FAILED');
     return {status: 'verified'};
   }
+  if (candidate.id === 'catalogue-fields-461') {
+    const sql = readFileSync(new URL('../../supabase/forward-migrations/tablets-v2/catalogue-fields-461.postflight.readonly.sql', import.meta.url), 'utf8');
+    const checks = JSON.parse(psqlQuery(sql, psqlUrl, env, runner, 'postflight_sql').trim());
+    if (checks?.tablet_catalogue !== true || checks?.ordinary_goods_fields !== true) {
+      throw new Error('CATALOGUE_FIELDS_461_POSTFLIGHT_FAILED');
+    }
+    return {status: 'PASS'};
+  }
   if (candidate.id === 'optional-appliance-capacity') {
     const result = JSON.parse(psqlQuery(`begin read only;
       set local statement_timeout = '15s';

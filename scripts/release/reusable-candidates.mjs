@@ -208,6 +208,15 @@ export const CANDIDATES = Object.freeze({
       ])])
     )),
   }),
+  'catalogue-fields-461': Object.freeze({
+    id: 'catalogue-fields-461', version: '20261212113431',
+    filename: '20261212113431_catalogue_fields_461.sql',
+    path: 'supabase/forward-migrations/tablets-v2/supabase/migrations/20261212113431_catalogue_fields_461.sql',
+    sha256: 'eab260e246b476f31aa13d546b92a81bbfae60cca8f1f929611b7b2a4fd42448',
+    description: 'Add verified India tablet variants and optional ordinary goods fields (#461)',
+    stage: 'catalogue-fields-461', autoPromote: false, orderedSql: true,
+    requiredLedgerVersions: Object.freeze(['20261104215253', '20261119092042']),
+  }),
   'optional-appliance-capacity': Object.freeze({
     id: 'optional-appliance-capacity', version: '20261209090000',
     filename: '20261209090000_optional_appliance_capacity.sql',
@@ -992,6 +1001,13 @@ export function planDispatch({candidateId, target = 'test', inputs = {}, context
     need(!coordinated || /^[a-f0-9]{40}$/.test(inputs.web_staging_sha ?? ''), 'FS15_WEB_STAGING_SHA_REQUIRED');
     return {candidate, target, priorRuns,
       webStagingSha: coordinated ? inputs.web_staging_sha : null, webProductionSha: null};
+  }
+  if (candidate.id === 'catalogue-fields-461') {
+    need(target !== 'adopt', 'CATALOGUE_FIELDS_461_INVALID_TARGET');
+    need(target !== 'production' || RUN_ID.test(inputs.test_catalogue_run_id ?? ''), 'CATALOGUE_FIELDS_461_TEST_EVIDENCE_REQUIRED');
+    const priorRuns = target === 'production'
+      ? [{key: 'test_catalogue_run_id', runId: inputs.test_catalogue_run_id, candidateId, environment: 'test'}] : [];
+    return {candidate, target, priorRuns, webStagingSha: null, webProductionSha: null};
   }
   if (candidate.postAdQualityRelease) {
     need(target !== 'adopt', 'POST_AD_QUALITY_INVALID_TARGET');
